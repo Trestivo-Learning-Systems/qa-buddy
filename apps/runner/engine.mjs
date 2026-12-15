@@ -4,6 +4,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import playwright from 'playwright';
 import { matchTemplate, ocrText } from './visual.mjs';
+import {
+  AuthenticationRequired,
+  captureInteractive,
+  prepareAuthentication,
+  signIn,
+  verifyElectronAuthentication,
+  verifyNativeAuthentication,
+} from './auth.mjs';
 
 const { chromium, _electron: electron } = playwright;
 
@@ -139,17 +147,23 @@ function parseStep(step) {
   return { action: action[1], value: step.slice(action[0].length).trim() };
 }
 
-async function webSession(app, { mobile, execution }) {
+async function webSession(app, { mobile, execution, profile, verify }) {
   const isElectron = app.kind === 'electron';
+  const authentication = isElectron ? null : await prepareAuthentication(app, profile, verify === true);
+  const interactive = authentication?.profile?.method === 'interactive' && verify === true;
   let runtime;
   let context;
   try {
     runtime = isElectron
       ? await electron.launch({ executablePath: app.path, args: app.args || [], env: safeChildEnv() })
-      : await chromium.launch({ headless: execution !== 'visible', env: safeChildEnv() });
+      : await chromium.launch({
+          headless: interactive ? false : execution !== 'visible',
+          env: safeChildEnv(),
+        });
     context = isElectron
       ? null
       : await runtime.newContext({
+          ...authentication.context,
           serviceWorkers: 'block',
           viewport: { width: mobile ? 360 : 1366, height: 800 },
         });
@@ -164,17 +178,39 @@ async function webSession(app, { mobile, execution }) {
     if (!isElectron) {
       const target = new URL(app.path);
       if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Web targets must use HTTP(S).');
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === target.origin ? route.continue() : route.abort(),
-      );
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (!authentication.origins.has(url.origin)) return route.abort();
+        if (!authentication.authorization) return route.continue();
+        // Keep the Authorization header out of redirect chains and browser-wide headers.
+        try {
+          const response = await route.fetch({
+            headers: { authorization: authentication.authorization },
+            maxRedirects: 0,
+            timeout: 12000,
+          });
+          if (response.status() >= 300 && response.status() < 400) return await route.abort();
+          await route.fulfill({ response });
+        } catch {
+          await route.abort().catch(() => {});
+        }
+      });
       await context.routeWebSocket(/.*/, (socket) => socket.close());
       const response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 12000 });
-      if (!response?.ok()) throw new Error(`Target unavailable (${response?.status() || 'no response'})`);
-    }
+      if (!response?.ok()) {
+        if (authentication.profile && [401, 403].includes(response?.status()))
+          throw new AuthenticationRequired('Authentication is required before this campaign can run.');
+        throw new Error(`Target unavailable (${response?.status() || 'no response'})`);
+      }
+      if (authentication.profile?.method === 'password') await signIn(page, authentication);
+      if (interactive) await captureInteractive(page, authentication);
+      else if (authentication.profile?.method !== 'password') await authentication.verify(page);
+    } else if (profile) await verifyElectronAuthentication(page, app, profile);
   } catch (error) {
     await runtime.close().catch(() => {});
     throw error;
   }
+
   page.setDefaultTimeout(4000);
   const screenshot = () => page.screenshot({ type: 'png', scale: 'css' });
   const snapshot = async () => ({
@@ -187,6 +223,8 @@ async function webSession(app, { mobile, execution }) {
       .or(page.getByRole('link', { name, exact: true }))
       .first();
   return {
+    verifyIdentity: () =>
+      isElectron ? verifyElectronAuthentication(page, app, profile) : authentication.verify(page),
     snapshot,
     screenshot,
     async checkLayout() {
@@ -205,7 +243,10 @@ async function webSession(app, { mobile, execution }) {
       }
       if (action === 'fill') {
         const [label, ...parts] = value.split(' = ');
-        return page.getByLabel(label, { exact: true }).fill(parts.join(' = '));
+        const input = page.getByLabel(label, { exact: true });
+        if (await input.evaluate((el) => el.type === 'password'))
+          throw Error('Use an authentication profile for passwords.');
+        return input.fill(parts.join(' = '));
       }
       if (action === 'reload') return page.reload({ waitUntil: 'domcontentloaded' });
       if (action === 'see') return page.getByText(value).filter({ visible: true }).first().waitFor();
@@ -235,11 +276,12 @@ async function webSession(app, { mobile, execution }) {
   };
 }
 
-async function nativeSession(app, { mobile }) {
+async function nativeSession(app, { mobile, profile }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args);
   try {
     await agent.call({ op: 'launch', path: resolve(app.path) });
+    if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
     await agent.close();
     throw error;
@@ -261,6 +303,8 @@ async function nativeSession(app, { mobile }) {
   }
   const screenshot = () => capture((bytes) => bytes);
   return {
+    verifyIdentity: async () =>
+      verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile),
     async snapshot() {
       const response = await agent.call({ op: 'snapshot' });
       return {
@@ -319,12 +363,33 @@ async function nativeSession(app, { mobile }) {
 }
 
 /** Open one isolated desktop session. Native agents may only control an app they launch. */
-export async function openSession(app, { mobile = false, execution = 'unattended' } = {}) {
+export async function openSession(
+  app,
+  { mobile = false, execution = 'unattended', profile, verify = false } = {},
+) {
   if (!app || !validKinds.has(app.kind)) throw new Error('app.kind must be web, electron, windows or macos');
   if (typeof app.path !== 'string' || !app.path) throw new Error('app.path is required');
   if (!['unattended', 'visible', 'supervised'].includes(execution))
     throw new Error('execution must be unattended, visible or supervised');
-  return ['web', 'electron'].includes(app.kind)
-    ? webSession(app, { mobile, execution })
-    : nativeSession(app, { mobile });
+  const driver = await (['web', 'electron'].includes(app.kind)
+    ? webSession(app, { mobile, execution, profile, verify })
+    : nativeSession(app, { mobile, profile }));
+  if (!profile) return driver;
+  const guarded = async (action) => {
+    await driver.verifyIdentity();
+    try {
+      return await action();
+    } finally {
+      await driver.verifyIdentity();
+    }
+  };
+  return {
+    snapshot: () => guarded(() => driver.snapshot()),
+    step: (raw) => guarded(() => driver.step(raw)),
+    checkLayout: () => guarded(() => driver.checkLayout?.()),
+    screenshot: async () => {
+      throw Error('Screenshots disabled for authenticated sessions.');
+    },
+    close: () => driver.close(),
+  };
 }

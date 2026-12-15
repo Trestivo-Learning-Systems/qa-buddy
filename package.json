@@ -21,7 +21,7 @@
     "test": "playwright test",
     "test:web": "playwright test tests/web",
     "test:studio": "node scripts/studio-check.mjs",
-    "test:unit": "node --test apps/runner/engine.test.mjs apps/runner/remote.test.mjs packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs",
+    "test:unit": "node --test apps/runner/state.test.mjs apps/runner/auth.test.mjs apps/runner/engine.test.mjs apps/runner/remote.test.mjs packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs",
     "test:all": "npm run test:unit && npm test",
     "key:capture": "node scripts/capture-key.mjs",
     "key:capture:file": "node scripts/capture-key.mjs --store file",

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
+import { profileAction, restoreProfiles } from './profiles.mjs';
 import { apps, pending, supervise, record, isRecording } from './sessions.mjs';
 import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 
@@ -46,6 +47,7 @@ export async function recover() {
   );
   if (!rows[0].acquired) throw Error('Another JCA QA Buddy API owns this database schema.');
   lock.on('error', () => process.exit(1));
+  await restoreProfiles();
   await lock.query(
     `UPDATE campaigns SET state=state || '{"status":"error","error":"Interrupted by restart. Check delivery before starting a new campaign."}'::jsonb WHERE state->>'status' IN ('testing','reporting')`,
   );
@@ -143,7 +145,7 @@ async function run(item) {
         .catch(console.error);
     }
   } catch (error) {
-    item.status = error.stopped ? 'stopped' : 'error';
+    item.status = error.authRequired ? 'auth_required' : error.stopped ? 'stopped' : 'error';
     item.error = error.message;
     await save(item);
   }
@@ -170,6 +172,15 @@ export async function campaigns(method, path, input, authorization) {
       callbackReady: Boolean(env.PACK_CALLBACK_TOKEN),
       campaigns: await all(),
     };
+  if (method === 'POST' && /^\/api\/auth\/(verify|forget|create)$/.test(path)) {
+    requireValid(
+      !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))
+        .rowCount,
+      'Runner busy.',
+      409,
+    );
+    return profileAction(path.split('/').at(-1), input);
+  }
   if (method === 'POST' && path === '/api/supervise') return supervise(input);
   if (method === 'POST' && /^\/api\/record\/(start|step|stop)$/.test(path)) {
     if (path.endsWith('/start'))
@@ -184,11 +195,11 @@ export async function campaigns(method, path, input, authorization) {
   if (method === 'POST' && path === '/api/learn') return learn(input);
   if (method === 'POST' && path === '/api/learn/validate')
     return {
-      count: validatePlan(input.script, input.mode, input.target).filter(
+      count: validatePlan(input.script, input.mode, input.target, input.profiles).filter(
         (s) => input.mode !== 'standard' || !s.edge,
       ).length,
     };
-  const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop))?$/);
+  const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume))?$/);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
   requireValid(method === 'POST' && (match?.[2] || path === '/api/campaigns'), 'Unknown route', 404);
   const claimed = await transaction(async (client) => {
@@ -203,7 +214,10 @@ export async function campaigns(method, path, input, authorization) {
         );
       item = await read(match[1], client);
       requireValid(
-        item.status === 'waiting' && input.round === item.round,
+        input.round === item.round &&
+          (item.status === 'auth_required'
+            ? ['resume', 'stop'].includes(match[2])
+            : item.status === 'waiting' && match[2] !== 'resume'),
         'This round is no longer waiting.',
         409,
       );
@@ -213,7 +227,9 @@ export async function campaigns(method, path, input, authorization) {
         return item;
       }
       requireValid(targets.includes(item.target), 'Target no longer configured.');
-      item.round++;
+      validatePlan(item.script, item.mode, item.target, item.profiles);
+      if (match[2] !== 'resume') item.round++;
+      delete item.error;
     } else {
       const { name, script, output, limit, repair } = input;
       requireValid(typeof script === 'string', 'Include a scenario plan.');
@@ -246,7 +262,7 @@ export async function campaigns(method, path, input, authorization) {
       'Runner busy. Retry after the current run.',
       409,
     );
-    requireValid(!isRecording(), 'Finish your recording before starting a campaign.', 409);
+    requireValid(!isRecording(), 'Finish your active session before starting a campaign.', 409);
     item.status = 'testing';
     await save(item, client);
     return item;

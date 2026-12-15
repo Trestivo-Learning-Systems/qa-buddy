@@ -12,6 +12,8 @@ click Add to cart | see $13.75
 
 Choose delivery and run with JSON. The recording performed those actions **live**; the campaign starts a fresh session to replay them. Guided recording records only commands issued in QA Buddy, not arbitrary keyboard or mouse activity. End each scenario with an assertion. Sessions expire after five idle minutes.
 
+For signed-in applications, [configure an authentication profile](authentication.md). Choose one test identity when recording. Signed-in previews and failure reports omit screenshots.
+
 ## Configure applications
 
 Create `data/apps.json` on the machine running the API, or set PACK_APPS_FILE to a private JSON file. Restart the API and refresh the dashboard. Use only entries appropriate to the host. The browser chooses IDs, not executable paths. The runner must trust the catalog and have access to the files. Keep IDs unique and stable: reusing an ID for another application can redirect an existing plan.

@@ -68,6 +68,36 @@
         availability.
       </p>
       <div id="services"></div>
+      <div class="auth-panel" aria-labelledby="auth-heading">
+        <div>
+          <b>PRIVATE RUNNER PROFILES</b>
+          <h2 id="auth-heading">Authentication profiles</h2>
+        </div>
+        <p>
+          Profiles identify the test account, never its credentials. Passwords, tokens, certificates and saved
+          browser state stay on the approved runner.
+        </p>
+        <details id="createIdentity">
+          <summary>Create an interactive profile</summary>
+          <p>
+            Use an approved local web app. Enter only public labels here. Sign in through the runner window
+            after saving.
+          </p>
+          <label>Application<select id="identityApp"></select></label>
+          <label>Profile ID<input id="identityId" maxlength="80" placeholder="qa-reader" /></label>
+          <label>Display label<input id="identityLabel" maxlength="120" placeholder="QA reader" /></label>
+          <label
+            >Signed-in text<input id="identityMarker" maxlength="120" placeholder="Reader account"
+          /></label>
+          <small
+            >Choose exact, non-sensitive text that identifies this role and stays visible after every action.
+            For the Coffee demo try Reader account.</small
+          >
+          <button id="saveIdentity" type="button">Create profile</button>
+        </details>
+        <p id="identityMessage" role="status"></p>
+        <div id="authProfiles"></div>
+      </div>
     </section>
     <section id="desktop" hidden>
       <div class="desktop-heading">
@@ -89,6 +119,14 @@
           </fieldset>
           <label id="desktopPathLabel">Application<select id="desktopPath"></select></label>
           <small id="desktopPathHint">Choose an approved application installed on this runner.</small>
+          <label id="desktopProfileLabel"
+            >Test identity<select id="desktopProfile">
+              <option value="">Guest session</option>
+            </select></label
+          >
+          <small id="desktopProfileHint"
+            >Choose a protected profile only when the target needs a sign-in.</small
+          >
           <div class="actions">
             <button data-desktop-action="launch">Open supervised session →</button>
           </div>
@@ -162,6 +200,14 @@
         /></label>
         <label>Test environment<select name="target"></select></label
         ><small>Set PACK_TARGETS on the server to add sandbox URLs.</small>
+        <fieldset class="auth-picker" id="campaignAuth">
+          <legend>Test identities</legend>
+          <p class="muted">
+            Guest is used when none are selected. Choose one or more approved roles to replay the same plan
+            under each identity.
+          </p>
+          <div id="campaignProfiles"></div>
+        </fieldset>
         <label>Application type<select name="kind"></select></label>
         <label
           >Execution<select name="execution">
@@ -212,6 +258,7 @@
           >Join steps with | and finish with see, absent, available, ocr or image. Start a line with edge: to
           run it only in adversarial coverage. Each scenario starts fresh.</small
         >
+        <div class="auth-review" id="reviewAuth" hidden></div>
         <details>
           <summary>Step examples & limits</summary>
           <pre>
@@ -229,6 +276,7 @@ reload | absent Loading</pre>
       <form id="delivery" class="card" hidden>
         <h2>Reporting & repairs</h2>
         <p id="recap"></p>
+        <p class="auth-review" id="deliveryAuth" hidden></p>
         <label>Report failures to<select name="output"></select></label
         ><small>JSON is always available. Trackers receive one work item or issue per failed round.</small>
         <label><input type="checkbox" name="loop" /> Retest until fixed</label>

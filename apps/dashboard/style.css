@@ -607,6 +607,75 @@ footer a {
 .desktop-safety p {
   color: #17312f;
 }
+.auth-panel,
+.auth-review,
+.auth-blocked {
+  border: 1px solid #bed7d2;
+  background: linear-gradient(125deg, #edf7f4, #fffdf8);
+  border-radius: 16px;
+  padding: 20px;
+  margin-top: 24px;
+}
+.auth-panel h2,
+.auth-blocked h2 {
+  margin: 6px 0;
+}
+.auth-picker {
+  padding: 18px;
+  border: 1px solid #bed7d2;
+  border-radius: 14px;
+  background: #f7fcfa;
+}
+.auth-picker legend {
+  padding: 0 7px;
+  color: #17312f;
+}
+.profile-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+.profile-choice:last-child {
+  border-bottom: 0;
+}
+.profile-choice input {
+  flex: none;
+  margin: 0;
+}
+.profile-choice small {
+  margin: 0;
+}
+.auth-review {
+  color: #27534e;
+  font-size: 13px;
+}
+.auth-blocked {
+  border-color: #d98b2b;
+  background: #fff7e9;
+}
+.auth-entry .auth-hint {
+  color: #53615d;
+}
+.auth-status {
+  display: block;
+  min-height: 1.4em;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.auth-status.pending {
+  color: #744700;
+}
+.auth-status.success {
+  color: #136344;
+}
+.auth-status.failure {
+  color: #982f1c;
+}
 .supervise {
   margin: 20px 0;
   padding: 18px;
@@ -776,4 +845,21 @@ body:has(dialog[open]) {
   .desktop-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+#createIdentity {
+  max-width: 42rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#createIdentity summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+#createIdentity button {
+  margin-top: 1rem;
+}
+#identityMessage {
+  overflow-wrap: anywhere;
 }

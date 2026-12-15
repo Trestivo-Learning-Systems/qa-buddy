@@ -7,6 +7,29 @@ import { requireValid } from './http.mjs';
 const env = process.env;
 export const demo = `http://127.0.0.1:${env.APP_PORT || 4173}/`;
 const urls = [...new Set([demo, ...(env.PACK_TARGETS || '').split(',').filter(Boolean).map(validUrl)])];
+// These reserved names always refer to the local fixture's public demo credentials.
+Object.assign(env, {
+  PACK_AUTH_DEMO_MANAGER: 'manager',
+  PACK_AUTH_DEMO_READER: 'reader',
+  PACK_AUTH_DEMO_PIN: 'coffee',
+});
+const staffProfiles = ['Manager', 'Reader'].map((label) => ({
+  id: label.toLowerCase(),
+  label,
+  method: 'password',
+  usernameEnv: 'PACK_AUTH_DEMO_' + label.toUpperCase(),
+  passwordEnv: 'PACK_AUTH_DEMO_PIN',
+  usernameLabel: 'Account',
+  passwordLabel: 'Password',
+  submitLabel: 'Sign in',
+  verifyText: label + ' account',
+}));
+staffProfiles.push({
+  id: 'interactive',
+  label: 'Manual reader',
+  method: 'interactive',
+  verifyText: 'Reader account',
+});
 const registry = [
   ...urls.map((path) => ({
     kind: 'web',
@@ -14,29 +37,68 @@ const registry = [
     public: { target: path, kind: 'web', runner: 'Local', label: path, remote: false, templates: [] },
   })),
   ...loadCatalog(),
+  {
+    id: 'staff-demo',
+    kind: 'web',
+    path: demo + 'staff',
+    profiles: staffProfiles,
+    public: {
+      target: 'app:staff-demo',
+      kind: 'web',
+      runner: 'Local',
+      label: 'Coffee staff · sign-in demo',
+      remote: false,
+      templates: [],
+      profiles: staffProfiles.map(({ id, label, method }) => ({ id, label, method })),
+    },
+  },
 ];
 export const apps = registry.map((app) => app.public);
 export const targets = apps.map((app) => app.target);
+requireValid(new Set(targets).size === targets.length, 'The application ID staff-demo is reserved.');
 export function lookup(target) {
   const app = registry.find((a) => a.public.target === target);
   requireValid(app, 'Select an approved target.');
   return app;
 }
+export function selectedProfiles(target, profiles = []) {
+  const configured = lookup(target).public.profiles || [];
+  requireValid(
+    Array.isArray(profiles) &&
+      profiles.length <= 8 &&
+      new Set(profiles).size === profiles.length &&
+      profiles.every((id) => configured.some((p) => p.id === id)),
+    'Choose up to eight distinct authentication profiles configured for this application.',
+  );
+  return profiles;
+}
+
+export function authError(profile) {
+  return Object.assign(
+    Error('Authentication required for ' + profile + '. Verify the profile in Connections before retrying.'),
+    { authRequired: true, status: 409 },
+  );
+}
+
 async function remote(app, options) {
   const request = async (payload) => {
     const response = await fetch(new URL('/session', app.endpoint), {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(options.verify ? 210000 : 60000),
       headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + env[app.tokenEnv] },
       body: JSON.stringify(payload),
     }).catch(() => {
       throw Error('Runner unavailable. Check the tunnel and runner service.');
     });
     const result = await response.json();
+    if (result.authRequired) throw authError(options.profile);
     requireValid(response.ok, result.error || 'Runner command failed.', response.status);
     return result;
   };
+  if (options.profile)
+    options.profileMethod = app.public.profiles.find((p) => p.id === options.profile).method;
+  if (options.forget) return request({ op: 'forget', id: app.id, kind: app.kind, profile: options.profile });
   const { id } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
   return {
     step: (step) => request({ op: 'step', id, step }),
@@ -48,12 +110,13 @@ async function remote(app, options) {
 }
 
 let active = false;
-export async function session(target, execution = 'unattended', mobile = false) {
+export async function session(target, execution = 'unattended', mobile = false, profile, verify = false) {
   const app = lookup(target);
   requireValid(!active, 'Runner busy. Finish the current session first.', 409);
   active = true;
   try {
-    const options = { execution, mobile };
+    if (profile !== undefined) selectedProfiles(target, [profile]);
+    const options = { execution, mobile, profile, verify };
     const driver = app.public.remote
       ? await remote(app, options)
       : await (await import('../runner/engine.mjs')).openSession(app, options);
@@ -72,8 +135,41 @@ export async function session(target, execution = 'unattended', mobile = false) 
     };
   } catch (e) {
     active = false;
+    if (e.authRequired) throw authError(profile);
+    if (profile)
+      throw Object.assign(
+        Error('Cannot open the protected application. Check the target, runner and profile configuration.'),
+        { status: e.status || 502 },
+      );
     throw e;
   }
+}
+
+export async function authenticate(action, { target, profile }) {
+  selectedProfiles(target, [profile]);
+  const app = lookup(target);
+  if (action === 'forget') {
+    requireValid(
+      app.public.profiles.find((p) => p.id === profile).method === 'interactive',
+      'Only interactive profiles have saved sessions.',
+    );
+    requireValid(!active, 'Runner busy.', 409);
+    active = true;
+    try {
+      if (app.public.remote) await remote(app, { profile, forget: true });
+      else await (await import('../runner/auth.mjs')).forgetProfile(app, profile);
+    } finally {
+      active = false;
+    }
+  } else {
+    const driver = await session(target, 'unattended', false, profile, true);
+    await driver.close();
+    if (app.public.profiles.find((p) => p.id === profile).method === 'interactive') {
+      const replay = await session(target, 'unattended', false, profile);
+      await replay.close();
+    }
+  }
+  return { ok: true };
 }
 
 export async function evidence(driver) {
@@ -113,7 +209,7 @@ let recording,
   timer,
   busy = false;
 export function isRecording() {
-  return Boolean(recording || busy);
+  return Boolean(active || recording || busy);
 }
 async function end() {
   clearTimeout(timer);
@@ -127,8 +223,10 @@ export async function record(action, input) {
   try {
     if (action === 'start') {
       requireValid(!recording, 'Finish the active recording first.', 409);
-      const driver = await session(input.target, 'unattended');
-      recording = { driver, target: input.target, id: randomUUID(), steps: [] };
+      const profiles = selectedProfiles(input.target, input.profiles);
+      requireValid(profiles.length <= 1, 'Record with one identity at a time.');
+      const driver = await session(input.target, 'unattended', false, profiles[0]);
+      recording = { driver, profile: profiles[0], target: input.target, id: randomUUID(), steps: [] };
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
@@ -150,15 +248,20 @@ export async function record(action, input) {
     try {
       const { text, controls } = await driver.snapshot();
       recording.text = text.slice(0, 16000);
-      const image = await driver
-        .screenshot()
-        .then((png) => png.toString('base64'))
-        .catch(() => null);
+      const image = recording.profile
+        ? null
+        : await driver
+            .screenshot()
+            .then((png) => png.toString('base64'))
+            .catch(() => null);
       return { id, steps, text: recording.text, controls: controls.slice(0, 100), image };
     } catch (err) {
       await end();
       throw err;
     }
+  } catch (error) {
+    if (error.authRequired && recording) await end();
+    throw error;
   } finally {
     busy = false;
     if (recording) {

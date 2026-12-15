@@ -35,6 +35,12 @@ Open [Workspace](http://127.0.0.1:4175). Choose **New campaign → Explore page 
 
 For an existing installation, stop the old API and run `npm run db:import -- data/pack.db` **once before the first new run**. This reads SQLite without changing it, rounds fractional milliseconds, and imports runs, tests, attempts and artifact references in one transaction. It refuses a nonempty runs table. PostgreSQL is the only runtime store. `docker compose stop` keeps the volume.
 
+## Test signed-in applications
+
+Open **Connections → Authentication profiles**. Try the built-in Coffee staff demo with Manager and Reader, or create an interactive sign-in for an approved local web app. Select the identities in New campaign and assign role-specific checks with `as reader: absent Manage team`. A lost login pauses the round before tracker delivery. Verify sign-in and resume the same round from the beginning.
+
+[Configure profiles, SSO, MFA, bearer tokens, client certificates and desktop identities](docs/authentication.md). Use synthetic test accounts. Keep credentials out of plans and only expose the dashboard to a trusted local operator.
+
 ## Configure a campaign
 
 Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Connections** after changes. Server settings control the available choices; configured means settings are present, not that credentials have been tested. The local planner, demo and JSON need no service credentials.
@@ -103,7 +109,7 @@ Run a single local API per database. The dashboard and manual controls assume a 
 | `npm run key:capture:file` | Store the Savant key in a 0600 file |
 | `npm run ai:check` | Verify Savant endpoint/model/key setup (never prints the key) |
 | `npm run ai:gateway` | Local Savant gateway on `:4176` |
-| `npm run test:unit` | Node unit tests for the gateway config |
+| `npm run test:unit` | Runner, authentication, campaign and gateway tests |
 | `npm run report` | Open the last Playwright HTML report |
 | `npm run install:browsers` | Download Chromium |
 

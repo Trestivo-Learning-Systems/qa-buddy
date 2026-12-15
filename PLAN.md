@@ -8,6 +8,7 @@ Use PostgreSQL as the system of record. Keep the existing reporter contract and 
 
 ## Delivered locally
 
+- [Authenticated testing](docs/authentication.md) with role-specific plans, encrypted browser state, sign-in verification and same-round recovery. The local Coffee staff fixture passed eight manager and reader checks. Live provider and native identity validation remain environment-specific.
 - [Desktop automation](docs/desktop.md): Chromium, Electron, Windows UI Automation, macOS Accessibility, guided capture, OCR, PNG matching, step approvals and a loopback VM runner.
 
 - PostgreSQL 17 Compose service, transactional legacy import, persistent history and campaign state.
@@ -25,6 +26,6 @@ The [Flight log demo](docs/desktop.md#try-the-electron-demo) passed both standar
 
 ## Next iterations, in order
 
-1. **Broader learning:** version source evidence, compare approved expectations with observed changes, support authenticated fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
+1. **Broader learning:** version source evidence, compare approved expectations with observed changes, extend identity coverage to live SSO fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
 2. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
 3. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Validate native apps on dedicated interactive runners and add more OS-specific fixtures.

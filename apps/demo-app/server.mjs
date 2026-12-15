@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { staff } from './staff.mjs';
 import { randomUUID } from 'node:crypto';
 import { catalog, cartTotal, orderTotal, formatMoney, TAX_RATE } from './lib.mjs';
 
@@ -144,6 +145,7 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
 
   try {
+    if (url.pathname === '/staff') return staff(req,res);
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(page());

@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { boards } from './ado.mjs';
 
 const azure = { PACK_ADO_ORG: 'contoso', PACK_ADO_PROJECT: 'QA Lab', PACK_ADO_PAT: 'fixture-only' };
@@ -51,9 +54,18 @@ test(
     url.searchParams.set('options', `-c search_path=${schema}`);
     const requests = [];
     let fixed = false;
+    let signedIn = false;
+    const accessToken = randomUUID();
     const fixture = createServer(async (req, res) => {
       if (req.method === 'GET') {
         res.setHeader('content-type', 'text/html');
+        if (req.url === '/private') {
+          if (!signedIn || req.headers.authorization !== 'Bearer ' + accessToken) {
+            res.statusCode = 401;
+            return res.end('Sign in');
+          }
+          return res.end('<h1>Reader workspace</h1>');
+        }
         return res.end(`<h1>${fixed ? 'Ready' : 'Pending'}</h1>`);
       }
       let body = '';
@@ -64,7 +76,14 @@ test(
     await once(fixture, 'listening');
     t.after(() => fixture.close());
     const target = `http://127.0.0.1:${fixture.address().port}/`;
+    const dir = await mkdtemp(join(tmpdir(), 'buddy-auth-campaign-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'apps.json');
+    await writeFile(file, JSON.stringify([{id:'protected', kind:'web', path:target+'private',
+      profiles:[{id:'reader', method:'bearer',tokenEnv:'PACK_AUTH_FIXTURE_ACCESS',verifyText:'Reader workspace'}]}]));
     Object.assign(process.env, {
+      PACK_APPS_FILE: file,
+      PACK_AUTH_FIXTURE_ACCESS: accessToken,
       ...azure,
       PACK_ADO_TYPE: 'Bug',
       DATABASE_URL: url.href,
@@ -159,5 +178,30 @@ test(
     await post(third + '/ready', { round: 1 }, 'Bearer in');
     await wait(third, 'passed');
     assert.equal(posted.length, 1);
+
+    const profile = {target:'app:protected',profile:'reviewer',label:'Review staff',verifyText:'Reader workspace'};
+    await post('auth/create',profile);
+    await assert.rejects(post('auth/create',profile),{status:409});
+    await assert.rejects(post('auth/create',{...profile,target}),{status:400});
+    await post('auth/forget',profile);
+    assert.equal((await db.query('SELECT count(*) FROM auth_events WHERE success')).rows[0].count,'1');
+    const before = requests.length;
+    const protectedConfig = {...config, agent:'Local', target:'app:protected',profiles:['reader'],script:'as reader: see Reader workspace'};
+    await assert.rejects(post('campaigns',{...protectedConfig,profiles:['unknown']}),{status:400});
+    const blocked = 'campaigns/' + (await post('campaigns',protectedConfig)).id;
+    const paused = await wait(blocked,'auth_required');
+    assert.equal(paused.round,1);
+    assert.deepEqual(paused.results,[]);
+    assert.equal(requests.length,before);
+    await assert.rejects(post(blocked+'/ready',{round:1},'Bearer in'),{status:409});
+    signedIn = true;
+    await post('auth/verify',{target:'app:protected',profile:'reader'});
+    await post(blocked+'/resume',{round:1});
+    const restored = await wait(blocked,'passed');
+    assert.equal(restored.round,1);
+    assert.equal(restored.results.length,1);
+    assert.equal(requests.length,before);
+    assert(!JSON.stringify(await campaigns('GET','/api/studio')).includes(accessToken));
+    await assert.rejects(post(blocked+'/resume',{round:1}),{status:409});
   },
 );

@@ -28,6 +28,14 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS auth_profiles (
+  binding TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, marker TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(binding,id)
+);
+CREATE TABLE IF NOT EXISTS auth_events (
+  occurred_at TIMESTAMPTZ DEFAULT now(), target TEXT NOT NULL, profile TEXT NOT NULL,
+  action TEXT NOT NULL, success BOOLEAN NOT NULL
+);
 CREATE TABLE IF NOT EXISTS campaigns (
   id UUID PRIMARY KEY, state JSONB NOT NULL, updated_at TIMESTAMPTZ DEFAULT now()
 );

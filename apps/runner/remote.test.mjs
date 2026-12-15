@@ -13,8 +13,15 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
   const original = process.cwd();
   const local = join(folder, 'local.json');
   const remote = join(folder, 'remote.json');
+  const credential = randomUUID();
+  const identity = { id: 'remote-reader', method: 'bearer' };
   const app = createServer((req, res) =>
-    res.end('<h1>Ready</h1><button onclick="this.innerText=\'Saved\'">Save</button>'),
+    res
+      .setHeader('Content-Type', 'text/html')
+      .end(
+        (req.headers.authorization === 'Bearer ' + credential ? '<h2>Reader account</h2>' : '') +
+          '<h1>Ready</h1><button onclick="this.innerText=\'Saved\'">Save</button>',
+      ),
   );
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
@@ -25,10 +32,26 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
   });
   const path = 'http://127.0.0.1:' + app.address().port + '/';
   const target = 'app:lab';
-  await writeFile(local, JSON.stringify([{ id: 'lab', kind: 'web', path }]));
+  await writeFile(
+    local,
+    JSON.stringify([
+      {
+        id: 'lab',
+        kind: 'web',
+        path,
+        profiles: [{ ...identity, verifyText: 'Reader account', tokenEnv: 'PACK_AUTH_REMOTE_FIXTURE' }],
+      },
+    ]),
+  );
   const token = randomUUID();
   const runner = spawn(process.execPath, ['apps/runner/server.mjs'], {
-    env: { ...process.env, PACK_RUNNER_TOKEN: token, PACK_APPS_FILE: local, PACK_RUNNER_PORT: '0' },
+    env: {
+      ...process.env,
+      PACK_AUTH_REMOTE_FIXTURE: credential,
+      PACK_RUNNER_TOKEN: token,
+      PACK_APPS_FILE: local,
+      PACK_RUNNER_PORT: '0',
+    },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(() => runner.kill());
@@ -48,7 +71,9 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
   );
   await writeFile(
     remote,
-    JSON.stringify([{ id: 'lab', kind: 'web', runner: 'VM', endpoint, tokenEnv: 'PACK_RUNNER_LAB' }]),
+    JSON.stringify([
+      { id: 'lab', kind: 'web', runner: 'VM', profiles: [identity], endpoint, tokenEnv: 'PACK_RUNNER_LAB' },
+    ]),
   );
   process.env.PACK_APPS_FILE = remote;
   process.env.PACK_RUNNER_LAB = token;
@@ -58,6 +83,12 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
   assert(!JSON.stringify(apps).includes(token));
   const config = { target, agent: 'Local', source: 'explore', mode: 'standard', id: 'trial' };
   assert.match((await learn(config)).script, /available Save/);
+  const protectedRun = await execute({ ...config, profiles: [identity.id], script: 'see Reader account' });
+  assert.equal(protectedRun[0].attempts[0].status, 'passed');
+  assert(!JSON.stringify(apps).includes(credential));
+  const privateRecording = await record('start', { target, profiles: [identity.id] });
+  assert.equal(privateRecording.image, null);
+  await record('stop', { id: privateRecording.id });
   const first = await record('start', { target });
   assert(first.image.startsWith('iVBOR'));
   await assert.rejects(record('step', { id: 'other', step: 'click Save' }));

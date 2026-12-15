@@ -48,7 +48,7 @@ const server = createServer(async (req, res) => {
       });
       return res.end(bytes);
     }
-    if (/^\/api\/(studio|learn|campaigns|record|supervise)(\/|$)/.test(path)) {
+    if (/^\/api\/(studio|auth|learn|campaigns|record|supervise)(\/|$)/.test(path)) {
       if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json'))
         return json(res, 415, { error: 'JSON required' });
       const input = req.method === 'POST' ? await body(req) : {};

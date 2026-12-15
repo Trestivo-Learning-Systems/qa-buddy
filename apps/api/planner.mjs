@@ -1,7 +1,17 @@
 import { requireValid, send } from './http.mjs';
 import { chromium } from '@playwright/test';
 
-import { apps, targets, lookup, session, demo, evidence as capture, confirmStep } from './sessions.mjs';
+import {
+  authError,
+  selectedProfiles,
+  apps,
+  targets,
+  lookup,
+  session,
+  demo,
+  evidence as capture,
+  confirmStep,
+} from './sessions.mjs';
 import { validStep, assertion, syntax } from '../runner/steps.mjs';
 export { targets, apps };
 const env = process.env;
@@ -45,6 +55,8 @@ export function parse(script, app) {
     .filter(Boolean);
   requireValid(lines.length && lines.length <= 16, 'Include 1–16 scenarios.');
   return lines.map((line, index) => {
+    const prefix = line.match(/^as ([a-zA-Z0-9_.-]+):\s*/);
+    if (prefix) line = line.slice(prefix[0].length);
     const edge = /^edge:\s*/i.test(line);
     const steps = line
       .replace(/^edge:\s*/i, '')
@@ -54,16 +66,27 @@ export function parse(script, app) {
       steps.length <= 8 && steps.every((step) => validStep(step, app)) && assertion.test(steps.at(-1)),
       `Line ${index + 1}: ${syntax} Up to 8 steps of 250 characters.`,
     );
-    return { steps, edge };
+    return { steps, edge, profile: prefix?.[1] };
   });
 }
 
-export function validatePlan(script, mode, target) {
+export function validatePlan(script, mode, target, profiles = []) {
+  if (target) selectedProfiles(target, profiles);
   const scenarios = parse(script, target ? lookup(target).public : undefined);
   requireValid(
     mode !== 'standard' || scenarios.some((scenario) => !scenario.edge),
     'Standard coverage needs at least one scenario without the edge: prefix.',
   );
+  requireValid(
+    scenarios.every((s) => !s.profile || profiles.includes(s.profile)),
+    'Select each profile named by an as prefix.',
+  );
+  for (const profile of profiles) {
+    requireValid(
+      scenarios.some((s) => (!s.profile || s.profile === profile) && (mode !== 'standard' || !s.edge)),
+      'Include an applicable scenario for ' + profile + '.',
+    );
+  }
   return scenarios;
 }
 
@@ -79,8 +102,13 @@ export function settings(input) {
     ['standard', 'adversarial', 'both'].includes(mode) && ['docs', 'explore', 'record'].includes(source),
     'Choose a source and coverage.',
   );
-  if (typeof input.script === 'string') validatePlan(input.script, mode, target);
-  return { target, agent, mode, source, execution };
+  const profiles = selectedProfiles(target, input.profiles);
+  requireValid(
+    !profiles.length || source !== 'explore' || agent === 'Local',
+    'Use the Local planner to explore signed-in applications.',
+  );
+  if (typeof input.script === 'string') validatePlan(input.script, mode, target, profiles);
+  return { target, agent, mode, source, execution, profiles };
 }
 
 async function withBrowser(work) {
@@ -116,12 +144,12 @@ async function openPage(browser, target, mobile = false) {
 }
 
 export async function learn(input) {
-  const { target, agent, source, mode } = settings(input);
+  const { target, agent, source, mode, profiles } = settings(input);
   let evidence = input.docs;
   let script;
   const app = lookup(target).public;
   if (source === 'explore' && target.startsWith('app:')) {
-    const driver = await session(target, input.execution);
+    const driver = await session(target, input.execution, false, profiles[0]);
     try {
       const { text, controls } = await driver.snapshot();
       evidence = [text, ...controls.map((c) => c.role + ': ' + c.name)].join('\n').slice(0, 16000);
@@ -195,7 +223,7 @@ export async function learn(input) {
       .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
       .filter(Boolean)
       .map((line) =>
-        /^(?:edge:\s*)?(?:available|click|fill|see|absent|ocr|image|click-image) |^(?:edge:\s*)?reload(?:\s*\||$)/i.test(
+        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:available|click|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
           line,
         )
           ? line
@@ -227,45 +255,52 @@ export async function learn(input) {
   return { script, evidence };
 }
 
-export async function execute({ script, mode, target, execution = 'unattended', id }) {
-  const scenarios = validatePlan(script, mode, target);
+export async function execute({ script, mode, target, execution = 'unattended', id, profiles = [] }) {
+  const scenarios = validatePlan(script, mode, target, profiles);
   const app = lookup(target).public;
   const tests = [];
-  for (const lane of mode === 'both' ? ['standard', 'adversarial'] : [mode]) {
-    const mobile = lane === 'adversarial';
-    for (const { edge, steps } of scenarios) {
-      if (edge && !mobile) continue;
-      const start = Date.now();
-      const driver = await session(target, execution, mobile);
-      let step,
-        error,
-        artifacts = [];
-      try {
-        for (step of steps) {
-          if (execution === 'supervised') await confirmStep(id, step, lane);
-          await driver.step(step);
+  for (const profile of profiles.length ? profiles : [undefined]) {
+    for (const lane of mode === 'both' ? ['standard', 'adversarial'] : [mode]) {
+      const mobile = lane === 'adversarial';
+      const project = profile ? lane + ' · ' + profile : lane;
+      for (const { edge, steps, profile: role } of scenarios) {
+        if (role && role !== profile) continue;
+        if (edge && !mobile) continue;
+        const start = Date.now();
+        const driver = await session(target, execution, mobile, profile);
+        let step,
+          error,
+          artifacts = [];
+        try {
+          for (step of steps) {
+            if (execution === 'supervised') await confirmStep(id, step, project);
+            await driver.step(step);
+          }
+          if (mobile && ['web', 'electron'].includes(app.kind)) {
+            step = 'Fit content inside window';
+            await driver.checkLayout?.();
+          }
+        } catch (cause) {
+          if (cause.authRequired) throw authError(profile);
+          if (cause.stopped) throw cause;
+          error = {
+            message: step + ' — ' + (profile ? 'Signed-in check failed.' : cause.message.split('\n')[0]),
+          };
+          if (!profile) artifacts = await capture(driver).catch(() => []);
+        } finally {
+          await driver.close();
         }
-        if (mobile && ['web', 'electron'].includes(app.kind)) {
-          step = 'Fit content inside window';
-          await driver.checkLayout?.();
-        }
-      } catch (cause) {
-        if (cause.stopped) throw cause;
-        error = { message: step + ' — ' + cause.message.split('\n')[0] };
-        artifacts = await capture(driver).catch(() => []);
-      } finally {
-        await driver.close();
+        const title = steps.join(' | ');
+        tests.push({
+          title,
+          project,
+          file: target,
+          titlePath: [target.startsWith('app:') ? target : new URL(target).host, title],
+          artifacts,
+          attempts: [{ status: error ? 'failed' : 'passed', durationMs: Date.now() - start }],
+          error,
+        });
       }
-      const title = steps.join(' | ');
-      tests.push({
-        title,
-        project: lane,
-        file: target,
-        titlePath: [target.startsWith('app:') ? target : new URL(target).host, title],
-        artifacts,
-        attempts: [{ status: error ? 'failed' : 'passed', durationMs: Date.now() - start }],
-        error,
-      });
     }
   }
   return tests;

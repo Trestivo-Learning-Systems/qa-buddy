@@ -11,6 +11,7 @@ const labels = {
   exhausted: 'Limit reached',
   testing: 'Testing…',
   reporting: 'Reporting…',
+  auth_required: 'Sign-in required',
 };
 const badge = (status) => `<span class="badge ${esc(status)}">${esc(labels[status] || status)}</span>`;
 const list = (rows, empty) =>
@@ -21,13 +22,16 @@ const fields = setup.elements;
 const routing = delivery.elements;
 const values = () => ({
   ...Object.fromEntries(new FormData(setup)),
+  profiles: [...new FormData(setup).getAll('profiles')],
   docs: fields.source.value === 'docs' ? fields.docs.value : '',
 });
 let studio;
 let timer;
 let version = 0;
 let recording;
+let recordingProfile;
 let recordingTimer;
+const authStatus = new Map();
 
 async function api(path, body) {
   const response = await fetch(
@@ -89,6 +93,57 @@ function appCatalog() {
       }));
 }
 
+function profilesFor(target) {
+  const app = appCatalog().find((candidate) => candidate.target === target);
+  return app?.profiles || [];
+}
+function profileLabel(profile) {
+  return `${profile.label || profile.id} · ${profile.method || 'saved session'}`;
+}
+function campaignProfileControls({ clear = false } = {}) {
+  const target = fields.target.value;
+  const profiles = profilesFor(target);
+  const selected = clear ? new Set() : new Set([...new FormData(setup).getAll('profiles')]);
+  $('#campaignProfiles').innerHTML = profiles.length
+    ? profiles
+        .map(
+          (profile) =>
+            `<label class="profile-choice"><input type="checkbox" name="profiles" value="${esc(profile.id)}" ${selected.has(profile.id) ? 'checked' : ''}/><span><strong>${esc(profile.label || profile.id)}</strong><small>ID ${esc(profile.id)} · ${esc(profile.method || 'runner profile')}</small></span></label>`,
+        )
+        .join('')
+    : '<p class="muted">No protected identities are approved for this application. This campaign will use a guest session.</p>';
+  $('#campaignAuth').hidden = !profiles.length;
+}
+
+function desktopProfileControls(target) {
+  const profiles = profilesFor(target);
+  const desktop = $('#desktopProfile');
+  const previous = desktop.value;
+  desktop.innerHTML =
+    '<option value="">Guest session</option>' +
+    profiles.map((profile) => option(profile.id, profileLabel(profile))).join('');
+  if (profiles.some((profile) => profile.id === previous)) desktop.value = previous;
+  $('#desktopProfileLabel').hidden = !profiles.length;
+  $('#desktopProfileHint').hidden = !profiles.length;
+}
+
+function selectedProfiles() {
+  return profilesFor(fields.target.value).filter((profile) =>
+    [...new FormData(setup).getAll('profiles')].includes(profile.id),
+  );
+}
+
+function renderProfileSummary() {
+  const profiles = selectedProfiles();
+  const message = profiles.length
+    ? `Testing as ${profiles.map((profile) => profile.label || profile.id).join(', ')}. Credentials remain on the runner.`
+    : 'Testing as Guest. No protected identity is attached.';
+  for (const element of [$('#reviewAuth'), $('#deliveryAuth')]) {
+    element.hidden = false;
+    element.textContent = message;
+  }
+}
+
 function configureTargets() {
   const current = fields.target.value;
   const catalog = appCatalog();
@@ -112,6 +167,7 @@ function configureTargets() {
   const options = catalog.filter((app) => app.kind === fields.kind.value);
   fields.target.innerHTML = options.map((app) => option(app.target, `${app.label} · ${app.runner}`)).join('');
   if (options.some((app) => app.target === current)) fields.target.value = current;
+  campaignProfileControls();
   desktopOptions();
 }
 
@@ -147,6 +203,7 @@ function desktopOptions() {
     .querySelectorAll('#desktopRecorder button, #desktopAction')
     .forEach((el) => (el.disabled = !recording));
   if (!recording) $('#runnerState').textContent = selected ? 'Ready to open' : 'Setup required';
+  desktopProfileControls(selected?.target);
 }
 
 function controls() {
@@ -173,6 +230,7 @@ function desktopControl(control) {
 function clearRecording() {
   clearTimeout(recordingTimer);
   recording = undefined;
+  recordingProfile = undefined;
   $('#desktopPreview')?.remove();
   $('#desktopControls').textContent = 'No active session.';
   $('#desktopSession .muted').textContent = 'Inspect the application before acting.';
@@ -244,11 +302,13 @@ async function startDesktop() {
   fields.kind.value = app.kind;
   configureTargets();
   fields.target.value = target;
-  const state = await api('record/start', { target });
+  const profile = $('#desktopProfile').value;
+  const state = await api('record/start', { target, profiles: profile ? [profile] : [] });
   if (location.hash !== '#desktop') {
     await api('record/stop', { id: state.id });
     return;
   }
+  recordingProfile = profile || undefined;
   const name = fields.namedItem('name');
   if (!name.value.trim() || name.value === name.defaultValue || name.value === name.dataset.recordedName) {
     name.value = name.dataset.recordedName = (app.label.trim() || app.target).slice(0, 80);
@@ -264,6 +324,7 @@ async function recordDesktopStep(step) {
 
 async function finishDesktop() {
   if (!recording?.id) throw new Error('Open a supervised session first.');
+  const profile = recordingProfile;
   const plan = await api('record/stop', { id: recording.id });
   clearRecording();
   delivery.reset();
@@ -272,6 +333,11 @@ async function finishDesktop() {
   fields.source.value = 'record';
   fields.agent.value = 'Local';
   fields.execution.value = 'supervised';
+  campaignProfileControls({ clear: true });
+  if (profile) {
+    const checkbox = setup.querySelector(`input[name="profiles"][value="${CSS.escape(profile)}"]`);
+    if (checkbox) checkbox.checked = true;
+  }
   controls();
   $('#script').value = plan.script;
   $('#evidence').textContent = plan.evidence || 'Guided desktop session';
@@ -414,6 +480,26 @@ function connections() {
       'No approved applications configured yet.',
     ) +
     '<p>Configuration indicates settings only. Connectivity is checked when a session or campaign starts.</p>';
+  const catalog = appCatalog().filter((app) => app.canCreateProfile);
+  const previous = $('#identityApp').value;
+  $('#identityApp').innerHTML = catalog.map((app) => option(app.target, app.label)).join('');
+  if (catalog.some((app) => app.target === previous)) $('#identityApp').value = previous;
+  $('#createIdentity').hidden = !catalog.length;
+  const profiles = appCatalog().flatMap((app) =>
+    (app.profiles || []).map((profile) => ({ ...profile, target: app.target, application: app.label })),
+  );
+  $('#authProfiles').innerHTML = list(
+    profiles.map((profile) => {
+      const key = `${profile.target}/${profile.id}`;
+      const status = authStatus.get(key);
+      const hint =
+        profile.method === 'interactive'
+          ? 'Complete the sign-in and any MFA in the runner window.'
+          : 'Verification runs on the approved runner.';
+      return `<div class="entry auth-entry"><div class="grow"><strong>${esc(profile.label || profile.id)}</strong><small>${esc(profile.application)} · ${esc(profile.method || 'runner profile')} · ID ${esc(profile.id)}</small><small class="auth-hint">${hint}</small><span class="auth-status ${esc(status?.kind || '')}" data-auth-status="${esc(key)}" role="status" aria-live="polite">${esc(status?.message || '')}</span></div><span class="badge">Private</span><button class="light" data-auth="verify" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Verify sign-in</button>${profile.method === 'interactive' ? `<button class="light" data-auth="forget" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Forget session</button>` : ''}</div>`;
+    }),
+    'No authentication profiles are configured for approved applications. Add profiles to the private runner configuration.',
+  );
 }
 
 function deliveryReceipt(result) {
@@ -432,15 +518,18 @@ function detail(item) {
   $('#detail').innerHTML =
     `<a href="#workspace">← Workspace</a><div class="row"><h1>${esc(item.name)}</h1>${badge(item.status)}</div>
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
+    ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
     ${roundTrail(item)}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
     ${studio.pending?.campaign === item.id ? `<div class="supervise"><div><b>SUPERVISION REQUIRED</b><strong>${esc(studio.pending.step || 'Approve the next desktop action')}</strong><small>${esc(studio.pending.lane)} · Confirm this step before it runs.</small></div><div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>` : ''}
     ${
-      item.status === 'waiting'
-        ? `<div class="card"><h2>Verify the next build</h2>After deploying the fix, rerun this exact plan.
+      item.status === 'auth_required'
+        ? `<div class="card auth-blocked"><b>SIGN-IN REQUIRED</b><h2>Authentication needs attention</h2><p>The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.</p><div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume">Resume round →</button></div></div>`
+        : item.status === 'waiting'
+          ? `<div class="card"><h2>Verify the next build</h2>After deploying the fix, rerun this exact plan.
       ${studio.callbackReady ? `<details><summary>CI callback · POST to the API</summary><pre>${esc(studio.callbackBase)}/api/campaigns/${item.id}/ready\nAuthorization: Bearer $PACK_CALLBACK_TOKEN\nContent-Type: application/json\n\n{"round":${item.round}}</pre></details>` : ''}
       <div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="retest">Retest now →</button></div></div>`
-        : ''
+          : ''
     }
     <details><summary>Approved plan</summary><pre>${esc(item.script)}</pre></details>
     <div class="row"><h2>Round reports</h2><a download="jca-qa-buddy-${item.id}.json" href="/api/campaigns/${item.id}">↓ Download JSON</a></div>
@@ -544,6 +633,10 @@ fields.kind.addEventListener('change', () => {
   configureTargets();
   controls();
 });
+fields.target.addEventListener('change', () => {
+  campaignProfileControls({ clear: true });
+  controls();
+});
 document
   .querySelectorAll('[name=surface]')
   .forEach((input) => input.addEventListener('change', desktopOptions));
@@ -567,6 +660,11 @@ document.addEventListener('submit', async (event) => {
         return;
       }
       const input = values();
+      if (input.profiles.length && input.agent !== 'Local' && input.source === 'explore') {
+        throw new Error(
+          'Authenticated exploration uses the Local planner. Choose Local or use documentation.',
+        );
+      }
       const plan = await api('learn', input);
       if (JSON.stringify(input) !== JSON.stringify(values())) throw new Error('Setup changed. Draft again.');
       $('#evidence').textContent = plan.evidence;
@@ -578,7 +676,9 @@ document.addEventListener('submit', async (event) => {
         script: $('#script').value,
         mode: input.mode,
         target: input.target,
+        profiles: input.profiles,
       });
+      renderProfileSummary();
       $('#recap').textContent =
         `${input.name} · ${input.target} · ${input.mode} · ${count} scenario${count === 1 ? '' : 's'}`;
       step(2);
@@ -622,6 +722,9 @@ document.addEventListener('click', async (event) => {
       configureTargets();
       fields.execution.value = item.execution || 'unattended';
       for (const key of ['name', 'target', 'mode', 'agent', 'source']) fields[key].value = item[key];
+      campaignProfileControls({ clear: true });
+      for (const checkbox of setup.querySelectorAll('input[name="profiles"]'))
+        checkbox.checked = (item.profiles || []).includes(checkbox.value);
       $('#script').value = item.script;
       $('#evidence').textContent = 'Reused from ' + item.name;
       controls();
@@ -670,6 +773,68 @@ document.addEventListener('click', async (event) => {
       });
       await render();
     } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+    return;
+  }
+  if (button.id === 'saveIdentity') {
+    const target = $('#identityApp').value;
+    const profile = $('#identityId').value.trim();
+    const message = $('#identityMessage');
+    button.disabled = true;
+    try {
+      await api('auth/create', {
+        target,
+        profile,
+        label: $('#identityLabel').value.trim(),
+        verifyText: $('#identityMarker').value.trim(),
+      });
+      $('#createIdentity').open = false;
+      for (const input of document.querySelectorAll('#createIdentity input')) input.value = '';
+      await render();
+      message.textContent = 'Created ' + profile + '. Choose Verify sign-in below to save a session.';
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  if (data.auth) {
+    const authKey = `${data.target}/${data.profile}`;
+    const status = document.querySelector(`[data-auth-status="${CSS.escape(authKey)}"]`);
+    authStatus.set(authKey, {
+      kind: 'pending',
+      message:
+        data.auth === 'verify'
+          ? 'Verifying sign-in on the runner…'
+          : 'Removing saved session from the runner…',
+    });
+    if (status) {
+      status.className = 'auth-status pending';
+      status.textContent = authStatus.get(authKey).message;
+    }
+    button.disabled = true;
+    try {
+      await api(`auth/${data.auth}`, { target: data.target, profile: data.profile });
+      authStatus.set(authKey, {
+        kind: 'success',
+        message:
+          data.auth === 'verify'
+            ? 'Sign-in verified. This identity is ready for a campaign.'
+            : 'Saved session removed.',
+      });
+      await render();
+    } catch (error) {
+      authStatus.set(authKey, {
+        kind: 'failure',
+        message: 'Sign-in was not verified. Check the runner and try again.',
+      });
+      if (status) {
+        status.className = 'auth-status failure';
+        status.textContent = authStatus.get(authKey).message;
+      }
       showError(error);
       button.disabled = false;
     }

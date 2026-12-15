@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
 import { openSession } from './engine.mjs';
+import { forgetProfile } from './auth.mjs';
 import { checkStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
 
@@ -19,13 +20,30 @@ async function close() {
   lease = null;
   await old?.session.close();
 }
-async function dispatch({ op, id, kind, mobile, execution, step }) {
+async function dispatch({ op, id, kind, mobile, execution, step, profile, profileMethod, verify }) {
+  if (op === 'forget') {
+    requireValid(!lease, 'Runner is busy.', 409);
+    const app = apps.find((entry) => entry.id === id && entry.kind === kind);
+    requireValid(app, 'Application not configured on this runner.');
+    await forgetProfile(app, profile);
+    return {};
+  }
   if (op === 'open') {
     requireValid(!lease, 'Runner is busy.', 409);
     const app = apps.find((a) => a.id === id && a.kind === kind);
     requireValid(app, 'Application not configured on this runner.');
     requireValid(['unattended', 'visible', 'supervised'].includes(execution), 'Unsupported execution mode.');
-    const session = await openSession(app, { execution, mobile: mobile === true });
+    if (profile !== undefined)
+      requireValid(
+        app.profiles?.some((p) => p.id === profile && p.method === profileMethod),
+        'Profile configuration differs on this runner.',
+      );
+    const session = await openSession(app, {
+      execution,
+      mobile: mobile === true,
+      profile,
+      verify: verify === true,
+    });
     lease = { session, id: randomUUID(), app };
     return { id: lease.id };
   }
@@ -87,7 +105,12 @@ const server = createServer(async (req, res) => {
     }
   } catch (err) {
     res.statusCode = err.status || 400;
-    res.end(JSON.stringify({ error: err.message }));
+    res.end(
+      JSON.stringify({
+        error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
+        authRequired: err.authRequired === true,
+      }),
+    );
   }
 });
 server.listen(Number(process.env.PACK_RUNNER_PORT || 4180), '127.0.0.1', () => {

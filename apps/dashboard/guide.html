@@ -38,6 +38,16 @@ npm run dev</pre>
 available Add to cart
 click Add to cart | see $13.75</pre>
     </details>
+    <details><summary>Authenticated applications · profiles, roles and sign-in</summary>
+      <p>For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections choose Create an interactive profile. Use an exact, non-sensitive role marker that stays visible on every screen. For external login origins or automatic credentials, configure profiles in the private catalog. A profile has a stable ID, a role label and a sign-in method. QA Buddy stores only the profile ID in a campaign, report or JSON download. It never places passwords, browser cookies, tokens, certificates or saved login state in the dashboard.</p>
+      <p>Open <strong>Connections</strong> and choose <strong>Verify sign-in</strong>. Interactive profiles open a visible browser on the runner so a tester can complete SSO or MFA. Password, bearer token and certificate profiles read their secret reference on that runner. When verification succeeds, select the approved identities under Test identities in a campaign.</p>
+      <p>Use Local when exploring an authenticated application. Explore runs as the first selected identity. Documentation can be planned with any available planner. Each browser scenario starts in a fresh context. Existing desktop profiles check the signed-in role on launch. If a session expires, QA Buddy marks the campaign <strong>Sign-in required</strong>, creates no defect ticket and lets you verify the profile then resume the same round from the beginning. Earlier actions may repeat.</p>
+      <pre>see Staff workspace
+as manager: available Manage team
+as reader: absent Manage team
+as reader: edge: absent Manage team</pre>
+      <p>Plain scenarios run for every selected identity. Prefix a scenario with <code>as profile-id:</code> for one role. Use Manager and Reader for the Coffee staff demo. For Manual reader, enter reader and coffee in the runner window. Forget session removes the local copy. Keep secrets out of scripts and markers. Signed-in recordings and reports omit screenshots. See the full <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/authentication.md" target="_blank" rel="noopener noreferrer">authentication guide ↗</a> for runner configuration and security boundaries.</p>
+    </details>
     <details><summary>Configure a planner or model</summary>
       <p>Choose Local to keep planning on this computer. Other planners receive the supplied documentation or page snapshot. Avoid secrets. Configure the server in .env, restart it, then check Connections. Configured means settings exist; draft a plan to test the connection.</p>
       <ul>

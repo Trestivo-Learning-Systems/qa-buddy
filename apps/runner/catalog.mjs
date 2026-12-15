@@ -12,6 +12,71 @@ export function validUrl(value) {
   return url.href;
 }
 
+const safeOrigin = (url) =>
+  url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+const nonempty = (value) => typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
+const secretRef = (value) =>
+  typeof value === 'string' && /^PACK_AUTH_[A-Z0-9_]+$/.test(value) && value !== 'PACK_AUTH_STATE_KEY';
+
+function publicProfiles({ profiles = [], kind, path, id }, remote) {
+  requireValid(Array.isArray(profiles), 'Profiles must be an array for ' + id);
+  const seen = new Set();
+  return profiles.map((p) => {
+    requireValid(
+      p &&
+        typeof p.id === 'string' &&
+        ids.test(p.id) &&
+        !seen.has(p.id) &&
+        nonempty(p.label || p.id) &&
+        (kind === 'web'
+          ? ['password', 'interactive', 'bearer', 'certificate'].includes(p.method)
+          : p.method === 'existing'),
+      'Use unique profile IDs and supported methods for ' + id,
+    );
+    seen.add(p.id);
+    const info = { id: p.id, label: p.label || p.id, method: p.method };
+    const fields = {
+      password: ['usernameLabel', 'passwordLabel', 'submitLabel', 'usernameEnv', 'passwordEnv'],
+      bearer: ['tokenEnv'],
+      certificate: ['certEnv', 'keyEnv', 'passphraseEnv'],
+      interactive: ['allowedLoginOrigins'],
+      existing: [],
+    }[p.method];
+    const allowed = remote
+      ? Object.keys(info)
+      : [...Object.keys(info), 'verifyText', 'expiredText', ...fields];
+    requireValid(
+      Object.keys(p).every((k) => allowed.includes(k)),
+      'Unknown profile fields. Keep secrets on the runner and use environment references.',
+    );
+    if (remote) return info;
+    requireValid(
+      nonempty(p.verifyText) && (p.expiredText === undefined || nonempty(p.expiredText)),
+      'Set a visible identity marker in verifyText for ' + p.id,
+    );
+    if (kind === 'web')
+      requireValid(safeOrigin(new URL(validUrl(path))), 'Authenticated targets require HTTPS or loopback.');
+    for (const key of fields) {
+      if (key === 'allowedLoginOrigins') {
+        requireValid(
+          Array.isArray(p[key] ?? []) &&
+            (p[key] ?? []).every((value) => {
+              const url = new URL(validUrl(value));
+              return url.pathname === '/' && safeOrigin(url);
+            }),
+          'Use exact HTTPS or loopback origins for interactive sign-in.',
+        );
+      } else if (key !== 'passphraseEnv' || p[key] !== undefined) {
+        requireValid(
+          key.endsWith('Env') ? secretRef(p[key]) : nonempty(p[key]),
+          'Configure ' + key + ' for ' + p.id + '. Secret references must start with PACK_AUTH_.',
+        );
+      }
+    }
+    return info;
+  });
+}
+
 export function loadCatalog(path = file) {
   if (!existsSync(path) && !env.PACK_APPS_FILE && path === file) return [];
   const input = JSON.parse(readFileSync(path, 'utf8'));
@@ -60,11 +125,12 @@ export function loadCatalog(path = file) {
         'Use named templates with absolute paths.',
       );
     }
+    const profiles = publicProfiles(app, remote);
     const names = remote ? app.templates || [] : Object.keys(templates);
     return {
       ...app,
       path: !remote && kind === 'web' ? validUrl(app.path) : app.path,
-      public: { target: 'app:' + id, kind, label, runner, remote, templates: names },
+      public: { target: 'app:' + id, kind, label, runner, remote, profiles, templates: names },
     };
   });
 }
