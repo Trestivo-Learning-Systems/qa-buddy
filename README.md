@@ -1,6 +1,6 @@
 # JCA QA Buddy
 
-By [James Cloud Advisory](https://www.jamescloudadvisory.com/), a DBA of [Trestivo Learning Systems LLC](https://www.trestivo.com/) · [GitHub repository](https://github.com/damienjames/qa-buddy)
+By [James Cloud Advisory](https://www.jamescloudadvisory.com/), a DBA of [Trestivo Learning Systems LLC](https://www.trestivo.com/) · [GitHub repository](https://github.com/Trestivo-Learning-Systems/qa-buddy)
 
 Did the fix work? QA Buddy keeps the browser checks you approved and runs them again when a new build is ready. Start with written requirements or let the local planner inspect a page. Review the steps before they run, then follow the results in your **Campaign journal**.
 

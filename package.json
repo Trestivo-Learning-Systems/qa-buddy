@@ -4,7 +4,7 @@
   "private": true,
   "author": "Trestivo Learning Systems LLC d/b/a James Cloud Advisory",
   "license": "MIT",
-  "repository": "github:damienjames/qa-buddy",
+  "repository": "github:Trestivo-Learning-Systems/qa-buddy",
   "type": "module",
   "description": "JCA QA Buddy: browser test planning, Playwright checks and repair verification",
   "engines": {
