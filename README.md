@@ -32,6 +32,14 @@ Under **Reusable steps and test data**, insert a same-target workflow as a copy.
 
 Run `node scripts/library-check.mjs` against a disposable local demo installation to exercise draft recovery, versioning and repeated browser execution.
 
+### Automatic recovery on replay
+
+**Auto-heal renamed controls** is selected in Delivery for local web and Electron library replays. Clear it for strict label matching. The first passing scenario with recovery enabled records hashes of unique control identities in PostgreSQL. A revision has separate observations per scenario, coverage lane and role. Existing tests need a successful run with this feature before they can recover.
+
+When a click or fill label disappears, the runner can use a unique equivalent label such as Save → Save changes or Email → Email address. It requires the same page, unique data-testid or DOM ID and matching control details. Ambiguous alternatives, changed identities and unrelated labels require review. The runner never retries an action after dispatch or relaxes assertions. Check the campaign round and run steps for auto-healed actions. Saved scripts stay intact. Save a new revision to adopt a changed workflow.
+
+To test with a disposable installation, start the API with `PACK_TARGETS=http://127.0.0.1:4577/` and run `node scripts/healing-check.mjs`. The test serves its own temporary application and includes deliberate failures.
+
 ## Quality reports
 
 Open [Reports](http://127.0.0.1:4175/#reports) for the current campaign queue, daily results, pass rate versus the previous period, results by role, recurring failures, flaky passes and slow checks. Open a run to inspect its previous result, individual attempts, campaign steps and evidence. Export an offline HTML briefing, print to PDF, download CSV or JSON, or use JUnit XML for a single run.

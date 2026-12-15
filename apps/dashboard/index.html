@@ -406,6 +406,14 @@ upload Evidence = sample.pdf | see Ready</pre
           <summary>Steps to run</summary>
           <pre id="resolvedSteps"></pre>
         </details>
+        <div id="healingFields" hidden>
+          <label><input type="checkbox" id="autoHeal" checked /> Auto-heal renamed controls</label>
+          <small
+            >Exact library replays on local web and Electron runners can reuse a unique ID from a passing
+            scenario for equivalent click and fill labels. Assertions stay strict. Clear for strict label
+            matching.</small
+          >
+        </div>
         <div id="fixtureFields" hidden>
           <label
             >Test data<select name="fixture">

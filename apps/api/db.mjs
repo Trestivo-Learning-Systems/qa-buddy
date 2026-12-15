@@ -31,6 +31,9 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS test_identities (
+  scope TEXT PRIMARY KEY, identities JSONB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS test_library (
   id BIGSERIAL PRIMARY KEY, target TEXT NOT NULL, name TEXT NOT NULL,
   revisions JSONB NOT NULL, UNIQUE (target, name)

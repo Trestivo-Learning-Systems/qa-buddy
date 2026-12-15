@@ -94,7 +94,11 @@ function stepList(steps = []) {
   for (const step of steps) {
     const item = element('li', `step ${statusClass(step.status)}`);
     item.append(
-      element('span', 'step-name', step.step || step.name || 'Unnamed step'),
+      element(
+        'span',
+        'step-name',
+        (step.step || step.name || 'Unnamed step') + (step.healed ? ' · Auto-healed by stable ID' : ''),
+      ),
       badge(step.status === 'notRun' ? 'not run' : step.status),
       element('time', '', step.status === 'notRun' ? '—' : duration(step.durationMs ?? step.duration_ms)),
     );

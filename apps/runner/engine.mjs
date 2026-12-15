@@ -1,3 +1,4 @@
+import { resolveAction } from './healing.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -281,8 +282,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   const control = (name) =>
     page
       .getByRole('button', { name, exact: true })
-      .or(page.getByRole('link', { name, exact: true }))
-      .first();
+      .or(page.getByRole('link', { name, exact: true }));
   return {
     verifyIdentity: () =>
       isElectron ? verifyElectronAuthentication(page, app, profile) : authentication.verify(page),
@@ -327,10 +327,11 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       return result;
     },
     visual,
-    async step(raw) {
+    async step(raw, recovery) {
       const { action, value } = parseStep(raw);
       if (action === 'click') {
-        const target = control(value);
+        const exact = control(value);
+        const target = recovery ? await resolveAction(page, exact, value, false, recovery) : exact.first();
         if (mobile) {
           await target.focus();
           return target.press('Enter');
@@ -339,7 +340,8 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       }
       if (action === 'fill') {
         const [label, ...parts] = value.split(' = ');
-        const input = page.getByLabel(label, { exact: true });
+        const exact = page.getByLabel(label, { exact: true });
+        const input = recovery ? await resolveAction(page, exact, label, true, recovery) : exact;
         if (await input.evaluate((el) => el.type === 'password' || el.autocomplete === 'one-time-code'))
           throw Error('Complete sign-in in the runner browser.');
         return input.fill(parts.join(' = '));
@@ -374,7 +376,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       if (action === 'absent')
         return page.getByText(value).filter({ visible: true }).first().waitFor({ state: 'hidden' });
       if (action === 'available') {
-        const target = control(value);
+        const target = control(value).first();
         await target.waitFor();
         if (!(await target.isEnabled())) throw new Error(`${value} is unavailable`);
         return;
@@ -527,7 +529,7 @@ export async function openSession(
   };
   return {
     snapshot: () => guarded(() => driver.snapshot()),
-    step: (raw) => guarded(() => driver.step(raw)),
+    step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
     checkLayout: () => guarded(() => driver.checkLayout?.()),
     quality: (options) => guarded(() => driver.quality?.(options)),
     visual: async () => {

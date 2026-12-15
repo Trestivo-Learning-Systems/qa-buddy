@@ -281,7 +281,7 @@ export async function session(
     let closed = false;
     return {
       ...driver,
-      step: (raw) => guarded(() => driver.step(raw)),
+      step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
       snapshot: () => guarded(() => driver.snapshot()),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
       quality: (options) => guarded(() => driver.quality?.(options)),

@@ -316,7 +316,7 @@ export function briefing(data, now = new Date()) {
             t.project,
             t.title,
             e.step,
-            e.status,
+            e.healed ? e.status + ' · Auto-healed by stable ID' : e.status,
             e.status === 'notRun' ? '—' : duration(e.durationMs),
           ]),
         ),

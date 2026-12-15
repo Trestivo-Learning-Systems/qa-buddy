@@ -326,6 +326,7 @@ export async function execute({
   profiles = [],
   testOptions = {},
   fixtureId,
+  healing,
 }) {
   const scenarios = validatePlan(script, mode, target, profiles);
   const qualityOptions = normalizeTestOptions(testOptions);
@@ -335,10 +336,15 @@ export async function execute({
     for (const lane of mode === 'both' ? ['standard', 'adversarial'] : [mode]) {
       const mobile = lane === 'adversarial';
       const project = profile ? lane + ' · ' + profile : lane;
-      for (const { edge, steps, profile: role } of scenarios) {
+      for (const [scenario, { edge, steps, profile: role }] of scenarios.entries()) {
         if (role && role !== profile) continue;
         if (edge && !mobile) continue;
         const title = steps.join(' | ');
+        const baseline =
+          healing && !app.remote && ['web', 'electron'].includes(app.kind)
+            ? await healing(project, scenario)
+            : null;
+        const observed = {};
         const start = Date.now();
         const driver = await session(target, execution, mobile, profile, false, qualityOptions);
         let step,
@@ -361,7 +367,13 @@ export async function execute({
                 // Keep the reviewed plan and report stable. The disposable
                 // fixture token only exists in the runner command.
                 const runtimeStep = fixtureId ? step.replaceAll('{{caseId}}', fixtureId) : step;
-                await driver.step(runtimeStep);
+                const recovery =
+                  baseline && /^(click|fill) /.test(step)
+                    ? { expected: baseline.identities[index] }
+                    : undefined;
+                await driver.step(runtimeStep, recovery);
+                if (recovery?.observed && !recovery.expected) observed[index] = recovery.observed;
+                if (recovery?.healed) event.healed = true;
               }
               event.status = 'passed';
             } finally {
@@ -372,8 +384,9 @@ export async function execute({
           if (qualityOptions.checks.visual && !profile && id) {
             const visual = await driver.visual?.();
             if (visual?.png) {
-              const { saveVisualCandidate, visualCaseId, visualScope, compareVisual } =
-                await import('./visual.mjs');
+              const { saveVisualCandidate, visualCaseId, visualScope, compareVisual } = await import(
+                './visual.mjs'
+              );
               quality ??= {};
               const caseId = visualCaseId(title);
               const scope = visualScope({ target, lane: project, testOptions: qualityOptions });
@@ -403,6 +416,7 @@ export async function execute({
         } finally {
           await driver.close();
         }
+        if (!error && baseline) await baseline.learn(observed);
         tests.push({
           title,
           project,

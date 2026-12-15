@@ -656,6 +656,7 @@ function detail(item) {
         (
           result,
         ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
+      ${result.healed?.length ? '<p>Auto-healed · ' + result.healed.map((entry) => esc(entry.project + ' · ' + entry.step)).join('<br>') + '</p>' : ''}
       ${result.release ? `<small>${esc(result.release.provenance?.build || 'Unverified build')} · ${esc(result.release.underlying)} · ${esc(result.release.reason)}</small>` : ''}
       ${(result.tests || [])
         .map((test, i) => {
@@ -1055,6 +1056,11 @@ document.addEventListener('submit', async (event) => {
       $('#recap').textContent =
         `${input.name} · ${input.target} · ${input.mode} · ${count} scenario${count === 1 ? '' : 's'}`;
       if (script !== resolvedScript()) throw Error('Steps changed. Review again.');
+      $('#healingFields').hidden =
+        !library ||
+        !appCatalog().some(
+          (app) => app.target === input.target && !app.remote && ['web', 'electron'].includes(app.kind),
+        );
       $('#resolvedSteps').textContent = script;
       step(2);
     } else {
@@ -1065,6 +1071,7 @@ document.addEventListener('submit', async (event) => {
         ...input,
         ...gateInputs(delivery),
         library,
+        autoHeal: !$('#healingFields').hidden && $('#autoHeal').checked,
         fixture: routing.fixture.value,
         ...knowledge.payload(),
         script,

@@ -1,3 +1,4 @@
+import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
 import { requireValid, send } from './http.mjs';
 import { randomUUID } from 'node:crypto';
@@ -84,6 +85,9 @@ async function report(item, result) {
       : '') +
     (result.release?.underlying
       ? `Release decision · ${result.release.underlying} · ${result.release.reason}\n`
+      : '') +
+    (result.healed?.length
+      ? `Auto-healed ${result.healed.length} step(s) using saved control identities.\n`
       : '') +
     result.failures
       .map((test) =>
@@ -192,7 +196,8 @@ async function deliver(item, result) {
 async function run(item) {
   const startedAt = new Date().toISOString();
   try {
-    const tests = await withFixture(item, execute, send, save);
+    const healing = item.autoHeal ? healingStore(item.release.planId) : undefined;
+    const tests = await withFixture(item, (plan) => execute({ ...plan, healing }), send, save);
     const counts = await ingest({
       project: item.name,
       startedAt,
@@ -210,6 +215,11 @@ async function run(item) {
       ...counts,
       startedAt,
       round: item.round,
+      healed: tests.flatMap((test) =>
+        test.steps
+          .filter((step) => step.healed)
+          .map(({ step }) => ({ project: test.project, title: test.title, step })),
+      ),
       failures: tests.filter((test) => test.error),
       tests: tests.map(({ title, project, quality }) => ({ title, project, quality })),
       delivery: 'JSON saved',
@@ -528,6 +538,7 @@ export async function campaigns(method, path, input, authorization) {
       });
       item = {
         ...campaignSettings,
+        autoHeal: Boolean(input.library && release.planId && input.autoHeal === true),
         name,
         script,
         output,
