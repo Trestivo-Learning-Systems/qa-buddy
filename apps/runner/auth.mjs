@@ -5,15 +5,65 @@ import { resolve } from 'node:path';
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const secretPattern = /^PACK_AUTH_[A-Z0-9_]+$/;
 export class AuthenticationRequired extends Error {
-  constructor(message = 'Authentication is required before this campaign can run.') {
+  constructor(message = 'Authentication is required before this campaign can run.', challenge) {
     super(message);
     this.name = 'AuthenticationRequired';
     this.authRequired = true;
+    if (challenge) this.challenge = challenge;
   }
 }
 const fail = (message) => {
   throw new AuthenticationRequired(message);
 };
+export function challengeKind(page) {
+  return page
+    .evaluate(() => {
+      const visible = (element) => {
+        const style = getComputedStyle(element);
+        const box = element.getBoundingClientRect();
+        return style.visibility !== 'hidden' && style.display !== 'none' && box.width > 0 && box.height > 0;
+      };
+      // Classify inside the page. Only the category leaves this context.
+      const text = (document.body?.innerText || '').toLowerCase().replace(/\s+/g, ' ');
+      const otp = [...document.querySelectorAll('input')].some(
+        (input) =>
+          visible(input) &&
+          (input.autocomplete === 'one-time-code' ||
+            /(?:\botp\b|otpcode|one.?time.?code|verification.?code|authenticator.?code|2fa.?code|mfa.?code)/i.test(
+              [input.name, input.id, input.getAttribute('aria-label'), input.placeholder]
+                .filter(Boolean)
+                .join(' '),
+            )),
+      );
+      if (otp) return 'code';
+      if (
+        /(?:touch|insert|tap|use your|present your|verify with your) (?:a |your |the )?(?:usb |hardware )?(?:security key|passkey|hardware key|usb key)/.test(
+          text,
+        )
+      )
+        return 'key';
+      if (
+        /approve (?:the |this |your )?(?:sign.?in|login|request on your)|(?:sent|check|approve).{0,40}push notification|open.{0,30}authenticator.{0,30}approve|check.{0,20}(phone|authenticator).{0,40}(approve|prompt)/.test(
+          text,
+        )
+      )
+        return 'push';
+      if (
+        /(?:enter|type|provide|submit|sent).{0,36}(?:verification|one.time|authenticator|sign.in|authentication|six.digit|6.digit|security) code|enter (?:the )?code (?:from|sent|we)/.test(
+          text,
+        )
+      )
+        return 'code';
+      return null;
+    })
+    .catch(() => null);
+}
+function challengeError(profile, kind) {
+  return new AuthenticationRequired(
+    'A second-factor challenge requires a person on the runner. No code was read or submitted.',
+    kind || profile.challenge || 'unknown',
+  );
+}
 function secret(name) {
   if (typeof name !== 'string' || !secretPattern.test(name) || !process.env[name])
     fail('A required authentication secret is unavailable.');
@@ -100,15 +150,17 @@ async function load(app, profile, origin) {
     fail('No usable saved session exists. Complete sign-in again.');
   }
 }
-export async function forgetProfile(app, id) {
+export async function forgetProfile(app, id, forceMfa = false) {
   const profile = selected(app, id);
   if (!profile) return;
-  if (profile.method !== 'interactive') fail('Only interactive sessions can be forgotten.');
+  if (profile.method !== 'interactive' && !profile.mfa && !(profile.method === 'password' && forceMfa))
+    fail('Only interactive or second-factor sessions can be forgotten.');
   await rm(file(app, profile), { force: true });
 }
-export async function prepareAuthentication(app, profileId, interactive = false) {
+export async function prepareAuthentication(app, profileId, interactive = false, forceMfa = false) {
   const target = new URL(app.path),
-    profile = selected(app, profileId);
+    selectedProfile = selected(app, profileId),
+    profile = selectedProfile && { ...selectedProfile, mfa: selectedProfile.mfa || forceMfa };
   if (!profile)
     return { profile: null, target, context: {}, origins: new Set([target.origin]), verify: async () => {} };
   const context = {};
@@ -122,9 +174,11 @@ export async function prepareAuthentication(app, profileId, interactive = false)
         passphrase: profile.passphraseEnv ? secret(profile.passphraseEnv) : undefined,
       },
     ];
-  if (profile.method === 'interactive' && !interactive)
+  if ((profile.method === 'interactive' || (profile.method === 'password' && profile.mfa)) && !interactive)
     context.storageState = await load(app, profile, target.origin);
   async function verify(page) {
+    const challenge = await challengeKind(page);
+    if (challenge) throw challengeError(profile, challenge);
     if (new URL(page.url()).origin !== target.origin)
       fail('The application session is no longer authenticated.');
     if (
@@ -136,7 +190,11 @@ export async function prepareAuthentication(app, profileId, interactive = false)
       .getByText(profile.verifyText, { exact: true })
       .first()
       .waitFor({ state: 'visible', timeout: 5000 })
-      .catch(() => fail('The signed-in identity could not be verified.'));
+      .catch(async () => {
+        const delayed = await challengeKind(page);
+        if (delayed) throw challengeError(profile, delayed);
+        fail('The signed-in identity could not be verified.');
+      });
   }
   return {
     app,
@@ -155,6 +213,8 @@ export async function signIn(page, auth) {
     try {
       if (new URL(page.url()).origin !== auth.target.origin)
         fail('The password sign-in page is outside the approved application origin.');
+      const initialChallenge = await challengeKind(page);
+      if (initialChallenge) throw challengeError(profile, initialChallenge);
       await page.getByLabel(profile.usernameLabel, { exact: true }).fill(secret(profile.usernameEnv));
       await page.getByLabel(profile.passwordLabel, { exact: true }).fill(secret(profile.passwordEnv));
       if (profile.submitLabel)
@@ -165,18 +225,33 @@ export async function signIn(page, auth) {
       fail('Form sign-in could not be completed.');
     }
   }
+  const challenge = await challengeKind(page);
+  if (challenge || auth.profile.mfa) throw challengeError(auth.profile, challenge);
   await auth.verify(page);
 }
-export async function captureInteractive(page, auth) {
+export async function captureInteractive(page, auth, onChallenge) {
   if (!auth.profile) return;
   key();
   try {
     const until = Date.now() + 180000;
-    await page.waitForURL((url) => url.origin === auth.target.origin, { timeout: 180000 });
-    await page
-      .getByText(auth.profile.verifyText, { exact: true })
-      .first()
-      .waitFor({ state: 'visible', timeout: Math.max(1, until - Date.now()) });
+    let reported;
+    while (Date.now() < until) {
+      if (page.isClosed()) throw Error('Window closed');
+      const detected =
+        (await challengeKind(page)) ||
+        (!reported && auth.profile.mfa ? auth.profile.challenge || 'unknown' : null);
+      if (detected && detected !== reported) {
+        reported = detected;
+        onChallenge?.(detected);
+      }
+      const onTarget = new URL(page.url()).origin === auth.target.origin;
+      const marker =
+        onTarget &&
+        (await page.getByText(auth.profile.verifyText, { exact: true }).filter({ visible: true }).count());
+      if (marker) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (Date.now() >= until) throw Error('Timed out');
     await auth.verify(page);
     await save(
       auth.app,

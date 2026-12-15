@@ -37,6 +37,8 @@ For an existing installation, stop the old API and run `npm run db:import -- dat
 
 ## Test signed-in applications
 
+Use **Connections → Add an online web application** to register an HTTPS test site and trusted login origins. [Two-factor authentication](docs/authentication.md#when-a-campaign-needs-2fa) pauses saved plans and deployment retests for human verification. Try the Coffee staff Operator simulation to practice without a real device.
+
 Open **Connections → Authentication profiles**. Try the built-in Coffee staff demo with Manager and Reader, or create an interactive sign-in for an approved local web app. Select the identities in New campaign and assign role-specific checks with `as reader: absent Manage team`. A lost login pauses the round before tracker delivery. Verify sign-in and resume the same round from the beginning.
 
 [Configure profiles, SSO, MFA, bearer tokens, client certificates and desktop identities](docs/authentication.md). Use synthetic test accounts. Keep credentials out of plans and only expose the dashboard to a trusted local operator.

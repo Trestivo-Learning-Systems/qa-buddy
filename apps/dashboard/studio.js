@@ -33,6 +33,21 @@ let recordingProfile;
 let recordingTimer;
 const authStatus = new Map();
 
+function challengeInstruction(challenge = {}) {
+  if (challenge.target === 'app:staff-demo' && challenge.profile === 'operator')
+    return 'Operator demo on the local runner. Choose “Approve demo sign-in” in the browser window. No real notification was sent.';
+  const kind = challenge.promptKind || challenge.challenge || 'unknown';
+  const action =
+    kind === 'push'
+      ? 'Approve the sign-in notification in your authenticator.'
+      : kind === 'key'
+        ? 'Use the security key in the runner browser.'
+        : kind === 'code'
+          ? 'Enter the code only in the runner browser.'
+          : 'Complete the provider’s requested second factor in the runner browser.';
+  return `${challenge.profile || 'Test identity'} on ${challenge.label || challenge.target || 'the approved application'} requires 2FA. ${action} QA Buddy never accepts codes, push approvals, recovery codes, or security-key responses.`;
+}
+
 async function api(path, body) {
   const response = await fetch(
     `/api/${path}`,
@@ -98,7 +113,7 @@ function profilesFor(target) {
   return app?.profiles || [];
 }
 function profileLabel(profile) {
-  return `${profile.label || profile.id} · ${profile.method || 'saved session'}`;
+  return `${profile.label || profile.id} · ${profile.method || 'saved session'}${profile.mfa ? ' · 2FA' : ''}`;
 }
 function campaignProfileControls({ clear = false } = {}) {
   const target = fields.target.value;
@@ -108,7 +123,7 @@ function campaignProfileControls({ clear = false } = {}) {
     ? profiles
         .map(
           (profile) =>
-            `<label class="profile-choice"><input type="checkbox" name="profiles" value="${esc(profile.id)}" ${selected.has(profile.id) ? 'checked' : ''}/><span><strong>${esc(profile.label || profile.id)}</strong><small>ID ${esc(profile.id)} · ${esc(profile.method || 'runner profile')}</small></span></label>`,
+            `<label class="profile-choice ${profile.mfa ? 'requires-mfa' : ''}"><input type="checkbox" name="profiles" value="${esc(profile.id)}" ${selected.has(profile.id) ? 'checked' : ''}/><span><strong>${esc(profile.label || profile.id)}${profile.mfa ? ' · 2FA required' : ''}</strong><small>ID ${esc(profile.id)} · ${esc(profile.method || 'runner profile')}${profile.mfa ? ' · needs a person on the runner' : ''}</small></span></label>`,
         )
         .join('')
     : '<p class="muted">No protected identities are approved for this application. This campaign will use a guest session.</p>';
@@ -125,6 +140,10 @@ function desktopProfileControls(target) {
   if (profiles.some((profile) => profile.id === previous)) desktop.value = previous;
   $('#desktopProfileLabel').hidden = !profiles.length;
   $('#desktopProfileHint').hidden = !profiles.length;
+  const active = profiles.find((profile) => profile.id === desktop.value);
+  $('#desktopProfileHint').textContent = active?.mfa
+    ? '2FA required. Verify this identity in Connections before opening a session. Replay pauses for verification.'
+    : 'Choose a protected profile only when the target needs a sign-in.';
 }
 
 function selectedProfiles() {
@@ -133,14 +152,26 @@ function selectedProfiles() {
   );
 }
 
+function mfaProfilesForItem(item) {
+  const current = new Set(item.profiles || []);
+  return profilesFor(item.target)
+    .filter((profile) => current.has(profile.id) && profile.mfa)
+    .map((profile) => profile.id);
+}
+
 function renderProfileSummary() {
   const profiles = selectedProfiles();
+  const mfa = profiles.filter((profile) => profile.mfa);
   const message = profiles.length
     ? `Testing as ${profiles.map((profile) => profile.label || profile.id).join(', ')}. Credentials remain on the runner.`
     : 'Testing as Guest. No protected identity is attached.';
   for (const element of [$('#reviewAuth'), $('#deliveryAuth')]) {
     element.hidden = false;
-    element.textContent = message;
+    element.textContent =
+      message +
+      (mfa.length
+        ? ` 2FA is required for ${mfa.map((profile) => profile.label || profile.id).join(', ')}. The run will pause for a person.`
+        : '');
   }
 }
 
@@ -173,9 +204,18 @@ function configureTargets() {
 
 function syncExecution() {
   const kind = fields.kind.value;
+  const mfa = selectedProfiles().filter((profile) => profile.mfa);
+  const unattended = fields.execution.querySelector('option[value="unattended"]');
+  unattended.disabled = Boolean(mfa.length);
+  if (mfa.length && fields.execution.value === 'unattended') fields.execution.value = 'visible';
+  $('#mfaSetupNotice').hidden = !mfa.length;
+  $('#mfaSetupNotice').textContent = mfa.length
+    ? `2FA required for ${mfa.map((profile) => profile.label || profile.id).join(', ')}. Verify the profile in Connections before exploring or recording. Each campaign round pauses for verification on the runner.`
+    : '';
 
-  $('#executionHint').textContent =
-    kind === 'web'
+  $('#executionHint').textContent = mfa.length
+    ? 'Visible runner required. Finish 2FA in the browser opened on the runner, then resume the campaign.'
+    : kind === 'web'
       ? 'Web checks can run unattended, visible, or step-by-step.'
       : fields.execution.value === 'supervised'
         ? 'Each action pauses for your approval in the campaign journal.'
@@ -204,6 +244,10 @@ function desktopOptions() {
     .forEach((el) => (el.disabled = !recording));
   if (!recording) $('#runnerState').textContent = selected ? 'Ready to open' : 'Setup required';
   desktopProfileControls(selected?.target);
+  const profile = profilesFor(selected?.target).find((item) => item.id === $('#desktopProfile').value);
+  $('[data-desktop-action="launch"]').title = profile?.mfa
+    ? 'A person must complete 2FA in the runner window.'
+    : '';
 }
 
 function controls() {
@@ -346,6 +390,7 @@ async function finishDesktop() {
 }
 
 function step(index) {
+  if (index > 0) renderProfileSummary();
   $('#error').hidden = true;
   document.querySelectorAll('form').forEach((form, position) => (form.hidden = index !== position));
   document
@@ -430,10 +475,10 @@ function workspace(summary) {
     .map(([count, label]) => `<div><strong>${count}</strong>${label}</div>`)
     .join('');
   $('#campaigns').innerHTML = list(
-    items.map(
-      (item) =>
-        `<a class="entry" href="#detail/${item.id}"><div class="grow">${esc(item.name)}<small>${esc(item.target)} · ${item.mode} · ${item.agent}</small></div>${roundTrail(item)} ${badge(item.status)} →</a>`,
-    ),
+    items.map((item) => {
+      const mfa = item.mfaProfiles?.length ? item.mfaProfiles : mfaProfilesForItem(item);
+      return `<a class="entry ${mfa.length || item.mfaPending?.length ? 'requires-mfa' : ''}" href="#detail/${item.id}"><div class="grow">${esc(item.name)}<small>${esc(item.target)} · ${item.mode} · ${item.agent}${mfa.length ? ' · 2FA required' : ''}</small></div>${roundTrail(item)} ${badge(item.status)} →</a>`;
+    }),
     '<b>START HERE</b><h2>Try the coffee storefront</h2><p>Explore the included demo and review its cart checks before testing.</p><button class="light" data-new>Draft my first plan →</button>',
   );
 }
@@ -475,7 +520,11 @@ function connections() {
     '<h2>Automation runners</h2>' +
     list(
       appCatalog().map((app) =>
-        row(app.label, `${app.kind} · ${app.runner}${app.remote ? ' · remote' : ''}`, true),
+        row(
+          app.label,
+          `${app.url ? app.url + ' · ' : ''}${app.kind} · ${app.runner}${app.remote ? ' · remote' : ''}`,
+          true,
+        ),
       ),
       'No approved applications configured yet.',
     ) +
@@ -485,6 +534,10 @@ function connections() {
   $('#identityApp').innerHTML = catalog.map((app) => option(app.target, app.label)).join('');
   if (catalog.some((app) => app.target === previous)) $('#identityApp').value = previous;
   $('#createIdentity').hidden = !catalog.length;
+  const verifying = [...authStatus.values()].some((status) => status.kind === 'pending');
+  const challenge = studio.authChallenge;
+  $('#authChallenge').hidden = !challenge;
+  $('#authChallenge').textContent = challenge ? challengeInstruction(challenge) : '';
   const profiles = appCatalog().flatMap((app) =>
     (app.profiles || []).map((profile) => ({ ...profile, target: app.target, application: app.label })),
   );
@@ -496,10 +549,12 @@ function connections() {
         profile.method === 'interactive'
           ? 'Complete the sign-in and any MFA in the runner window.'
           : 'Verification runs on the approved runner.';
-      return `<div class="entry auth-entry"><div class="grow"><strong>${esc(profile.label || profile.id)}</strong><small>${esc(profile.application)} · ${esc(profile.method || 'runner profile')} · ID ${esc(profile.id)}</small><small class="auth-hint">${hint}</small><span class="auth-status ${esc(status?.kind || '')}" data-auth-status="${esc(key)}" role="status" aria-live="polite">${esc(status?.message || '')}</span></div><span class="badge">Private</span><button class="light" data-auth="verify" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Verify sign-in</button>${profile.method === 'interactive' ? `<button class="light" data-auth="forget" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Forget session</button>` : ''}</div>`;
+      return `<div class="entry auth-entry ${profile.mfa ? 'requires-mfa' : ''}"><div class="grow"><strong>${esc(profile.label || profile.id)}</strong><small>${esc(profile.application)} · ${esc(profile.method || 'runner profile')} · ID ${esc(profile.id)}${profile.mfa ? ' · 2FA required' : ''}</small><small class="auth-hint">${profile.mfa ? 'A person must complete the second factor in the runner window. QA Buddy never requests the code.' : hint}</small><span class="auth-status ${esc(status?.kind || '')}" data-auth-status="${esc(key)}" role="status" aria-live="polite">${esc(status?.message || '')}</span></div><span class="badge">Private</span><button class="light" data-auth="verify" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">${profile.mfa ? 'Complete 2FA' : 'Verify sign-in'}</button>${['interactive', 'password'].includes(profile.method) && !profile.mfaLocked ? `<button class="light" data-auth="mfa"  data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}" data-mfa="${profile.mfa ? 'false' : 'true'}">${profile.mfa ? 'Mark as no 2FA' : 'Mark 2FA required'}</button>` : ''}${profile.method === 'interactive' || profile.mfa ? `<button class="light" data-auth="forget" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Forget session</button>` : ''}</div>`;
     }),
     'No authentication profiles are configured for approved applications. Add profiles to the private runner configuration.',
   );
+  if (verifying || challenge)
+    for (const button of document.querySelectorAll('[data-auth]')) button.disabled = true;
 }
 
 function deliveryReceipt(result) {
@@ -512,7 +567,7 @@ function deliveryReceipt(result) {
 
 function detail(item) {
   if (!item) throw new Error('Campaign not found. Return to Workspace.');
-  const fingerprint = JSON.stringify([item, studio.callbackReady, studio.pending]);
+  const fingerprint = JSON.stringify([item, studio.callbackReady, studio.pending, studio.authChallenge]);
   if (detail.last === fingerprint) return;
   detail.last = fingerprint;
   $('#detail').innerHTML =
@@ -524,7 +579,7 @@ function detail(item) {
     ${studio.pending?.campaign === item.id ? `<div class="supervise"><div><b>SUPERVISION REQUIRED</b><strong>${esc(studio.pending.step || 'Approve the next desktop action')}</strong><small>${esc(studio.pending.lane)} · Confirm this step before it runs.</small></div><div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>` : ''}
     ${
       item.status === 'auth_required'
-        ? `<div class="card auth-blocked"><b>SIGN-IN REQUIRED</b><h2>Authentication needs attention</h2><p>The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.</p><div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume">Resume round →</button></div></div>`
+        ? `<div class="card auth-blocked"><b>${item.mfaPending?.length ? '2FA REQUIRED' : 'SIGN-IN REQUIRED'}</b><h2>${item.mfaPending?.length ? 'A person needs to complete sign-in' : item.mfaVerified ? '2FA verification is complete' : 'Authentication needs attention'}</h2><p>${item.mfaPending?.length ? 'This saved test is known to require a second factor. Use the runner browser for each identity below. Do not paste a code, push approval, recovery code, or security-key response into QA Buddy.' : item.mfaVerified ? 'Each required identity has been verified. Resume the same round within ten minutes. The saved test will then replay from the beginning.' : 'The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.'}</p>${item.mfaPending?.length ? `<div class="mfa-pending">${item.mfaPending.map((profile) => `<div><strong>${esc(profile)}</strong><small>${studio.authChallenge?.profile === profile && studio.authChallenge.target === item.target ? esc(challengeInstruction(studio.authChallenge)) : 'Open the runner browser and complete the provider prompt.'}</small><button data-action="verify" ${studio.authChallenge ? 'disabled' : ''} data-profile="${esc(profile)}">Open runner and verify 2FA →</button></div>`).join('')}</div>` : ''}<div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume" ${item.mfaPending?.length ? 'disabled title="Complete every 2FA prompt first"' : ''}>Resume round →</button></div></div>`
         : item.status === 'waiting'
           ? `<div class="card"><h2>Verify the next build</h2>After deploying the fix, rerun this exact plan.
       ${studio.callbackReady ? `<details><summary>CI callback · POST to the API</summary><pre>${esc(studio.callbackBase)}/api/campaigns/${item.id}/ready\nAuthorization: Bearer $PACK_CALLBACK_TOKEN\nContent-Type: application/json\n\n{"round":${item.round}}</pre></details>` : ''}
@@ -613,12 +668,14 @@ async function render() {
     }
     if (
       request === version &&
-      ['workspace', 'detail'].includes(view) &&
-      studio.campaigns.some(
-        (item) =>
-          (view === 'workspace' || item.id === id) &&
-          ['testing', 'reporting', 'waiting'].includes(item.status),
-      )
+      ((['workspace', 'detail'].includes(view) &&
+        studio.campaigns.some(
+          (item) =>
+            (view === 'workspace' || item.id === id) &&
+            ['testing', 'reporting', 'waiting', 'auth_required'].includes(item.status),
+        )) ||
+        (view === 'connections' &&
+          (studio.authChallenge || [...authStatus.values()].some((status) => status.kind === 'pending'))))
     )
       timer = setTimeout(render, view === 'detail' ? 1000 : 3000);
   } catch (error) {
@@ -628,6 +685,7 @@ async function render() {
 }
 
 $('#desktopPath').onchange = desktopOptions;
+$('#desktopProfile').onchange = desktopOptions;
 setup.onchange = delivery.onchange = controls;
 fields.kind.addEventListener('change', () => {
   configureTargets();
@@ -656,6 +714,10 @@ document.addEventListener('submit', async (event) => {
         document.querySelector('[name=surface][value="' + fields.kind.value + '"]').checked = true;
         desktopOptions();
         $('#desktopPath').value = fields.target.value;
+        desktopProfileControls(fields.target.value);
+        if (selectedProfiles().length > 1) throw Error('Choose one identity to record a workflow.');
+        $('#desktopProfile').value = selectedProfiles()[0]?.id || '';
+        desktopOptions();
         location.hash = 'desktop';
         return;
       }
@@ -723,6 +785,15 @@ document.addEventListener('click', async (event) => {
       fields.execution.value = item.execution || 'unattended';
       for (const key of ['name', 'target', 'mode', 'agent', 'source']) fields[key].value = item[key];
       campaignProfileControls({ clear: true });
+      const missing = (item.profiles || []).filter(
+        (profile) => !setup.querySelector(`input[name="profiles"][value="${CSS.escape(profile)}"]`),
+      );
+      if (missing.length)
+        return showError(
+          Error(
+            `Cannot reuse this protected plan. These identities are no longer configured: ${missing.join(', ')}.`,
+          ),
+        );
       for (const checkbox of setup.querySelectorAll('input[name="profiles"]'))
         checkbox.checked = (item.profiles || []).includes(checkbox.value);
       $('#script').value = item.script;
@@ -789,11 +860,43 @@ document.addEventListener('click', async (event) => {
         profile,
         label: $('#identityLabel').value.trim(),
         verifyText: $('#identityMarker').value.trim(),
+        mfa: $('#identityMfa').checked,
       });
       $('#createIdentity').open = false;
-      for (const input of document.querySelectorAll('#createIdentity input')) input.value = '';
+      for (const input of document.querySelectorAll('#createIdentity input')) {
+        if (input.type === 'checkbox') input.checked = false;
+        else input.value = '';
+      }
       await render();
       message.textContent = 'Created ' + profile + '. Choose Verify sign-in below to save a session.';
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  if (button.id === 'saveWebTarget') {
+    const message = $('#siteMessage');
+    button.disabled = true;
+    try {
+      const result = await api('auth/site', {
+        id: $('#siteId').value.trim(),
+        label: $('#siteLabel').value.trim(),
+        path: $('#sitePath').value.trim(),
+        allowedLoginOrigins: $('#siteOrigins')
+          .value.split(/\n/)
+          .map((value) => value.trim())
+          .filter(Boolean),
+      });
+      $('#createWebTarget').open = false;
+      for (const input of document.querySelectorAll('#createWebTarget input, #createWebTarget textarea'))
+        input.value = '';
+      message.textContent = `Added ${result.target}. Create a sign-in profile next.`;
+      await render();
+      $('#identityApp').value = result.target;
+      $('#createIdentity').open = true;
+      $('#identityId').focus();
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -809,7 +912,9 @@ document.addEventListener('click', async (event) => {
       message:
         data.auth === 'verify'
           ? 'Verifying sign-in on the runner…'
-          : 'Removing saved session from the runner…',
+          : data.auth === 'mfa'
+            ? 'Updating the second-factor requirement…'
+            : 'Removing saved session from the runner…',
     });
     if (status) {
       status.className = 'auth-status pending';
@@ -817,24 +922,35 @@ document.addEventListener('click', async (event) => {
     }
     button.disabled = true;
     try {
-      await api(`auth/${data.auth}`, { target: data.target, profile: data.profile });
+      if (data.auth === 'verify')
+        setTimeout(() => {
+          if (location.hash === '#connections' && authStatus.get(authKey)?.kind === 'pending') render();
+        }, 550);
+      await api(`auth/${data.auth}`, {
+        target: data.target,
+        profile: data.profile,
+        mfa: data.mfa === 'true',
+      });
       authStatus.set(authKey, {
         kind: 'success',
         message:
           data.auth === 'verify'
             ? 'Sign-in verified. This identity is ready for a campaign.'
-            : 'Saved session removed.',
+            : data.auth === 'mfa'
+              ? 'Second-factor requirement updated.'
+              : 'Saved session removed.',
       });
       await render();
     } catch (error) {
       authStatus.set(authKey, {
         kind: 'failure',
-        message: 'Sign-in was not verified. Check the runner and try again.',
+        message: error.message,
       });
       if (status) {
         status.className = 'auth-status failure';
         status.textContent = authStatus.get(authKey).message;
       }
+      await render();
       showError(error);
       button.disabled = false;
     }
@@ -843,7 +959,7 @@ document.addEventListener('click', async (event) => {
   if (data.action && item) {
     button.disabled = true;
     try {
-      await api(`campaigns/${item.id}/${data.action}`, { round: item.round });
+      await api(`campaigns/${item.id}/${data.action}`, { round: item.round, profile: data.profile });
       detail.last = null;
       await render();
     } catch (error) {

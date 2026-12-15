@@ -281,7 +281,7 @@ export async function execute({ script, mode, target, execution = 'unattended', 
             await driver.checkLayout?.();
           }
         } catch (cause) {
-          if (cause.authRequired) throw authError(profile);
+          if (cause.authRequired) throw authError(profile, cause.challenge);
           if (cause.stopped) throw cause;
           error = {
             message: step + ' — ' + (profile ? 'Signed-in check failed.' : cause.message.split('\n')[0]),

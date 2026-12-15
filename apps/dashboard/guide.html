@@ -1,132 +1,414 @@
 <dialog id="guide" aria-labelledby="guideTitle">
   <div class="guide-head">
-    <div class="row"><h2 id="guideTitle">QA Buddy user guide</h2><button class="light" id="closeGuide">Close</button></div>
-    <input type="search" aria-label="Search guide" placeholder="Search topics, steps or settings…" id="guideSearch">
+    <div class="row">
+      <h2 id="guideTitle">QA Buddy user guide</h2>
+      <button class="light" id="closeGuide">Close</button>
+    </div>
+    <input
+      type="search"
+      aria-label="Search guide"
+      placeholder="Search topics, steps or settings…"
+      id="guideSearch"
+    />
     <small role="status" id="guideCount"></small>
   </div>
   <div class="topics">
-    <details open><summary>Getting started · Your first campaign</summary>
-      <p>A campaign is a saved plan. A round is one execution of that plan. Try the included coffee shop first. You need no credentials and the demo sends no issues.</p>
+    <details open>
+      <summary>Getting started · Your first campaign</summary>
+      <p>
+        A campaign is a saved plan. A round is one execution of that plan. Try the included coffee shop first.
+        You need no credentials and the demo sends no issues.
+      </p>
       <ol>
-        <li>From Workspace choose <strong>New campaign</strong>. Keep the demo URL, Local planner, Explore page and both coverage types.</li>
-        <li>Choose <strong>Draft checks</strong>. Compare the source material with the suggested scenarios. Find the cart check below: the first bag costs $12.50 plus tax.</li>
-        <li>Select <strong>Choose delivery</strong>. Leave JSON selected and retesting off. Choose <strong>Run campaign</strong>.</li>
-        <li>Watch the journal update. Open <strong>Inspect run</strong> to verify both coverage types. Download JSON to keep a copy.</li>
+        <li>
+          From Workspace choose <strong>New campaign</strong>. Keep the demo URL, Local planner, Explore page
+          and both coverage types.
+        </li>
+        <li>
+          Choose <strong>Draft checks</strong>. Compare the source material with the suggested scenarios. Find
+          the cart check below: the first bag costs $12.50 plus tax.
+        </li>
+        <li>
+          Select <strong>Choose delivery</strong>. Leave JSON selected and retesting off. Choose
+          <strong>Run campaign</strong>.
+        </li>
+        <li>
+          Watch the journal update. Open <strong>Inspect run</strong> to verify both coverage types. Download
+          JSON to keep a copy.
+        </li>
       </ol>
       <pre>click Add to cart | see $13.75</pre>
-      <p>Practice a failure: choose Reuse plan, replace the scenarios with the line above but change $13.75 to $99.99. Keep JSON and enable two rounds. After the failure, inspect the evidence and choose Stop loop. A wrong expectation needs a new plan, not a product fix.</p>
+      <p>
+        Practice a failure: choose Reuse plan, replace the scenarios with the line above but change $13.75 to
+        $99.99. Keep JSON and enable two rounds. After the failure, inspect the evidence and choose Stop loop.
+        A wrong expectation needs a new plan, not a product fix.
+      </p>
       <button id="replay">Show getting started in Workspace</button>
     </details>
-    <details><summary>Install, start and back up QA Buddy</summary>
-      <p>From the project directory use Node 22.13 or newer and Docker Compose. For a separate PostgreSQL installation, set DATABASE_URL in .env and skip db:up. Use a dedicated database with table creation access.</p>
-      <pre>npm ci
+    <details>
+      <summary>Install, start and back up QA Buddy</summary>
+      <p>
+        From the project directory use Node 22.13 or newer and Docker Compose. For a separate PostgreSQL
+        installation, set DATABASE_URL in .env and skip db:up. Use a dedicated database with table creation
+        access.
+      </p>
+      <pre>
+npm ci
 npm run install:browsers
 npm run db:up
 npm run dev</pre>
-      <p>Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker compose stop.</p>
-      <p>Back up PostgreSQL with pg_dump and retain local artifact files separately. To migrate legacy SQLite history, stop the old API, start PostgreSQL and run <code>npm run db:import -- data/pack.db</code> once before your first new run. The importer needs an empty runs table.</p>
+      <p>
+        Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last
+        two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker
+        compose stop.
+      </p>
+      <p>
+        Back up PostgreSQL with pg_dump and retain local artifact files separately. To migrate legacy SQLite
+        history, stop the old API, start PostgreSQL and run
+        <code>npm run db:import -- data/pack.db</code> once before your first new run. The importer needs an
+        empty runs table.
+      </p>
     </details>
-    <details><summary>Add a test environment</summary>
-      <p>Copy .env.example to .env in the project directory if you do not already have one. Set PACK_TARGETS to comma-separated URLs your runner can reach. Restart npm run dev and reload the dashboard. Choose the new entry under Test environment.</p>
+    <details>
+      <summary>Add a test environment</summary>
+      <p>
+        Copy .env.example to .env in the project directory if you do not already have one. Set PACK_TARGETS to
+        comma-separated URLs your runner can reach. Restart npm run dev and reload the dashboard. Choose the
+        new entry under Test environment.
+      </p>
       <pre>PACK_TARGETS=http://127.0.0.1:3000/,https://staging.example.test/cart</pre>
-      <p>Use HTTP or HTTPS without credentials, query strings or fragments. Choose a disposable test environment. Each scenario gets a fresh browser session; changes to server data may persist. Tests can click real controls. Use synthetic data and review every action.</p>
+      <p>
+        Use HTTP or HTTPS without credentials, query strings or fragments. Choose a disposable test
+        environment. Each scenario gets a fresh browser session; changes to server data may persist. Tests can
+        click real controls. Use synthetic data and review every action.
+      </p>
     </details>
-    <details><summary>Learn from documentation or explore a page</summary>
-      <p><strong>Explore page</strong> reads headings, controls and the accessibility tree of the starting page. It does not follow a full user journey. Check that suggested expectations describe correct behavior, especially when the page already contains a bug.</p>
-      <p><strong>Documentation</strong> accepts pasted text or a .txt or .md file up to 16,000 characters. With Local, write one expected text fragment or scenario per line. Use a model for prose. Review Source material alongside the editable draft.</p>
-      <pre>Coffee beans
+    <details>
+      <summary>Learn from documentation or explore a page</summary>
+      <p>
+        <strong>Explore page</strong> reads headings, controls and the accessibility tree of the starting
+        page. It does not follow a full user journey. Check that suggested expectations describe correct
+        behavior, especially when the page already contains a bug.
+      </p>
+      <p>
+        <strong>Documentation</strong> accepts pasted text or a .txt or .md file up to 16,000 characters. With
+        Local, write one expected text fragment or scenario per line. Use a model for prose. Review Source
+        material alongside the editable draft.
+      </p>
+      <pre>
+Coffee beans
 available Add to cart
 click Add to cart | see $13.75</pre>
     </details>
-    <details><summary>Authenticated applications · profiles, roles and sign-in</summary>
-      <p>For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections choose Create an interactive profile. Use an exact, non-sensitive role marker that stays visible on every screen. For external login origins or automatic credentials, configure profiles in the private catalog. A profile has a stable ID, a role label and a sign-in method. QA Buddy stores only the profile ID in a campaign, report or JSON download. It never places passwords, browser cookies, tokens, certificates or saved login state in the dashboard.</p>
-      <p>Open <strong>Connections</strong> and choose <strong>Verify sign-in</strong>. Interactive profiles open a visible browser on the runner so a tester can complete SSO or MFA. Password, bearer token and certificate profiles read their secret reference on that runner. When verification succeeds, select the approved identities under Test identities in a campaign.</p>
-      <p>Use Local when exploring an authenticated application. Explore runs as the first selected identity. Documentation can be planned with any available planner. Each browser scenario starts in a fresh context. Existing desktop profiles check the signed-in role on launch. If a session expires, QA Buddy marks the campaign <strong>Sign-in required</strong>, creates no defect ticket and lets you verify the profile then resume the same round from the beginning. Earlier actions may repeat.</p>
-      <pre>see Staff workspace
+    <details>
+      <summary>Authenticated applications · profiles, roles and sign-in</summary>
+      <p>
+        For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections
+        choose Create an interactive profile. Use an exact, non-sensitive role marker that stays visible on
+        every screen. For automatic credentials use the private runner catalog. A profile has a stable ID, a role label and a sign-in method. QA Buddy stores only the
+        profile ID in a campaign, report or JSON download. It never places passwords, browser cookies, tokens,
+        certificates or saved login state in the dashboard.
+      </p>
+      <p>
+        Open <strong>Connections</strong> and choose <strong>Verify sign-in</strong>. Interactive profiles
+        open a visible browser on the runner so a tester can complete SSO or MFA. Password, bearer token and
+        certificate profiles read their secret reference on that runner. When verification succeeds, select
+        the approved identities under Test identities in a campaign.
+      </p>
+      <p>
+        For an online test or staging site, use <strong>Add an online web application</strong> in Connections.
+        Register the exact HTTPS application URL and each trusted sign-in origin, then create a profile. Mark
+        a known 2FA profile as requiring a second factor. QA Buddy records that requirement on saved plans,
+        changes unattended execution to visible, and pauses before the test. It reports the identity and
+        factor type required, then opens the runner browser for the person to complete the provider prompt.
+        Never paste a one-time code, push approval, recovery code or hardware-key response into QA Buddy.
+      </p>
+      <p>
+        To practice, choose Coffee staff and only <strong>Operator · simulated approval</strong>.
+        Draft <code>see Operator account</code> from Documentation and run with JSON.
+        Choose <strong>Open runner and verify 2FA</strong>, then <strong>Approve demo sign-in</strong>
+        in the local browser. No real notification is sent. Choose <strong>Resume round</strong>
+        within ten minutes. The whole round restarts. Every deployment retest pauses for a person too.
+      </p>
+      <p>
+        Use <strong>Mark 2FA required</strong> for custom prompts QA Buddy misses and
+        <strong>Mark as no 2FA</strong> to correct a false detection. Forgetting a saved session
+        keeps the 2FA setting.
+      </p>
+      <p>
+        Use Local when exploring an authenticated application. Explore runs as the first selected identity.
+        Documentation can be planned with any available planner. Each browser scenario starts in a fresh
+        context. Existing desktop profiles check the signed-in role on launch. If a session expires, QA Buddy
+        marks the campaign <strong>Sign-in required</strong>, creates no defect ticket and lets you verify the
+        profile then resume the same round from the beginning. Earlier actions may repeat.
+      </p>
+      <pre>
+see Staff workspace
 as manager: available Manage team
 as reader: absent Manage team
 as reader: edge: absent Manage team</pre>
-      <p>Plain scenarios run for every selected identity. Prefix a scenario with <code>as profile-id:</code> for one role. Use Manager and Reader for the Coffee staff demo. For Manual reader, enter reader and coffee in the runner window. Forget session removes the local copy. Keep secrets out of scripts and markers. Signed-in recordings and reports omit screenshots. See the full <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/authentication.md" target="_blank" rel="noopener noreferrer">authentication guide ↗</a> for runner configuration and security boundaries.</p>
+      <p>
+        Plain scenarios run for every selected identity. Prefix a scenario with
+        <code>as profile-id:</code> for one role. Use Manager and Reader for the Coffee staff demo. For Manual
+        reader, enter reader and coffee in the runner window. Forget session removes the local copy. Keep
+        secrets out of scripts and markers. Signed-in recordings and reports omit screenshots. See the full
+        <a
+          href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/authentication.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          >authentication guide ↗</a
+        >
+        for runner configuration and security boundaries.
+      </p>
     </details>
-    <details><summary>Configure a planner or model</summary>
-      <p>Choose Local to keep planning on this computer. Other planners receive the supplied documentation or page snapshot. Avoid secrets. Configure the server in .env, restart it, then check Connections. Configured means settings exist; draft a plan to test the connection.</p>
+    <details>
+      <summary>Configure a planner or model</summary>
+      <p>
+        Choose Local to keep planning on this computer. Other planners receive the supplied documentation or
+        page snapshot. Avoid secrets. Configure the server in .env, restart it, then check Connections.
+        Configured means settings exist; draft a plan to test the connection.
+      </p>
       <ul>
-        <li>Savant: set SAVANT_BASE_URL and SAVANT_MODEL. Run npm run key:capture, npm run ai:check, then npm run ai:gateway in another terminal.</li>
+        <li>
+          Savant: set SAVANT_BASE_URL and SAVANT_MODEL. Run npm run key:capture, npm run ai:check, then npm
+          run ai:gateway in another terminal.
+        </li>
         <li>Ollama: serve the installed OLLAMA_MODEL locally on port 11434.</li>
         <li>OpenAI: OPENAI_MODEL and OPENAI_API_KEY.</li>
         <li>Claude: ANTHROPIC_MODEL and ANTHROPIC_API_KEY.</li>
         <li>Gemini: GEMINI_MODEL and GEMINI_API_KEY.</li>
-        <li>Custom: PACK_MODEL_URL (full chat completions endpoint), PACK_MODEL and optionally PACK_MODEL_KEY.</li>
+        <li>
+          Custom: PACK_MODEL_URL (full chat completions endpoint), PACK_MODEL and optionally PACK_MODEL_KEY.
+        </li>
       </ul>
     </details>
-    <details><summary>Write checks · syntax and coverage</summary>
-      <p>Write one scenario per line. Separate steps with | and end with see, absent or available. Use at most 16 scenarios, 8 steps per scenario, 250 characters per step and 12,000 characters overall.</p>
-      <pre>available Add to cart
+    <details>
+      <summary>Write checks · syntax and coverage</summary>
+      <p>
+        Write one scenario per line. Separate steps with | and end with see, absent or available. Use at most
+        16 scenarios, 8 steps per scenario, 250 characters per step and 12,000 characters overall.
+      </p>
+      <pre>
+available Add to cart
 click Add to cart | click Add to cart | see Coffee beans x2
 edge: click Add to cart | reload | absent Coffee beans x1</pre>
-      <p>click and available use the first button or link with the exact accessible name. available checks visibility and enabled state. fill uses the exact input label. reload refreshes the page. see and absent check for visible text fragments. For a form with a Quantity field, try:</p>
+      <p>
+        click and available use the first button or link with the exact accessible name. available checks
+        visibility and enabled state. fill uses the exact input label. reload refreshes the page. see and
+        absent check for visible text fragments. For a form with a Quantity field, try:
+      </p>
       <pre>edge: fill Quantity = 0 | click Apply | see Invalid quantity</pre>
-      <p>Standard uses desktop clicks at 1366px. Adversarial uses Enter at 360px and checks for horizontal overflow at the end. Use edge: only for adversarial scenarios like invalid inputs and interruptions. Both runs ordinary lines twice and edge lines once. Include a normal line for desktop coverage.</p>
+      <p>
+        Standard uses desktop clicks at 1366px. Adversarial uses Enter at 360px and checks for horizontal
+        overflow at the end. Use edge: only for adversarial scenarios like invalid inputs and interruptions.
+        Both runs ordinary lines twice and edge lines once. Include a normal line for desktop coverage.
+      </p>
     </details>
-    <details><summary>Read the journal, reports and flaky tests</summary>
-      <p>Read round symbols left to right: … running, × failed, ✓ passed, ! interrupted or unavailable. Open a campaign for the approved plan and newest report first. Inspect run shows the failed step, message, coverage and duration. Reuse plan creates a separate campaign; review its delivery settings again.</p>
-      <p>Run history shows the latest 50 runs, including standalone suites. Run <code>npm test</code> in another terminal with the API running to add the bundled suite. Artifact paths point to files on the runner. A flaky test passed and failed across attempts in the same run. Its percentage is the share of runs with mixed outcomes. A successful later deployment is a separate round.</p>
+    <details>
+      <summary>Read the journal, reports and flaky tests</summary>
+      <p>
+        Read round symbols left to right: … running, × failed, ✓ passed, ! interrupted or unavailable. Open a
+        campaign for the approved plan and newest report first. Inspect run shows the failed step, message,
+        coverage and duration. Reuse plan creates a separate campaign; review its delivery settings again.
+      </p>
+      <p>
+        Run history shows the latest 50 runs, including standalone suites. Run <code>npm test</code> in
+        another terminal with the API running to add the bundled suite. Artifact paths point to files on the
+        runner. A flaky test passed and failed across attempts in the same run. Its percentage is the share of
+        runs with mixed outcomes. A successful later deployment is a separate round.
+      </p>
     </details>
-    <details><summary>Deliver JSON, GitHub Issues or Jira reports</summary>
-      <p>JSON is saved in every campaign. Download JSON includes the script, rounds, failure details and delivery results. Treat text entered in steps as report data. A selected tracker receives one issue per failed round, including the target URL, identifiers and failed steps.</p>
-      <p><strong>GitHub:</strong> set PACK_GITHUB_REPO to owner/repository and PACK_GITHUB_TOKEN to a token allowed to create issues there.</p>
-      <p><strong>Jira Cloud:</strong> set PACK_JIRA_SITE to the site origin, PACK_JIRA_PROJECT to the project key, PACK_JIRA_EMAIL and PACK_JIRA_TOKEN to the account credentials. PACK_JIRA_TYPE defaults to Bug. Select an issue type that accepts summary and description without additional required fields.</p>
-      <p>Restart the server and check Connections, then select the destination in Delivery. If reporting fails, inspect the round message and check the tracker before filing manually. A delivery error does not cancel a configured repair request.</p>
+    <details>
+      <summary>Deliver JSON, GitHub Issues or Jira reports</summary>
+      <p>
+        JSON is saved in every campaign. Download JSON includes the script, rounds, failure details and
+        delivery results. Treat text entered in steps as report data. A selected tracker receives one issue
+        per failed round, including the target URL, identifiers and failed steps.
+      </p>
+      <p>
+        <strong>GitHub:</strong> set PACK_GITHUB_REPO to owner/repository and PACK_GITHUB_TOKEN to a token
+        allowed to create issues there.
+      </p>
+      <p>
+        <strong>Jira Cloud:</strong> set PACK_JIRA_SITE to the site origin, PACK_JIRA_PROJECT to the project
+        key, PACK_JIRA_EMAIL and PACK_JIRA_TOKEN to the account credentials. PACK_JIRA_TYPE defaults to Bug.
+        Select an issue type that accepts summary and description without additional required fields.
+      </p>
+      <p>
+        Restart the server and check Connections, then select the destination in Delivery. If reporting fails,
+        inspect the round message and check the tracker before filing manually. A delivery error does not
+        cancel a configured repair request.
+      </p>
     </details>
-    <details><summary>Azure DevOps (ADO) · Boards and Pipelines</summary>
-      <p>Use Azure DevOps Services (dev.azure.com). Choose a sandbox project. Create a personal access token with Work Items read and write permission and store it on the API server. Add these settings to .env, using names rather than URLs:</p>
-      <pre>PACK_ADO_ORG=contoso
+    <details>
+      <summary>Azure DevOps (ADO) · Boards and Pipelines</summary>
+      <p>
+        Use Azure DevOps Services (dev.azure.com). Choose a sandbox project. Create a personal access token
+        with Work Items read and write permission and store it on the API server. Add these settings to .env,
+        using names rather than URLs:
+      </p>
+      <pre>
+PACK_ADO_ORG=contoso
 PACK_ADO_PROJECT="Storefront QA"
 PACK_ADO_TYPE=Bug
 PACK_ADO_PAT=replace-with-your-secret</pre>
-      <p>For a Basic project choose Issue instead of Bug. Restart the server, refresh Connections and verify the project. In Delivery select Azure DevOps (ADO). A failed round creates one work item containing the scenario, target, identifiers and error. Click its number in Round reports to open Boards. The item ID, type and URL also appear in JSON and in the optional repair request.</p>
-      <p>For 401 or 403 errors check token expiry and project permissions. For 400 check the type and required fields. Check Boards before filing manually. A passing retest does not automatically close the item.</p>
-      <p>To use Azure Pipelines, pass the campaign ID and failed round to the deployment job. Store the callback token as a separate secret variable. Signal readiness only after the deployment is healthy. See the <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/azure-devops.md" target="_blank" rel="noopener noreferrer">Azure Pipelines YAML example ↗</a>.</p>
+      <p>
+        For a Basic project choose Issue instead of Bug. Restart the server, refresh Connections and verify
+        the project. In Delivery select Azure DevOps (ADO). A failed round creates one work item containing
+        the scenario, target, identifiers and error. Click its number in Round reports to open Boards. The
+        item ID, type and URL also appear in JSON and in the optional repair request.
+      </p>
+      <p>
+        For 401 or 403 errors check token expiry and project permissions. For 400 check the type and required
+        fields. Check Boards before filing manually. A passing retest does not automatically close the item.
+      </p>
+      <p>
+        To use Azure Pipelines, pass the campaign ID and failed round to the deployment job. Store the
+        callback token as a separate secret variable. Signal readiness only after the deployment is healthy.
+        See the
+        <a
+          href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/azure-devops.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Azure Pipelines YAML example ↗</a
+        >.
+      </p>
     </details>
-    <details><summary>Testing feedback loop · retest manually or by webhook</summary>
-      <p>Reporting, requesting a fix and starting a retest are independent. For a manual loop, select a tracker or JSON, enable retesting and leave the repair webhook off. Changing ticket status does not trigger a test.</p>
-      <p>In Delivery enable Retest until fixed. Choose 2–10 rounds including the initial run. A failure with rounds left waits for a signal. Deploy the fix to the same target, then choose Retest now. The original plan runs unchanged. Stop loop ends a waiting campaign. A pass or the final failed round ends it automatically.</p>
-      <p>To request a repair, set PACK_REPAIR_URL and PACK_REPAIR_TOKEN and select Send failures to repair webhook. Your service receives a POST with the campaign, failed round, target, callback, counts and failures. Verify its bearer token, deduplicate by Idempotency-Key, and acknowledge with 2xx. Your worker handles the code change and deployment.</p>
-      <p>For CI resumption set a separate PACK_CALLBACK_TOKEN. Open CI callback in the waiting campaign and use its exact API URL and failed round number after deployment. Example for round 1:</p>
-      <pre>curl -X POST "$CALLBACK_URL" \
+    <details>
+      <summary>Testing feedback loop · retest manually or by webhook</summary>
+      <p>
+        Reporting, requesting a fix and starting a retest are independent. For a manual loop, select a tracker
+        or JSON, enable retesting and leave the repair webhook off. Changing ticket status does not trigger a
+        test.
+      </p>
+      <p>
+        In Delivery enable Retest until fixed. Choose 2–10 rounds including the initial run. A failure with
+        rounds left waits for a signal. Deploy the fix to the same target, then choose Retest now. The
+        original plan runs unchanged. Stop loop ends a waiting campaign. A pass or the final failed round ends
+        it automatically.
+      </p>
+      <p>
+        To request a repair, set PACK_REPAIR_URL and PACK_REPAIR_TOKEN and select Send failures to repair
+        webhook. Your service receives a POST with the campaign, failed round, target, callback, counts and
+        failures. Verify its bearer token, deduplicate by Idempotency-Key, and acknowledge with 2xx. Your
+        worker handles the code change and deployment.
+      </p>
+      <p>
+        For CI resumption set a separate PACK_CALLBACK_TOKEN. Open CI callback in the waiting campaign and use
+        its exact API URL and failed round number after deployment. Example for round 1:
+      </p>
+      <pre>
+curl -X POST "$CALLBACK_URL" \
   -H "Authorization: Bearer $PACK_CALLBACK_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"round":1}'</pre>
-      <p>200 accepts the run. For 401 check the token; for 409 check whether the round is stale or already claimed. Retry only when the runner was busy and the round is still waiting. For remote CI, set PACK_CALLBACK_BASE_URL to your HTTPS proxy origin. Forward only POST /api/campaigns/:id/ready to the local API with a loopback Host and Authorization intact. Keep all other routes local.</p>
+      <p>
+        200 accepts the run. For 401 check the token; for 409 check whether the round is stale or already
+        claimed. Retry only when the runner was busy and the round is still waiting. For remote CI, set
+        PACK_CALLBACK_BASE_URL to your HTTPS proxy origin. Forward only POST /api/campaigns/:id/ready to the
+        local API with a loopback Host and Authorization intact. Keep all other routes local.
+      </p>
     </details>
-    <details><summary>Desktop workbench · guided recording and approvals</summary>
-      <p>Choose Desktop, select Web in Chromium and the demo shop, then open a session. Select Add to cart. In Action to record, enter <code>see $13.75</code> and record it. Finish and review. The plan should read:</p>
+    <details>
+      <summary>Desktop workbench · guided recording and approvals</summary>
+      <p>
+        Choose Desktop, select Web in Chromium and the demo shop, then open a session. Select Add to cart. In
+        Action to record, enter <code>see $13.75</code> and record it. Finish and review. The plan should
+        read:
+      </p>
       <pre>click Add to cart | see $13.75</pre>
-      <p>These commands act on the test app immediately. Only actions issued here are recorded. Use test data, not secrets. You can edit the plan before replaying it as a campaign. Sessions expire after five idle minutes.</p>
-      <p>Unattended runs without confirmation. Visible opens the browser window. Supervised waits for your approval in the campaign before each step. Abort or leave a prompt for five minutes to stop. Native and Electron apps still require an unlocked test desktop. Adversarial native checks use Enter rather than resizing the window.</p>
+      <p>
+        These commands act on the test app immediately. Only actions issued here are recorded. Use test data,
+        not secrets. You can edit the plan before replaying it as a campaign. Sessions expire after five idle
+        minutes.
+      </p>
+      <p>
+        Unattended runs without confirmation. Visible opens the browser window. Supervised waits for your
+        approval in the campaign before each step. Abort or leave a prompt for five minutes to stop. Native
+        and Electron apps still require an unlocked test desktop. Adversarial native checks use Enter rather
+        than resizing the window.
+      </p>
     </details>
-    <details><summary>Configure Windows, macOS, Electron and remote VMs</summary>
-      <p>Add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another file. Use absolute paths and stable IDs. Restart the API and reload this page. Example:</p>
+    <details>
+      <summary>Configure Windows, macOS, Electron and remote VMs</summary>
+      <p>
+        Add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another
+        file. Use absolute paths and stable IDs. Restart the API and reload this page. Example:
+      </p>
       <pre>[{"id":"editor","kind":"electron","label":"QA editor","path":"/absolute/path/to/executable"}]</pre>
-      <p>To try the <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md#try-the-electron-demo" target="_blank" rel="noopener noreferrer">Electron demo</a>, register the sample and select Flight log (demo). Open a session, click Save and record <code>see Saved</code>. With Tesseract installed, try <code>ocr Saved</code> to verify the screen text too.</p>
-      <p>For macOS, run <code>sh infra/macos/agent/build.sh</code> and select a .app bundle. Grant Accessibility and, for screenshots, Screen Recording. For Windows, publish the .NET 8 FlaUI agent to artifacts/windows-agent, set QA_BUDDY_DESKTOP_ALLOWLIST to the app directory and QA_BUDDY_DESKTOP_ARTIFACTS to a scratch directory, and select an .exe. Use a dedicated interactive account. Do not target a personal instance.</p>
-      <p>For a VM, configure paths on that VM, set a private PACK_RUNNER_TOKEN and start npm run runner in its desktop session. Use a loopback tunnel and a matching ID, kind and token on the API host. See the <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md" target="_blank" rel="noopener noreferrer">setup examples and runner commands ↗</a>.</p>
+      <p>
+        To try the
+        <a
+          href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md#try-the-electron-demo"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Electron demo</a
+        >, register the sample and select Flight log (demo). Open a session, click Save and record
+        <code>see Saved</code>. With Tesseract installed, try <code>ocr Saved</code> to verify the screen text
+        too.
+      </p>
+      <p>
+        For macOS, run <code>sh infra/macos/agent/build.sh</code> and select a .app bundle. Grant
+        Accessibility and, for screenshots, Screen Recording. For Windows, publish the .NET 8 FlaUI agent to
+        artifacts/windows-agent, set QA_BUDDY_DESKTOP_ALLOWLIST to the app directory and
+        QA_BUDDY_DESKTOP_ARTIFACTS to a scratch directory, and select an .exe. Use a dedicated interactive
+        account. Do not target a personal instance.
+      </p>
+      <p>
+        For a VM, configure paths on that VM, set a private PACK_RUNNER_TOKEN and start npm run runner in its
+        desktop session. Use a loopback tunnel and a matching ID, kind and token on the API host. See the
+        <a
+          href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          >setup examples and runner commands ↗</a
+        >.
+      </p>
     </details>
-    <details><summary>Visual checks · OCR, image matching and evidence</summary>
-      <p>Install Tesseract with English language data on the runner to check visible text in a screenshot. For image matching, add a templates object to the app configuration, for example <code>{"templates":{"save":"/absolute/path/save.png"}}</code>. Use a small distinctive crop at the same display scale. Prefer a named control where possible.</p>
-      <pre>ocr Order summary
+    <details>
+      <summary>Visual checks · OCR, image matching and evidence</summary>
+      <p>
+        Install Tesseract with English language data on the runner to check visible text in a screenshot. For
+        image matching, add a templates object to the app configuration, for example
+        <code>{"templates":{"save":"/absolute/path/save.png"}}</code>. Use a small distinctive crop at the
+        same display scale. Prefer a named control where possible.
+      </p>
+      <pre>
+ocr Order summary
 image save
 click-image save | ocr Saved</pre>
-      <p>A failed step attempts to save a screenshot under data/evidence on the API host. Open the round to inspect it. The image may contain sensitive data. Back up or delete these files separately from PostgreSQL.</p>
+      <p>
+        A failed step attempts to save a screenshot under data/evidence on the API host. Open the round to
+        inspect it. The image may contain sensitive data. Back up or delete these files separately from
+        PostgreSQL.
+      </p>
     </details>
-    <details><summary>Troubleshoot a connection or failed check</summary>
+    <details>
+      <summary>Troubleshoot a connection or failed check</summary>
       <ul>
-        <li><strong>Check connection:</strong> confirm Docker is running, run npm run db:up and restart npm run dev. Check the API terminal for database or port errors. Only one API can own a database schema.</li>
-        <li><strong>Chromium unavailable:</strong> run npm run install:browsers under the same user as the API.</li>
-        <li><strong>Target unavailable:</strong> open the target from the runner. Check the URL and status. External assets, WebSockets and service workers may be blocked; use a same-origin test environment.</li>
-        <li><strong>Timeout:</strong> inspect the failing step. Check the exact button name or field label, starting state and viewport. Remove Markdown fences from generated plans.</li>
-        <li><strong>Runner busy:</strong> wait for testing and reporting to finish. After a restart, check interrupted campaigns for existing tracker issues before reusing a plan.</li>
-        <li><strong>Awaiting fix:</strong> the runner is waiting for a manual retest or callback. Check the repair receipt and deployment status. It will not retry on a timer.</li>
+        <li>
+          <strong>Check connection:</strong> confirm Docker is running, run npm run db:up and restart npm run
+          dev. Check the API terminal for database or port errors. Only one API can own a database schema.
+        </li>
+        <li>
+          <strong>Chromium unavailable:</strong> run npm run install:browsers under the same user as the API.
+        </li>
+        <li>
+          <strong>Target unavailable:</strong> open the target from the runner. Check the URL and status.
+          External assets, WebSockets and service workers may be blocked; use a same-origin test environment.
+        </li>
+        <li>
+          <strong>Timeout:</strong> inspect the failing step. Check the exact button name or field label,
+          starting state and viewport. Remove Markdown fences from generated plans.
+        </li>
+        <li>
+          <strong>Runner busy:</strong> wait for testing and reporting to finish. After a restart, check
+          interrupted campaigns for existing tracker issues before reusing a plan.
+        </li>
+        <li>
+          <strong>Awaiting fix:</strong> the runner is waiting for a manual retest or callback. Check the
+          repair receipt and deployment status. It will not retry on a timer.
+        </li>
       </ul>
     </details>
   </div>

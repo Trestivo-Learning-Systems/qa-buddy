@@ -4,6 +4,8 @@ import { loadCatalog, validUrl } from '../runner/catalog.mjs';
 import { checkStep, assertion } from '../runner/steps.mjs';
 import { requireValid } from './http.mjs';
 
+import { showChallenge, clearChallenge, rememberChallenge, promptText, promptKind } from './mfa.mjs';
+
 const env = process.env;
 export const demo = `http://127.0.0.1:${env.APP_PORT || 4173}/`;
 const urls = [...new Set([demo, ...(env.PACK_TARGETS || '').split(',').filter(Boolean).map(validUrl)])];
@@ -11,6 +13,7 @@ const urls = [...new Set([demo, ...(env.PACK_TARGETS || '').split(',').filter(Bo
 Object.assign(env, {
   PACK_AUTH_DEMO_MANAGER: 'manager',
   PACK_AUTH_DEMO_READER: 'reader',
+  PACK_AUTH_DEMO_OPERATOR: 'operator',
   PACK_AUTH_DEMO_PIN: 'coffee',
 });
 const staffProfiles = ['Manager', 'Reader'].map((label) => ({
@@ -24,6 +27,15 @@ const staffProfiles = ['Manager', 'Reader'].map((label) => ({
   submitLabel: 'Sign in',
   verifyText: label + ' account',
 }));
+staffProfiles.push({
+  ...staffProfiles[0],
+  id: 'operator',
+  label: 'Operator · simulated approval',
+  usernameEnv: 'PACK_AUTH_DEMO_OPERATOR',
+  verifyText: 'Operator account',
+  mfa: true,
+  challenge: 'push',
+});
 staffProfiles.push({
   id: 'interactive',
   label: 'Manual reader',
@@ -49,13 +61,45 @@ const registry = [
       label: 'Coffee staff · sign-in demo',
       remote: false,
       templates: [],
-      profiles: staffProfiles.map(({ id, label, method }) => ({ id, label, method })),
+      profiles: staffProfiles.map(({ id, label, method, mfa, challenge }) => ({
+        id,
+        label,
+        method,
+        mfa,
+        challenge,
+      })),
     },
   },
 ];
 export const apps = registry.map((app) => app.public);
 export const targets = apps.map((app) => app.target);
 requireValid(new Set(targets).size === targets.length, 'The application ID staff-demo is reserved.');
+export function registerSite({ id, label, url, login_origins }) {
+  const target = 'app:' + id;
+  requireValid(!targets.includes(target), 'This site ID already exists.', 409);
+  const info = {
+    target,
+    kind: 'web',
+    label,
+    url,
+    runner: 'Local',
+    remote: false,
+    templates: [],
+    profiles: [],
+    canCreateProfile: true,
+  };
+  registry.push({
+    id,
+    path: url,
+    kind: 'web',
+    profiles: [],
+    allowedLoginOrigins: login_origins,
+    public: info,
+  });
+  apps.push(info);
+  targets.push(target);
+  return target;
+}
 export function lookup(target) {
   const app = registry.find((a) => a.public.target === target);
   requireValid(app, 'Select an approved target.');
@@ -73,10 +117,17 @@ export function selectedProfiles(target, profiles = []) {
   return profiles;
 }
 
-export function authError(profile) {
+export function factors(target, profiles = []) {
+  return (lookup(target).public.profiles || []).filter((p) => p.mfa && profiles.includes(p.id));
+}
+export function authError(profile, challenge) {
   return Object.assign(
-    Error('Authentication required for ' + profile + '. Verify the profile in Connections before retrying.'),
-    { authRequired: true, status: 409 },
+    Error(
+      challenge
+        ? '2FA required for ' + profile + '. ' + promptText(challenge)
+        : 'Authentication required for ' + profile + '. Verify the profile in Connections before retrying.',
+    ),
+    { authRequired: true, status: 409, profile, challenge },
   );
 }
 
@@ -92,13 +143,22 @@ async function remote(app, options) {
       throw Error('Runner unavailable. Check the tunnel and runner service.');
     });
     const result = await response.json();
-    if (result.authRequired) throw authError(options.profile);
+    if (result.challenge) options.onChallenge?.(promptKind(result.challenge));
+    if (result.authRequired)
+      throw authError(options.profile, result.challenge && promptKind(result.challenge));
     requireValid(response.ok, result.error || 'Runner command failed.', response.status);
     return result;
   };
   if (options.profile)
     options.profileMethod = app.public.profiles.find((p) => p.id === options.profile).method;
-  if (options.forget) return request({ op: 'forget', id: app.id, kind: app.kind, profile: options.profile });
+  if (options.forget)
+    return request({
+      op: 'forget',
+      id: app.id,
+      kind: app.kind,
+      profile: options.profile,
+      mfa: !!app.public.profiles.find((p) => p.id === options.profile)?.mfa,
+    });
   const { id } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
   return {
     step: (step) => request({ op: 'step', id, step }),
@@ -114,15 +174,47 @@ export async function session(target, execution = 'unattended', mobile = false, 
   const app = lookup(target);
   requireValid(!active, 'Runner busy. Finish the current session first.', 409);
   active = true;
+  const info = app.public.profiles?.find((p) => p.id === profile);
+  let detected;
+  let saved = Promise.resolve();
+  function onChallenge(kind) {
+    if (!info || detected === promptKind(kind)) return;
+    detected = promptKind(kind);
+    if (verify) showChallenge(target, profile, detected);
+    const kindToSave = detected;
+    saved = saved.then(() => rememberChallenge(app, profile, kindToSave));
+    saved.catch(() => {});
+  }
+  async function guarded(fn) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e.challenge) onChallenge(e.challenge);
+      await saved;
+      if (e.authRequired) throw authError(profile, detected || info?.challenge);
+      throw e;
+    }
+  }
   try {
     if (profile !== undefined) selectedProfiles(target, [profile]);
-    const options = { execution, mobile, profile, verify };
+    if (info?.mfa && verify) showChallenge(target, profile, info.challenge);
+    const options = { execution, mobile, profile, verify, onChallenge, mfa: !!info?.mfa };
     const driver = app.public.remote
       ? await remote(app, options)
       : await (await import('../runner/engine.mjs')).openSession(app, options);
+    clearChallenge();
+    try {
+      await saved;
+    } catch (error) {
+      await driver.close();
+      throw error;
+    }
     let closed = false;
     return {
       ...driver,
+      step: (raw) => guarded(() => driver.step(raw)),
+      snapshot: () => guarded(() => driver.snapshot()),
+      checkLayout: () => guarded(() => driver.checkLayout?.()),
       close: async () => {
         if (closed) return;
         closed = true;
@@ -134,8 +226,11 @@ export async function session(target, execution = 'unattended', mobile = false, 
       },
     };
   } catch (e) {
+    if (e.challenge) onChallenge(e.challenge);
     active = false;
-    if (e.authRequired) throw authError(profile);
+    clearChallenge();
+    await saved;
+    if (e.authRequired) throw authError(profile, detected || info?.challenge);
     if (profile)
       throw Object.assign(
         Error('Cannot open the protected application. Check the target, runner and profile configuration.'),
@@ -148,11 +243,10 @@ export async function session(target, execution = 'unattended', mobile = false, 
 export async function authenticate(action, { target, profile }) {
   selectedProfiles(target, [profile]);
   const app = lookup(target);
+  const info = app.public.profiles.find((p) => p.id === profile);
+  const savedSession = () => info.method === 'interactive' || (info.method === 'password' && info.mfa);
   if (action === 'forget') {
-    requireValid(
-      app.public.profiles.find((p) => p.id === profile).method === 'interactive',
-      'Only interactive profiles have saved sessions.',
-    );
+    requireValid(savedSession(), 'Only interactive and 2FA profiles have saved sessions.');
     requireValid(!active, 'Runner busy.', 409);
     active = true;
     try {
@@ -164,7 +258,7 @@ export async function authenticate(action, { target, profile }) {
   } else {
     const driver = await session(target, 'unattended', false, profile, true);
     await driver.close();
-    if (app.public.profiles.find((p) => p.id === profile).method === 'interactive') {
+    if (savedSession()) {
       const replay = await session(target, 'unattended', false, profile);
       await replay.close();
     }

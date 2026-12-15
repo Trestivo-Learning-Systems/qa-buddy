@@ -138,3 +138,61 @@ test('role-specific authenticated plans isolate manager and reader access, then 
     (error) => error?.authRequired === true && !/coffee/.test(error.message),
   );
 });
+
+test('recognizes an explicit second-factor prompt without reading a code', async (t) => {
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(
+      '<h1>Verify your sign-in</h1><label>Verification code<input autocomplete="one-time-code"></label>',
+    );
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  process.env.PACK_AUTH_MFA_USER = 'fixture-user';
+  process.env.PACK_AUTH_MFA_PASSWORD = 'fixture-password';
+  const app = {
+    id: 'mfa-fixture',
+    kind: 'web',
+    path: `http://127.0.0.1:${server.address().port}/`,
+    profiles: [
+      {
+        id: 'reviewer',
+        method: 'password',
+        mfa: true,
+        usernameEnv: 'PACK_AUTH_MFA_USER',
+        passwordEnv: 'PACK_AUTH_MFA_PASSWORD',
+        usernameLabel: 'User',
+        passwordLabel: 'Password',
+        submitLabel: 'Continue',
+        verifyText: 'Reviewer account',
+      },
+    ],
+  };
+  const auth = await prepareAuthentication(app, 'reviewer', true);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(app.path);
+  await assert.rejects(
+    () => signIn(page, auth),
+    (error) =>
+      error instanceof AuthenticationRequired &&
+      error.challenge === 'code' &&
+      !error.message.includes('fixture-password'),
+  );
+});
+
+test('prompt categories distinguish a key request from ordinary application text', async (t) => {
+  const { challengeKind } = await import('./auth.mjs');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(
+    '<input hidden autocomplete="one-time-code"><button>Manage passkeys</button><p>Enter promo code</p>',
+  );
+  assert.equal(await challengeKind(page), null);
+  await page.setContent('<h1>Touch your security key</h1>');
+  assert.equal(await challengeKind(page), 'key');
+  await page.setContent('<h1>Check your phone and approve the sign-in</h1>');
+  assert.equal(await challengeKind(page), 'push');
+});

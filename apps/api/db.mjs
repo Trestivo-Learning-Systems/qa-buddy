@@ -28,6 +28,13 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS web_sites (
+  id TEXT PRIMARY KEY, label TEXT NOT NULL, url TEXT UNIQUE NOT NULL, login_origins JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_factors (
+  binding TEXT NOT NULL, profile TEXT NOT NULL, challenge TEXT NOT NULL,
+  PRIMARY KEY(binding,profile)
+);
 CREATE TABLE IF NOT EXISTS auth_profiles (
   binding TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, marker TEXT NOT NULL,
   created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(binding,id)

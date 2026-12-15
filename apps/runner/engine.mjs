@@ -147,10 +147,15 @@ function parseStep(step) {
   return { action: action[1], value: step.slice(action[0].length).trim() };
 }
 
-async function webSession(app, { mobile, execution, profile, verify }) {
+async function webSession(app, { mobile, execution, profile, verify, onChallenge, mfa }) {
   const isElectron = app.kind === 'electron';
-  const authentication = isElectron ? null : await prepareAuthentication(app, profile, verify === true);
-  const interactive = authentication?.profile?.method === 'interactive' && verify === true;
+  const authentication = isElectron
+    ? null
+    : await prepareAuthentication(app, profile, verify === true, mfa === true);
+  const interactive =
+    ['interactive', 'password'].includes(authentication?.profile?.method) &&
+    (authentication?.profile?.mfa || authentication?.profile?.method === 'interactive') &&
+    verify === true;
   let runtime;
   let context;
   try {
@@ -202,9 +207,17 @@ async function webSession(app, { mobile, execution, profile, verify }) {
           throw new AuthenticationRequired('Authentication is required before this campaign can run.');
         throw new Error(`Target unavailable (${response?.status() || 'no response'})`);
       }
-      if (authentication.profile?.method === 'password') await signIn(page, authentication);
-      if (interactive) await captureInteractive(page, authentication);
-      else if (authentication.profile?.method !== 'password') await authentication.verify(page);
+      if (authentication.profile?.method === 'password' && !(authentication.profile.mfa && !verify)) {
+        try {
+          await signIn(page, authentication);
+        } catch (error) {
+          if (!(error instanceof AuthenticationRequired) || !interactive) throw error;
+          onChallenge?.(error.challenge || authentication.profile.challenge || 'unknown');
+        }
+      }
+      if (interactive) await captureInteractive(page, authentication, onChallenge);
+      else if (authentication.profile?.method !== 'password' || authentication.profile.mfa)
+        await authentication.verify(page);
     } else if (profile) await verifyElectronAuthentication(page, app, profile);
   } catch (error) {
     await runtime.close().catch(() => {});
@@ -244,8 +257,8 @@ async function webSession(app, { mobile, execution, profile, verify }) {
       if (action === 'fill') {
         const [label, ...parts] = value.split(' = ');
         const input = page.getByLabel(label, { exact: true });
-        if (await input.evaluate((el) => el.type === 'password'))
-          throw Error('Use an authentication profile for passwords.');
+        if (await input.evaluate((el) => el.type === 'password' || el.autocomplete === 'one-time-code'))
+          throw Error('Complete sign-in in the runner browser.');
         return input.fill(parts.join(' = '));
       }
       if (action === 'reload') return page.reload({ waitUntil: 'domcontentloaded' });
@@ -365,14 +378,14 @@ async function nativeSession(app, { mobile, profile }) {
 /** Open one isolated desktop session. Native agents may only control an app they launch. */
 export async function openSession(
   app,
-  { mobile = false, execution = 'unattended', profile, verify = false } = {},
+  { mobile = false, execution = 'unattended', profile, verify = false, onChallenge, mfa = false } = {},
 ) {
   if (!app || !validKinds.has(app.kind)) throw new Error('app.kind must be web, electron, windows or macos');
   if (typeof app.path !== 'string' || !app.path) throw new Error('app.path is required');
   if (!['unattended', 'visible', 'supervised'].includes(execution))
     throw new Error('execution must be unattended, visible or supervised');
   const driver = await (['web', 'electron'].includes(app.kind)
-    ? webSession(app, { mobile, execution, profile, verify })
+    ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa })
     : nativeSession(app, { mobile, profile }));
   if (!profile) return driver;
   const guarded = async (action) => {

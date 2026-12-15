@@ -35,6 +35,13 @@ function publicProfiles({ profiles = [], kind, path, id }, remote) {
     );
     seen.add(p.id);
     const info = { id: p.id, label: p.label || p.id, method: p.method };
+    if (p.mfa !== undefined) info.mfa = p.mfa;
+    requireValid(
+      !(p.mfa || p.challenge) || ['interactive', 'password'].includes(p.method),
+      'Second factors require interactive or password sign-in.',
+    );
+    requireValid(!p.challenge || p.mfa === true, 'Set mfa to true when declaring a challenge.');
+    if (p.challenge) info.challenge = p.challenge;
     const fields = {
       password: ['usernameLabel', 'passwordLabel', 'submitLabel', 'usernameEnv', 'passwordEnv'],
       bearer: ['tokenEnv'],
@@ -44,10 +51,15 @@ function publicProfiles({ profiles = [], kind, path, id }, remote) {
     }[p.method];
     const allowed = remote
       ? Object.keys(info)
-      : [...Object.keys(info), 'verifyText', 'expiredText', ...fields];
+      : [...Object.keys(info), 'verifyText', 'expiredText', 'mfa', 'challenge', ...fields];
     requireValid(
       Object.keys(p).every((k) => allowed.includes(k)),
       'Unknown profile fields. Keep secrets on the runner and use environment references.',
+    );
+    requireValid(p.mfa === undefined || typeof p.mfa === 'boolean', 'Set mfa to true or false for ' + p.id);
+    requireValid(
+      p.challenge === undefined || ['code', 'push', 'key', 'unknown'].includes(p.challenge),
+      'Use code, push, key or unknown for challenge on ' + p.id,
     );
     if (remote) return info;
     requireValid(

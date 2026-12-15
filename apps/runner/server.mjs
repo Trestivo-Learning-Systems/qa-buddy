@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
 import { openSession } from './engine.mjs';
-import { forgetProfile } from './auth.mjs';
+import { AuthenticationRequired, forgetProfile } from './auth.mjs';
 import { checkStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
 
@@ -20,12 +20,12 @@ async function close() {
   lease = null;
   await old?.session.close();
 }
-async function dispatch({ op, id, kind, mobile, execution, step, profile, profileMethod, verify }) {
+async function dispatch({ op, id, kind, mobile, execution, step, profile, profileMethod, verify, mfa }) {
   if (op === 'forget') {
     requireValid(!lease, 'Runner is busy.', 409);
     const app = apps.find((entry) => entry.id === id && entry.kind === kind);
     requireValid(app, 'Application not configured on this runner.');
-    await forgetProfile(app, profile);
+    await forgetProfile(app, profile, mfa === true);
     return {};
   }
   if (op === 'open') {
@@ -38,14 +38,20 @@ async function dispatch({ op, id, kind, mobile, execution, step, profile, profil
         app.profiles?.some((p) => p.id === profile && p.method === profileMethod),
         'Profile configuration differs on this runner.',
       );
+    const identity = app.profiles?.find((p) => p.id === profile);
+    if (identity?.mfa && !mfa && !verify)
+      throw new AuthenticationRequired('Second factor required.', identity.challenge || 'unknown');
+    let challenge = identity?.mfa ? identity.challenge || 'unknown' : undefined;
     const session = await openSession(app, {
       execution,
       mobile: mobile === true,
       profile,
       verify: verify === true,
+      mfa: mfa === true,
+      onChallenge: (kind) => (challenge = kind),
     });
     lease = { session, id: randomUUID(), app };
-    return { id: lease.id };
+    return { id: lease.id, challenge };
   }
   requireValid(lease && lease.id === id, 'Session expired.', 409);
   const { session, app } = lease;
@@ -109,6 +115,7 @@ const server = createServer(async (req, res) => {
       JSON.stringify({
         error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
         authRequired: err.authRequired === true,
+        challenge: err.challenge,
       }),
     );
   }

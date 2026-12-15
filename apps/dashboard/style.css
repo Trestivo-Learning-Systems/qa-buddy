@@ -853,6 +853,50 @@ body:has(dialog[open]) {
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+#createWebTarget {
+  max-width: 42rem;
+  margin-top: 12px;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#createWebTarget summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+#createWebTarget button {
+  margin-top: 1rem;
+}
+#siteMessage {
+  overflow-wrap: anywhere;
+}
+.mfa-choice {
+  color: #8a4a00;
+  font-weight: 650;
+}
+.mfa-notice,
+.mfa-pending {
+  background: #fff4dc;
+  border: 1px solid #d98b2b;
+  border-radius: 10px;
+  color: #613300;
+  padding: 12px;
+}
+.mfa-pending {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.mfa-pending > div {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+.requires-mfa {
+  border-left: 3px solid #d98b2b;
+}
 #createIdentity summary {
   cursor: pointer;
   font-weight: 650;

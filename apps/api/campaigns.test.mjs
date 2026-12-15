@@ -12,7 +12,7 @@ import { boards } from './ado.mjs';
 
 const azure = { PACK_ADO_ORG: 'contoso', PACK_ADO_PROJECT: 'QA Lab', PACK_ADO_PAT: 'fixture-only' };
 
-test('Boards validates configuration and handles Issue fields and unsuccessful responses', async t => {
+test('Boards validates configuration and handles Issue fields and unsuccessful responses', async (t) => {
   assert.equal(boards({ ...azure, PACK_ADO_PAT: '' }), null);
   assert.equal(boards({ ...azure, PACK_ADO_ORG: 'https://dev.azure.com/example' }), null);
   const client = boards({ ...azure, PACK_ADO_TYPE: 'Issue' });
@@ -56,7 +56,21 @@ test(
     let fixed = false;
     let signedIn = false;
     const accessToken = randomUUID();
+    let protectedVisits = 0;
+    let approved = false;
     const fixture = createServer(async (req, res) => {
+      if (req.url === '/factor') {
+        protectedVisits++;
+        res.setHeader('content-type', 'text/html');
+        if (req.headers.cookie === 'fixture=accepted') return res.end('<h1>Signed in as operator</h1>');
+        if (approved) {
+          res.setHeader('Set-Cookie', 'fixture=accepted; HttpOnly; Path=/');
+          return res.end('<h1>Signed in as operator</h1>');
+        }
+        return res.end(
+          '<h1>Approve sign-in on your phone</h1><script>setTimeout(()=>location.reload(),800)</script>',
+        );
+      }
       if (req.method === 'GET') {
         res.setHeader('content-type', 'text/html');
         if (req.url === '/private') {
@@ -79,9 +93,44 @@ test(
     const dir = await mkdtemp(join(tmpdir(), 'buddy-auth-campaign-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const file = join(dir, 'apps.json');
-    await writeFile(file, JSON.stringify([{id:'protected', kind:'web', path:target+'private',
-      profiles:[{id:'reader', method:'bearer',tokenEnv:'PACK_AUTH_FIXTURE_ACCESS',verifyText:'Reader workspace'}]}]));
+    const factorId = 'fixture-' + randomUUID();
+    await writeFile(
+      file,
+      JSON.stringify([
+        {
+          id: factorId,
+          kind: 'web',
+          path: target + 'factor',
+          profiles: [
+            {
+              id: 'operator',
+              method: 'password',
+              usernameEnv: 'PACK_AUTH_FIXTURE_ACCESS',
+              passwordEnv: 'PACK_AUTH_FIXTURE_ACCESS',
+              usernameLabel: 'Account',
+              passwordLabel: 'Password',
+              submitLabel: 'Sign in',
+              verifyText: 'Signed in as operator',
+            },
+          ],
+        },
+        {
+          id: 'protected',
+          kind: 'web',
+          path: target + 'private',
+          profiles: [
+            {
+              id: 'reader',
+              method: 'bearer',
+              tokenEnv: 'PACK_AUTH_FIXTURE_ACCESS',
+              verifyText: 'Reader workspace',
+            },
+          ],
+        },
+      ]),
+    );
     Object.assign(process.env, {
+      PACK_AUTH_STATE_KEY: randomUUID().replaceAll('-', '').repeat(2),
       PACK_APPS_FILE: file,
       PACK_AUTH_FIXTURE_ACCESS: accessToken,
       ...azure,
@@ -179,29 +228,108 @@ test(
     await wait(third, 'passed');
     assert.equal(posted.length, 1);
 
-    const profile = {target:'app:protected',profile:'reviewer',label:'Review staff',verifyText:'Reader workspace'};
-    await post('auth/create',profile);
-    await assert.rejects(post('auth/create',profile),{status:409});
-    await assert.rejects(post('auth/create',{...profile,target}),{status:400});
-    await post('auth/forget',profile);
-    assert.equal((await db.query('SELECT count(*) FROM auth_events WHERE success')).rows[0].count,'1');
+    const profile = {
+      target: 'app:protected',
+      profile: 'reviewer',
+      label: 'Review staff',
+      verifyText: 'Reader workspace',
+    };
+    await post('auth/create', profile);
+    await assert.rejects(post('auth/create', profile), { status: 409 });
+    await assert.rejects(post('auth/create', { ...profile, target }), { status: 400 });
+    await post('auth/forget', profile);
+    assert.equal((await db.query('SELECT count(*) FROM auth_events WHERE success')).rows[0].count, '1');
     const before = requests.length;
-    const protectedConfig = {...config, agent:'Local', target:'app:protected',profiles:['reader'],script:'as reader: see Reader workspace'};
-    await assert.rejects(post('campaigns',{...protectedConfig,profiles:['unknown']}),{status:400});
-    const blocked = 'campaigns/' + (await post('campaigns',protectedConfig)).id;
-    const paused = await wait(blocked,'auth_required');
-    assert.equal(paused.round,1);
-    assert.deepEqual(paused.results,[]);
-    assert.equal(requests.length,before);
-    await assert.rejects(post(blocked+'/ready',{round:1},'Bearer in'),{status:409});
+    const protectedConfig = {
+      ...config,
+      agent: 'Local',
+      target: 'app:protected',
+      profiles: ['reader'],
+      script: 'as reader: see Reader workspace',
+    };
+    await assert.rejects(post('campaigns', { ...protectedConfig, profiles: ['unknown'] }), { status: 400 });
+    const blocked = 'campaigns/' + (await post('campaigns', protectedConfig)).id;
+    const paused = await wait(blocked, 'auth_required');
+    assert.equal(paused.round, 1);
+    assert.deepEqual(paused.results, []);
+    assert.equal(requests.length, before);
+    await assert.rejects(post(blocked + '/ready', { round: 1 }, 'Bearer in'), { status: 409 });
     signedIn = true;
-    await post('auth/verify',{target:'app:protected',profile:'reader'});
-    await post(blocked+'/resume',{round:1});
-    const restored = await wait(blocked,'passed');
-    assert.equal(restored.round,1);
-    assert.equal(restored.results.length,1);
-    assert.equal(requests.length,before);
-    assert(!JSON.stringify(await campaigns('GET','/api/studio')).includes(accessToken));
-    await assert.rejects(post(blocked+'/resume',{round:1}),{status:409});
+    await post('auth/verify', { target: 'app:protected', profile: 'reader' });
+    await post(blocked + '/resume', { round: 1 });
+    const restored = await wait(blocked, 'passed');
+    assert.equal(restored.round, 1);
+    assert.equal(restored.results.length, 1);
+    assert.equal(requests.length, before);
+    assert(!JSON.stringify(await campaigns('GET', '/api/studio')).includes(accessToken));
+    await assert.rejects(post(blocked + '/resume', { round: 1 }), { status: 409 });
+
+    const site = {
+      id: 'orders',
+      label: 'QA orders',
+      path: 'https://qa.example.test/',
+      allowedLoginOrigins: ['https://id.example.test'],
+    };
+    await assert.rejects(post('auth/site', { ...site, path: 'http://qa.example.test/' }), { status: 400 });
+    await assert.rejects(post('auth/site', { ...site, allowedLoginOrigins: ['https://example.test/path'] }), {
+      status: 400,
+    });
+    assert.equal((await post('auth/site', site)).target, 'app:orders');
+    await post('auth/create', { ...profile, target: 'app:orders', mfa: true });
+    const known = await post('campaigns', {
+      ...protectedConfig,
+      target: 'app:orders',
+      profiles: ['reviewer'],
+      script: 'see Signed in',
+    });
+    assert.deepEqual(known.mfaPending, ['reviewer']);
+    assert.equal(known.execution, 'visible');
+    assert.equal(known.status, 'auth_required');
+    await post('campaigns/' + known.id + '/stop', { round: 1 });
+
+    const factor = {
+      ...protectedConfig,
+      target: 'app:' + factorId,
+      profiles: ['operator'],
+      script: 'see Signed in as operator',
+    };
+    const route = 'campaigns/' + (await post('campaigns', factor)).id;
+    const challenge = await wait(route, 'auth_required');
+    assert.deepEqual(challenge.mfaPending, ['operator']);
+    assert.match(challenge.error, /trusted device/);
+    assert.equal(
+      (await db.query("SELECT challenge FROM auth_factors WHERE profile='operator'")).rows[0].challenge,
+      'push',
+    );
+    const visits = protectedVisits;
+    const replay = await post('campaigns', factor);
+    assert.equal(replay.status, 'auth_required');
+    await post('campaigns/' + replay.id + '/stop', { round: 1 });
+    await assert.rejects(post(route + '/ready', { round: 1 }, 'Bearer in'), { status: 409 });
+    await assert.rejects(post(route + '/verify', { round: 1, profile: 'other' }), { status: 409 });
+    assert.equal(
+      (await post(route + '/resume', { round: 1, mfaVerified: { operator: Date.now() } })).status,
+      'auth_required',
+    );
+    assert.equal(protectedVisits, visits);
+    assert.equal(requests.length, before);
+    if (process.env.QA_BUDDY_TEST_HEADED === '1') {
+      t.after(() => rm('data/auth-state/' + factorId + '~operator.json.enc', { force: true }));
+      const verifying = post(route + '/verify', { round: 1, profile: 'operator' });
+      try {
+        for (let n = 0; n < 80 && protectedVisits === visits; n++) await delay(100);
+        const live = (await campaigns('GET', '/api/studio')).authChallenge;
+        assert.equal(live.challenge, 'push');
+        assert.equal(live.profile, 'operator');
+      } finally {
+        approved = true;
+        await verifying;
+      }
+      const ready = await wait(route, 'auth_required');
+      assert.deepEqual(ready.mfaPending, []);
+      await post(route + '/resume', { round: 1 });
+      assert.equal((await wait(route, 'passed')).round, 1);
+      await post('auth/forget', { target: factor.target, profile: 'operator' });
+    }
   },
 );

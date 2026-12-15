@@ -15,10 +15,12 @@ export function staff(req, res) {
     req.on('end', () => {
       const params = new URLSearchParams(body);
       const user = params.get('user');
-      if (['manager', 'reader'].includes(user) && params.get('pin') === 'coffee') {
+      if (role === 'pending' && params.get('demoApproval') === 'yes') {
+        current.role = 'operator';
+      } else if (['manager', 'reader', 'operator'].includes(user) && params.get('pin') === 'coffee') {
         const key = randomUUID();
         for (const [id, session] of sessions) if (session.until < Date.now()) sessions.delete(id);
-        sessions.set(key, { role: user, until: Date.now() + 3600000 });
+        sessions.set(key, { role: user === 'operator' ? 'pending' : user, until: Date.now() + 3600000 });
         res.setHeader(
           'Set-Cookie',
           'staff=' + key + '; HttpOnly; Path=/staff; SameSite=Strict; Max-Age=3600',
@@ -38,11 +40,13 @@ export function staff(req, res) {
   input,button{font:inherit;display:block;border:1px solid #97afb2;border-radius:8px;padding:10px;width:100%;box-sizing:border-box;margin:5px 0 16px}
   button{background:#115855;color:white;cursor:pointer}form{margin:0}
   </style><main><small>PACK COFFEE · DEMO</small>${
-    role
-      ? `<h1>Staff workspace</h1><p>${role === 'manager' ? 'Manager account' : 'Reader account'}</p>
+    role === 'pending'
+      ? '<h1>Approve sign-in</h1><p>This local exercise simulates a push notification. No message was sent.</p><form method="post"><button name="demoApproval" value="yes">Approve demo sign-in</button></form>'
+      : role
+        ? `<h1>Staff workspace</h1><p>${role === 'manager' ? 'Manager account' : role === 'operator' ? 'Operator account' : 'Reader account'}</p>
   <p>Daily orders · 24</p>${role === 'manager' ? '<button onclick="this.textContent=\'Team roster\'">Manage team</button>' : ''}
   <form method="post"><button>Sign out</button></form>`
-      : `<h1>Staff sign-in</h1><p>Use <b>manager</b> or <b>reader</b> with the demo password <b>coffee</b>.</p>
+        : `<h1>Staff sign-in</h1><p>Use <b>manager</b> or <b>reader</b> with the demo password <b>coffee</b>.</p>
   <form method="post"><label>Account<input name="user" required></label><label>Password<input type="password" name="pin" required></label><button>Sign in</button></form>`
   }</main></html>`);
 }

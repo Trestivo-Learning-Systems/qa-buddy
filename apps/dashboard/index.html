@@ -89,13 +89,39 @@
           <label
             >Signed-in text<input id="identityMarker" maxlength="120" placeholder="Reader account"
           /></label>
+          <label class="mfa-choice"
+            ><input id="identityMfa" type="checkbox" /> This identity requires a second factor</label
+          >
           <small
             >Choose exact, non-sensitive text that identifies this role and stays visible after every action.
             For the Coffee demo try Reader account.</small
           >
           <button id="saveIdentity" type="button">Create profile</button>
         </details>
+        <details id="createWebTarget">
+          <summary>Add an online web application</summary>
+          <p>
+            Register a test or staging URL that you are authorized to test. The runner only uses the exact
+            application origin and trusted sign-in origins you list.
+          </p>
+          <label>Application ID<input id="siteId" maxlength="80" placeholder="billing-qa" /></label>
+          <label>Display name<input id="siteLabel" maxlength="120" placeholder="Billing · QA" /></label>
+          <label
+            >Application URL<input id="sitePath" type="url" placeholder="https://qa.example.test"
+          /></label>
+          <label
+            >Trusted sign-in origins<textarea
+              id="siteOrigins"
+              rows="3"
+              placeholder="https://login.example.test&#10;https://id.example.test"
+            ></textarea>
+          </label>
+          <small>One HTTPS origin per line. Use only test environments and approved providers.</small>
+          <button id="saveWebTarget" type="button">Add web application</button>
+        </details>
+        <p id="siteMessage" role="status"></p>
         <p id="identityMessage" role="status"></p>
+        <aside id="authChallenge" class="mfa-notice" role="status" aria-live="polite" hidden></aside>
         <div id="authProfiles"></div>
       </div>
     </section>
@@ -216,6 +242,7 @@
             <option value="supervised">Supervised · approve each step</option>
           </select></label
         ><small id="executionHint">Web checks run unattended by default.</small>
+        <p id="mfaSetupNotice" class="mfa-notice" hidden></p>
         <label>Planner<select name="agent"></select></label><small id="privacy"></small>
         <fieldset>
           <legend>Learn from</legend>

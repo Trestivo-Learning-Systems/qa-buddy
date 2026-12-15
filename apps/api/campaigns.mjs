@@ -4,7 +4,8 @@ import { db, transaction } from './db.mjs';
 import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
 import { profileAction, restoreProfiles } from './profiles.mjs';
-import { apps, pending, supervise, record, isRecording } from './sessions.mjs';
+import { authChallenge, promptText } from './mfa.mjs';
+import { factors, apps, pending, supervise, record, isRecording } from './sessions.mjs';
 import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 
 const env = process.env;
@@ -147,6 +148,7 @@ async function run(item) {
   } catch (error) {
     item.status = error.authRequired ? 'auth_required' : error.stopped ? 'stopped' : 'error';
     item.error = error.message;
+    if (error.authRequired) gateRound(item);
     await save(item);
   }
 }
@@ -157,6 +159,65 @@ async function read(id, client = db) {
   return row.state;
 }
 
+// Each new round needs its own human sign-in. Only this campaign's Verify action
+// grants a short-lived clearance. Deployment callbacks cannot supply it.
+function gateRound(item, verified = {}) {
+  const identities = factors(item.target, item.profiles);
+  item.mfaProfiles = identities.map((p) => p.id);
+  if (!identities.length) {
+    delete item.mfaPending;
+    delete item.mfaVerified;
+    return;
+  }
+  if (item.execution === 'unattended' || !item.execution) item.execution = 'visible';
+  item.mfaVerified = verified;
+  const needed = identities.filter(
+    (p) => !Object.hasOwn(verified, p.id) || Date.now() - verified[p.id] >= 600000,
+  );
+  item.mfaPending = needed.map((p) => p.id);
+  item.status = 'auth_required';
+  if (needed[0]?.id === 'operator' && item.target === 'app:staff-demo') {
+    item.error =
+      '2FA demo for operator. Open the runner and choose “Approve demo sign-in”. No real notification is sent.';
+    return;
+  }
+  item.error = needed.length
+    ? '2FA required for ' +
+      needed[0].id +
+      '. ' +
+      promptText(needed[0].challenge) +
+      ' Verify each listed identity before resuming.'
+    : 'Sign-in verified. Resume this round within 10 minutes of verification.';
+}
+
+async function verifyRound(id, input) {
+  function check(item) {
+    requireValid(
+      item.status === 'auth_required' &&
+        item.round === input.round &&
+        item.mfaPending?.includes(input.profile),
+      'This identity is no longer awaiting verification for this round.',
+      409,
+    );
+  }
+  const item = await read(id);
+  check(item);
+  requireValid(
+    !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))
+      .rowCount,
+    'Runner busy.',
+    409,
+  );
+  await profileAction('verify', { target: item.target, profile: input.profile });
+  return transaction(async (client) => {
+    const current = await read(id, client);
+    check(current);
+    gateRound(current, { ...current.mfaVerified, [input.profile]: Date.now() });
+    await save(current, client);
+    return current;
+  });
+}
+
 export async function campaigns(method, path, input, authorization) {
   if (method === 'POST')
     requireValid(input && typeof input === 'object' && !Array.isArray(input), 'Send a JSON object.');
@@ -165,6 +226,7 @@ export async function campaigns(method, path, input, authorization) {
       providers,
       apps,
       pending: pending(),
+      authChallenge: authChallenge(),
       targets,
       routes,
       repairReady,
@@ -172,7 +234,7 @@ export async function campaigns(method, path, input, authorization) {
       callbackReady: Boolean(env.PACK_CALLBACK_TOKEN),
       campaigns: await all(),
     };
-  if (method === 'POST' && /^\/api\/auth\/(verify|forget|create)$/.test(path)) {
+  if (method === 'POST' && /^\/api\/auth\/(verify|forget|create|site|mfa)$/.test(path)) {
     requireValid(
       !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))
         .rowCount,
@@ -199,7 +261,8 @@ export async function campaigns(method, path, input, authorization) {
         (s) => input.mode !== 'standard' || !s.edge,
       ).length,
     };
-  const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume))?$/);
+  const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume|verify))?$/);
+  if (method === 'POST' && match?.[2] === 'verify') return verifyRound(match[1], input);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
   requireValid(method === 'POST' && (match?.[2] || path === '/api/campaigns'), 'Unknown route', 404);
   const claimed = await transaction(async (client) => {
@@ -264,6 +327,12 @@ export async function campaigns(method, path, input, authorization) {
     );
     requireValid(!isRecording(), 'Finish your active session before starting a campaign.', 409);
     item.status = 'testing';
+    gateRound(item, match?.[2] === 'resume' ? item.mfaVerified : undefined);
+    if (item.mfaPending?.length === 0) {
+      item.status = 'testing';
+      delete item.error;
+      delete item.mfaVerified;
+    }
     await save(item, client);
     return item;
   });

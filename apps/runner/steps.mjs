@@ -7,7 +7,7 @@ export function validStep(step, app) {
   if (
     typeof step !== 'string' ||
     step.length > 250 ||
-    /^fill [^=]*(?:password|passcode|passphrase|secret|api[ _-]?key|access token|one.time code|\botp\b)[^=]* = /i.test(
+    /^fill [^=]*(?:password|passcode|passphrase|secret|api[ _-]?key|access token|one.time code|(?:verification|authenticator|recovery|security|2fa|mfa) code|\botp\b)[^=]* = /i.test(
       step,
     ) ||
     /[|\r\n\0]/.test(step) ||

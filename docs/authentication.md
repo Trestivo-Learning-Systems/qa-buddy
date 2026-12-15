@@ -18,10 +18,39 @@ Expect **eight passes**. Each identity runs the shared check and its own check i
 
 To try manual sign-in, configure the state key below. Verify **Manual reader** and enter `reader` and `coffee` in the demo window. The window closes once **Reader account** is visible. Use just this identity with `see Staff workspace`. To practice recovery, forget its session before running. Verify sign-in again, then choose **Resume round**.
 
+## Add an online web application
+
+In [Connections](http://127.0.0.1:4175/#connections), open **Add an online web application**. Use an application you are authorized to test, preferably a sandbox.
+
+1. Enter a stable ID such as `orders-stage`, a display name and the full HTTPS start URL. Omit embedded credentials, query strings and fragments.
+2. If authentication uses another provider, enter its exact trusted HTTPS origins, one per line. For example, enter `https://login.example.test` without a path. These extra origins apply during interactive sign-in. Replay remains restricted to the application origin.
+3. Save the application. The interactive profile editor selects the new site. Enter a role ID, label and an exact, non-sensitive text marker that remains visible after sign-in. Check **This identity requires a second factor** if applicable.
+4. Use **Complete 2FA** or **Verify sign-in** in Connections before exploration or recording. For a saved plan or documentation-based campaign, you can complete sign-in from the campaign itself.
+
+The API stores the site and profile in PostgreSQL. No restart is needed when adding them through Connections. The application is online but the browser runs on the local runner. The dashboard remains private. For a remote browser, configure the site in the private runner catalog instead.
+
+## When a campaign needs 2FA
+
+Every round with a known two-factor identity pauses for a person, including saved-plan replays and deployment-triggered retests. **Unattended** is disabled. Choose Visible runner or Supervised. The server enforces the pause even if an older client requests unattended execution.
+
+1. Open the campaign marked **2FA required**. Select **Open runner and verify 2FA** for each listed identity. The browser opens on the machine running the test.
+2. Follow the website's instructions in that browser or on your trusted device. The dashboard can identify a verification code, push approval, security key or passkey. When unsure, it asks you to follow the provider prompt. Do not enter codes in QA Buddy or include them in scripts, reports or chat.
+3. After the runner verifies the identity and checks that the saved session reopens successfully, choose **Resume round**. Each verification lasts ten minutes for that campaign and round. Expired identities must be verified again. Replay starts from the first step, so use repeatable test data.
+
+A pause does not file a defect, request a repair, or consume another round. A deployment callback cannot complete human verification. Closing the browser or timing out leaves the round blocked. The dashboard reports pending actions in the campaign and workspace. There are no out-of-band notifications.
+
+QA Buddy remembers recognized prompts by application and profile, including across restarts. Recognition relies on visible browser cues and common English prompts. Embedded, localized, device-only or custom challenges may need manual marking. In Connections, use **Mark 2FA required** to declare it, or **Mark as no 2FA** to correct a false detection. Forgetting a saved session keeps the 2FA requirement. A requirement enforced by the catalog must be changed there.
+
+**Try the local simulation.** Select Coffee staff and only **Operator · simulated approval**. Use Documentation with `see Operator account` and JSON delivery. Start the campaign, open the runner, choose **Approve demo sign-in** in the simulated provider window, then resume. No message is sent to a real device. Reuse the plan to see the warning again.
+
+**Catalog configuration.** On an interactive or password profile, set `"mfa": true` and optionally `"challenge": "push"` (also `code`, `key` or `unknown`). Mirror the requirement on remote catalog entries. Password profiles with 2FA fill the initial form during human verification, then reuse the encrypted session for scenario execution. Supply the state key on the runner. Providers that require a fresh challenge for every browser context may prevent replay.
+
+**Local API.** Read `mfaPending` and `error` on the blocked campaign. POST `{"round":1,"profile":"reviewer"}` to `/api/campaigns/:id/verify` to open a sign-in window. Use the actual pending profile ID and round. The call remains open during sign-in. Read `authChallenge` from `GET /api/studio` for the active local prompt category. A remote worker can report a newly detected category at completion. Once the pending list is empty, POST the current round to `/api/campaigns/:id/resume`. Keep these endpoints private.
+
 ## Create an interactive profile
 
 1. On the runner, generate a private key once with `openssl rand -hex 32` or `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Set `PACK_AUTH_STATE_KEY` to that value in the runner's secret store or private, access-restricted `.env`. Do not commit it. Changing the key makes old sessions unreadable.
-2. Register your application in `data/apps.json` on the API host. Append to the existing array if present. Use HTTPS except for local loopback tests. Restart the API and refresh.
+2. Register your application through Connections as above, or use `data/apps.json` on the API host. Append to the existing array if present. Use HTTPS except for local loopback tests. Restart the API and refresh.
 
 ```json
 [
@@ -30,7 +59,7 @@ To try manual sign-in, configure the state key below. Verify **Manual reader** a
 ```
 
 3. In **Connections → Create an interactive profile**, select the application. Enter a stable ID such as `reviewer`, a descriptive label and an exact, non-sensitive text marker such as `Reviewer account`. Choose text unique to the correct identity and visible on every tested screen. A generic heading like Home cannot confirm who signed in.
-4. Choose **Verify sign-in**. Complete the normal sign-in and MFA in the runner's browser within three minutes. Never paste a password or a one-time code into a plan. If the login leaves the application origin, use the private catalog configuration below instead.
+4. Choose **Verify sign-in**. Complete the normal sign-in and MFA in the runner's browser within three minutes. Never paste a password or a one-time code into a plan. If the login leaves the application origin, list the trusted login origins when registering the site or use the private catalog below.
 5. Select the identity in New campaign or Desktop. Choose Local for discovery. Review generated assertions for sensitive or changing text before saving a campaign.
 
 Dashboard-created profiles are limited to local, cataloged web targets. PostgreSQL stores the profile ID, label, signed-in marker and a binding to the configured application ID and URL. Use a new application ID for a different environment. Keep profile IDs stable and distinct from file-configured IDs. **Forget session** removes the runner's encrypted copy. It leaves the profile definition and does not revoke the provider's session.
@@ -72,7 +101,7 @@ Add a `profiles` array to an application entry. Include only the methods that ap
 | Method | How to use it |
 | --- | --- |
 | Interactive | Complete the provider's normal flow in the headed browser. For Entra ID, Google, SAML or OIDC include the exact trusted login and asset origins needed during capture. The original tab must return to the application. Replay uses the target origin only. Test the specific provider before relying on unattended replay. |
-| Password | Use a same-origin, single-page form with exact accessible field and button labels. A fresh login runs for every scenario and lane. Use interactive for multi-step sign-in or MFA. |
+| Password | Use a same-origin, single-page form with exact accessible field and button labels. Without 2FA a fresh login runs for every scenario and lane. For multi-step sign-in use interactive. |
 | Bearer | Supply the raw token without the Bearer prefix. The runner adds the header to same-origin web requests and blocks redirects. Use a direct URL to a rendered application. This is not an API assertion runner. |
 | Certificate | Supply base64-encoded PEM certificate and private key in separate variables. Omit passphraseEnv for an unencrypted key. The certificate is scoped to the target origin. |
 | Existing | For Electron, Windows and macOS only. Prepare an isolated test account that the app signs in automatically on launch. QA Buddy checks the visible marker. It does not type native passwords, change OS accounts or provision Windows integrated authentication. |
@@ -86,7 +115,7 @@ For a [remote runner](desktop.md), put the full profile on that runner. Mirror o
 - Select up to eight identities. Unprefixed lines apply to all. Use `as reader: edge: absent Manage team` for an adversarial-only check for one profile. Each selected identity must have an applicable scenario. Guest checks use a separate campaign.
 - Exploration uses the first selected identity and the Local planner. Recording uses one identity. Documentation planning can use external models, so send only approved, sanitized requirements. Authenticated discovery still shows application text and control names in the local UI.
 - The runner checks the signed-in marker before and after actions. If verification fails, the campaign pauses at **Sign-in required**. Check that the role marker remains visible, the credentials are current and required origins are configured. A deliberately tested logout also removes the marker and pauses the campaign.
-- A blocked round produces no defect ticket or repair request. Previous rounds remain available. Verify the affected identity in Connections and resume from the campaign detail. The **whole round replays** without incrementing the round number. Use repeatable scenarios and reset test data if earlier actions changed it. A deployment callback cannot resume an authentication pause.
+- A blocked round produces no defect ticket or repair request. Previous rounds remain available. For a 2FA pause, verify from the campaign. For other sign-in failures, verify in Connections and resume from the campaign detail. The **whole round replays** without incrementing the round number. Use repeatable scenarios and reset test data if earlier actions changed it. A deployment callback cannot resume an authentication pause.
 - Ordinary failed assertions with a valid identity still use [the configured feedback loop](../README.md#test-until-fixed). The runner authenticates again on each deployment retest. Supervised approval gates test steps. Automatic profile sign-in happens before those prompts.
 - Local automation can POST JSON to `/api/auth/verify` or `/api/auth/forget` with `{"target":"app:orders-qa","profile":"reviewer-sso"}`. Resume with `POST /api/campaigns/:id/resume` and the current `{"round":1}` when status is `auth_required`. Keep these routes private.
 
