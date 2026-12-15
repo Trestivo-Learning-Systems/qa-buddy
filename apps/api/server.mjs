@@ -1,5 +1,8 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { learnSystem, approveKnowledge, getKnowledge } from './knowledge.mjs';
+import { coveragePreview } from './planner.mjs';
+import { approveVisual, readVisual } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
 await recover();
@@ -38,6 +41,38 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     )
       return json(res, 403, { error: 'Use the local dashboard.' });
+    if (path === '/api/knowledge/get' && req.method === 'GET')
+      return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
+    const actions = new Map([
+      ['/api/knowledge/learn', learnSystem],
+      ['/api/knowledge/get', getKnowledge],
+      ['/api/knowledge/approve', approveKnowledge],
+      ['/api/coverage', (v) => coveragePreview(v.script, v.mode, v.target, v.profiles)],
+    ]);
+    if (req.method === 'POST' && actions.has(path)) {
+      if (!req.headers['content-type']?.startsWith('application/json'))
+        return json(res, 415, { error: 'JSON required' });
+      const payload = await body(req);
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+        return json(res, 400, { error: 'Send a JSON object.' });
+      return json(res, 200, await actions.get(path)(payload));
+    }
+    const visual = path.match(/^\/api\/campaigns\/([a-f0-9-]{36})\/visual\/(\d+)\/(\d+)(\/approve)?$/);
+    if (visual) {
+      const info = { campaignId: visual[1], round: Number(visual[2]), index: Number(visual[3]) };
+      if (visual[4] && req.method === 'POST' && req.headers['content-type']?.startsWith('application/json'))
+        return json(res, 200, await approveVisual(info));
+      if (!visual[4] && req.method === 'GET') {
+        const bytes = await readVisual(info);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        return res.end(bytes);
+      }
+      return json(res, 405, { error: 'Use GET for previews or POST JSON to approve.' });
+    }
     const evidence = path.match(/^\/api\/evidence\/([a-f0-9-]{36}\.png)$/);
     if (req.method === 'GET' && evidence) {
       const bytes = await readFile('data/evidence/' + evidence[1]).catch(() => null);
@@ -73,7 +108,7 @@ const server = createServer(async (req, res) => {
 
     const runMatch = path.match(/^\/api\/runs\/([^/]+)$/);
     if (req.method === 'GET' && runMatch) {
-      const run = await getRun(decodeURIComponent(runMatch[1]));
+      const run = await getRun(decodeURIComponent(runMatch[1]), url.searchParams.get('baseline'));
       return run ? json(res, 200, run) : json(res, 404, { error: 'Run not found' });
     }
 

@@ -40,6 +40,11 @@ test('template matching finds a solid template', async (t) => {
 });
 test('openSession rejects unrecognised desktop kinds', async () =>
   assert.rejects(() => openSession({ kind: 'robot', path: 'x' }), /app.kind/));
+test('native sessions reject browser-only conditions before launching an agent', async () =>
+  assert.rejects(
+    () => openSession({ kind: 'windows', path: 'x' }, { testOptions: { browser: 'firefox' } }),
+    /only available for web and Electron/,
+  ));
 test('web session learns controls without field values and supports mobile keyboard steps', async (t) => {
   const server = createServer((req, res) =>
     res.end(
@@ -105,4 +110,59 @@ test('a named PNG crop can locate and activate a visual-only control', async (t)
   await driver.step('image icon');
   await driver.step('click-image icon');
   await driver.step('see OK');
+});
+
+test('web test options capture safe quality evidence and read-only API status', async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === '/health') return res.writeHead(204).end();
+    res.end(
+      '<!doctype html><html lang="en"><img alt="Coffee"><label>Search<input></label><p>Ready</p></html>',
+    );
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const driver = await openSession(
+    { kind: 'web', path: `http://127.0.0.1:${server.address().port}/` },
+    {
+      testOptions: {
+        browser: 'chromium',
+        checks: { accessibility: true, visual: true, performance: true, api: true },
+      },
+    },
+  );
+  t.after(() => driver.close());
+  await driver.step('api GET /health');
+  await driver.step('status 204');
+  const evidence = await driver.quality();
+  assert.deepEqual(evidence.accessibility, []);
+  assert.match(evidence.visual.sha256, /^[a-f0-9]{64}$/);
+  assert.ok(evidence.performance.loadMs >= 0);
+});
+
+test('offline condition starts after the first document has loaded', async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === '/health') return res.writeHead(204).end();
+    res.end('<!doctype html><html lang="en"><p>Loaded</p></html>');
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const driver = await openSession(
+    { kind: 'web', path: `http://127.0.0.1:${server.address().port}/` },
+    { testOptions: { network: 'offline', checks: { api: true } } },
+  );
+  t.after(() => driver.close());
+  await driver.step('see Loaded');
+  await assert.rejects(() => driver.step('api GET /health'));
+});
+
+test('API steps require explicit opt-in', async (t) => {
+  const server = createServer((request, response) => response.end('<html lang="en">Ready</html>')).listen(
+    0,
+    '127.0.0.1',
+  );
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const driver = await openSession({ kind: 'web', path: `http://127.0.0.1:${server.address().port}/` });
+  t.after(() => driver.close());
+  await assert.rejects(() => driver.step('api GET /health'), /Enable read-only API assertions/);
 });

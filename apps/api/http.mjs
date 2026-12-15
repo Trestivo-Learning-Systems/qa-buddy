@@ -2,9 +2,9 @@ export function requireValid(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
 }
 
-export async function send(url, payload, headers = {}) {
+export async function send(url, payload, headers = {}, method = 'POST') {
   const response = await fetch(url, {
-    method: 'POST',
+    method,
     redirect: 'error',
     signal: AbortSignal.timeout(45000),
     headers: { 'content-type': 'application/json', ...headers },

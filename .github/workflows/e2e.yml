@@ -14,6 +14,9 @@ concurrency:
 
 jobs:
   web:
+    if: github.ref == 'refs/heads/main'
+    env:
+      PACK_SKIP_UPLOAD: "1"
     runs-on: [self-hosted, linux, x64]
     strategy:
       fail-fast: false
@@ -29,6 +32,15 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Run shard ${{ matrix.shard }}/4
         run: npx playwright test --shard=${{ matrix.shard }}/4
+      - if: always()
+        run: node scripts/shards.mjs save ci-reports ${{ matrix.shard }} 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.shard }}
+          path: ci-reports
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -37,6 +49,7 @@ jobs:
           retention-days: 7
 
   windows:
+    if: github.ref == 'refs/heads/main'
     # Interactive desktop session required; see infra/windows/bootstrap-runner.ps1
     runs-on: [self-hosted, windows, x64, desktop]
     steps:
@@ -67,7 +80,7 @@ jobs:
           retention-days: 7
 
   merge-reports:
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     needs: [web]
     runs-on: [self-hosted, linux, x64]
     steps:
@@ -88,3 +101,13 @@ jobs:
           name: playwright-report
           path: playwright-report
           retention-days: 14
+
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          path: ci-reports
+          pattern: evidence-*
+          merge-multiple: true
+      - name: Require a complete local results receipt
+        if: always()
+        run: node scripts/shards.mjs publish ci-reports 4

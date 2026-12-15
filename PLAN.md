@@ -28,9 +28,12 @@ Run the [verification commands](README.md#verification) against an isolated data
 
 The [Flight log demo](docs/desktop.md#try-the-electron-demo) passed both standard and adversarial checks on macOS using Electron. The supervised run clicked Save, checked the renderer text and verified the screen with Tesseract. The saved round remained visible after a reload. Native macOS and Windows helpers compiled, with live native app validation still pending. Remote execution was tested with a second process on the same machine.
 
-## Next iterations, in order
+## Self-hosted beta · 0.2.0-beta.1
 
-1. **Release evidence.** Capture revision and environment on each run. Allow teams to pin a baseline and configure gates for critical failures, missing coverage and stability. Show every contributing check and record who approved an exception. Add scheduled delivery after access controls are in place.
-2. **Broader learning:** version source evidence, compare approved expectations with observed changes, extend identity coverage to live SSO fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
-3. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
-4. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Validate native apps on dedicated interactive runners and add more OS-specific fixtures.
+The [beta guide](docs/beta.md) covers installation, local operation and remaining limits. Release decisions now use recorded build information, coverage, timing, visual review and optional requirement links. Immutable evidence supports stable case identifiers, cursor exports and pinned comparisons. Campaigns support approved learning versions, fixture callbacks, browser conditions and tracker follow-ups.
+
+## Remaining evaluation and later work
+
+- Validate live Jira, GitHub and Azure Boards behavior in dedicated sandboxes, including ambiguous delivery and permissions. Keep closure and reopening manual during the beta.
+- Evaluate larger application maps, semantic requirement matching, visual masks, assistive technology review, native mobile, application-specific database assertions and real Windows and macOS desktop environments.
+- Defer enterprise identity, role permissions, tenant isolation, independent signing, fleet scheduling and distributed workers. Keep the dashboard on loopback. Review access controls before offering shared hosting.

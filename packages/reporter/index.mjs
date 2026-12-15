@@ -6,6 +6,15 @@ export default class QABuddyReporter {
   constructor(options = {}) {
     this.apiUrl = options.apiUrl ?? process.env.PACK_API_URL ?? 'http://127.0.0.1:4174';
     this.project = options.project ?? process.env.PACK_PROJECT ?? 'demo';
+    this.metadata = Object.fromEntries(
+      ['environment', 'build', 'commit', 'planId', 'planVersion']
+        .map((key) => [
+          key,
+          options[key] ??
+            process.env[`PACK_${key.replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase()}`],
+        ])
+        .filter(([, value]) => value),
+    );
     this.startedAt = new Date().toISOString();
     this.tests = new Map();
   }
@@ -14,6 +23,7 @@ export default class QABuddyReporter {
     const id = test.id;
     if (!this.tests.has(id)) {
       this.tests.set(id, {
+        caseId: test.annotations?.find((a) => a.type === 'caseId')?.description,
         title: test.title,
         titlePath: test.titlePath(),
         file: test.location.file,
@@ -41,6 +51,10 @@ export default class QABuddyReporter {
   }
 
   async onEnd(result) {
+    if (process.env.PACK_SKIP_UPLOAD === '1' || process.argv.includes('--list')) {
+      console.log('[jca-qa-buddy] upload deferred for this worker.');
+      return;
+    }
     const tests = [...this.tests.values()];
     const durationMs =
       result?.duration ?? tests.reduce((sum, t) => sum + t.attempts.reduce((s, a) => s + a.durationMs, 0), 0);
@@ -49,6 +63,7 @@ export default class QABuddyReporter {
       project: this.project,
       startedAt: this.startedAt,
       durationMs,
+      metadata: this.metadata,
       tests,
     };
 

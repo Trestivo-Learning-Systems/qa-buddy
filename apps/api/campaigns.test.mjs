@@ -9,8 +9,74 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boards } from './ado.mjs';
+import { evaluateRelease, expectedCoverage, releaseSettings, validateDeployment } from './release.mjs';
 
 const azure = { PACK_ADO_ORG: 'contoso', PACK_ADO_PROJECT: 'QA Lab', PACK_ADO_PAT: 'fixture-only' };
+
+test('beta release gates account for every planned lane and a verified repair receipt', () => {
+  const item = {
+    mode: 'both',
+    profiles: ['reviewer'],
+    round: 1,
+    release: {
+      ...releaseSettings({ environment: 'staging', build: 'build-100', commit: 'abc123' }),
+      exceptions: [],
+    },
+  };
+  const scenarios = [{ edge: false }, { edge: true }];
+  assert.deepEqual(
+    expectedCoverage(item, scenarios).map(({ lane, planned }) => [lane, planned]),
+    [
+      ['standard', 1],
+      ['adversarial', 2],
+    ],
+  );
+  const incomplete = evaluateRelease(
+    item,
+    [
+      { project: 'standard · reviewer', attempts: [{ status: 'passed', durationMs: 5 }] },
+      { project: 'adversarial · reviewer', attempts: [{ status: 'passed', durationMs: 5 }] },
+    ],
+    scenarios,
+  );
+  assert.equal(incomplete.state, 'incomplete');
+  assert.match(incomplete.reason, /coverage gap/);
+  const ready = evaluateRelease(
+    item,
+    [
+      { project: 'standard · reviewer', attempts: [{ status: 'passed', durationMs: 5 }] },
+      { project: 'adversarial · reviewer', attempts: [{ status: 'passed', durationMs: 5 }] },
+      { project: 'adversarial · reviewer', attempts: [{ status: 'passed', durationMs: 5 }] },
+    ],
+    scenarios,
+  );
+  assert.equal(ready.state, 'ready');
+  assert.throws(
+    () =>
+      validateDeployment(
+        {
+          previousBuild: 'wrong',
+          build: 'build-101',
+          previousCommit: 'abc123',
+          commit: 'def456',
+          environment: 'staging',
+        },
+        item.release,
+      ),
+    { status: 409 },
+  );
+  const receipt = validateDeployment(
+    {
+      previousBuild: 'build-100',
+      build: 'build-101',
+      previousCommit: 'abc123',
+      commit: 'def456',
+      environment: 'staging',
+    },
+    item.release,
+  );
+  assert.equal(receipt.build, 'build-101');
+});
 
 test('Boards validates configuration and handles Issue fields and unsuccessful responses', async (t) => {
   assert.equal(boards({ ...azure, PACK_ADO_PAT: '' }), null);
@@ -196,7 +262,8 @@ test(
       (await wait(path, 'passed')).results.map((r) => r.failed),
       [1, 0],
     );
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 4);
+    assert.equal(requests[3].url, '/rest/api/3/issue/QA-1/comment');
     const { getRun, ingest } = await import('./ingest.mjs');
     const { report } = await import('./reports.mjs');
     const rounds = (await wait(path, 'passed')).results;
@@ -246,7 +313,7 @@ test(
     const posted = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
       if (String(url).startsWith(target)) return fetchLocal(url, init);
-      posted.push({ url, patch: JSON.parse(init.body) });
+      posted.push({ url, method: init.method, patch: JSON.parse(init.body) });
       return Response.json({ id: 71 });
     });
     const studio = await campaigns('GET', '/api/studio');
@@ -263,7 +330,11 @@ test(
     fixed = true;
     await post(third + '/ready', { round: 1 }, 'Bearer in');
     await wait(third, 'passed');
-    assert.equal(posted.length, 1);
+    assert.equal(posted.length, 2);
+    assert.equal(posted[0].method, 'POST');
+    assert.equal(posted[1].method, 'PATCH');
+    assert.equal(posted[1].patch[0].path, '/fields/System.History');
+    assert.match(posted[1].url, /workitems\/71\?api-version=7.1$/);
 
     const profile = {
       target: 'app:protected',

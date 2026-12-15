@@ -42,6 +42,12 @@ const server = createServer(async (req, res) => {
         '/run.js',
         '/run.css',
         '/exports.js',
+        '/decision.js',
+        '/beta.css',
+        '/breadth.js',
+        '/breadth.css',
+        '/knowledge.js',
+        '/knowledge.css',
       ].includes(url.pathname)
     ) {
       res.writeHead(200, {

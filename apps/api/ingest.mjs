@@ -1,5 +1,6 @@
 import { requireValid } from './http.mjs';
 import { randomUUID } from 'node:crypto';
+import { outcomeFor, runFingerprint } from './evidence.mjs';
 import { db, transaction } from './db.mjs';
 
 const FAILED = new Set(['failed', 'timedOut', 'interrupted']);
@@ -8,24 +9,84 @@ function titleKey(titles, project) {
   return `${titles.join(' > ')}${project ? ` [${project}]` : ''}`;
 }
 
-async function saveRun({ runId, project, startedAt, durationMs, source, rows }) {
+export { outcomeFor, runFingerprint } from './evidence.mjs';
+
+function metadataFor(value = {}) {
+  const allowed = ['environment', 'build', 'commit', 'planId', 'planVersion'];
+  requireValid(
+    value && typeof value === 'object' && !Array.isArray(value),
+    'Run metadata must be an object.',
+  );
+  const metadata = {};
+  for (const key of allowed) {
+    if (value[key] == null || value[key] === '') continue;
+    requireValid(typeof value[key] === 'string' && value[key].length <= 240, `Invalid ${key} metadata.`);
+    metadata[key] = value[key];
+  }
+  return metadata;
+}
+
+function qualityFor(value) {
+  if (value == null) return {};
+  requireValid(
+    value && typeof value === 'object' && !Array.isArray(value),
+    'Test quality must be an object.',
+  );
+  const quality = {};
+  for (const [key, item] of Object.entries(value)) {
+    requireValid(/^[a-zA-Z][a-zA-Z0-9_]{0,60}$/.test(key), 'Invalid test quality key.');
+    requireValid(
+      item === null || ['string', 'number', 'boolean', 'object'].includes(typeof item),
+      'Invalid test quality value.',
+    );
+    let serialized;
+    try {
+      serialized = JSON.stringify(item);
+    } catch {
+      requireValid(false, 'Test quality must be JSON data.');
+    }
+    requireValid(serialized.length <= 8000, 'Test quality value is too long.');
+    quality[key] = item;
+  }
+  return quality;
+}
+
+async function saveRun({ runId, project, startedAt, durationMs, source, rows, metadata = {} }) {
+  requireValid(typeof runId === 'string' && runId.trim() && runId.length <= 240, 'Invalid run ID.');
   requireValid(Number.isFinite(Date.parse(startedAt)), 'Invalid run start date.');
   startedAt = new Date(startedAt).toISOString();
   requireValid(
     rows.every((r) => FAILED.has(r.status) || ['passed', 'skipped'].includes(r.status)),
     'Invalid check outcome.',
   );
-  const passed = rows.filter((r) => r.status === 'passed').length;
-  const failed = rows.filter((r) => FAILED.has(r.status)).length;
+  const fingerprint = runFingerprint({ project, startedAt, durationMs, source, metadata, rows });
+  const passed = rows.filter((r) => ['passed', 'expected_failure'].includes(r.outcome)).length;
+  const failed = rows.filter((r) => ['unexpected_failure', 'unexpected_pass'].includes(r.outcome)).length;
   const skipped = rows.filter((r) => r.status === 'skipped').length;
   const flaky = rows.filter((r) => r.flaky).length;
   const totalDuration = Math.round(durationMs) || rows.reduce((sum, r) => sum + r.durationMs, 0);
 
+  let savedId = runId;
   await transaction(async (client) => {
-    await client.query('DELETE FROM runs WHERE id = $1', [runId]);
+    // Serialise identical evidence so two CI uploads cannot race into an overwrite.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [fingerprint]);
+    await client.query('SELECT pg_advisory_xact_lock(1,hashtext($1))', [runId]);
+    const existing = await client.query(
+      'SELECT id,evidence_hash FROM runs WHERE id = $1 OR evidence_hash = $2 ORDER BY (id=$1) DESC LIMIT 1',
+      [runId, fingerprint],
+    );
+    if (existing.rowCount) {
+      requireValid(
+        existing.rows[0].evidence_hash === fingerprint,
+        'Run ID already holds different evidence.',
+        409,
+      );
+      savedId = existing.rows[0].id;
+      return;
+    }
     await client.query(
-      `INSERT INTO runs (id,project,started_at,duration_ms,status,total,passed,failed,flaky,skipped,source)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      `INSERT INTO runs (id,project,started_at,duration_ms,status,total,passed,failed,flaky,skipped,source,evidence_hash,metadata)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [
         runId,
         project,
@@ -38,12 +99,14 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
         flaky,
         skipped,
         source,
+        fingerprint,
+        JSON.stringify(metadata),
       ],
     );
     for (const row of rows) {
       const inserted = await client.query(
-        `INSERT INTO tests (run_id,test_key,file,title,project,status,expected_status,duration_ms,retries,error_message,error_stack,location,flaky,steps)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+        `INSERT INTO tests (run_id,test_key,file,title,project,status,expected_status,duration_ms,retries,error_message,error_stack,location,flaky,steps,case_id,outcome,quality)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
         [
           runId,
           row.testKey,
@@ -59,6 +122,9 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
           row.location,
           row.flaky,
           JSON.stringify(row.steps || []),
+          row.caseId,
+          row.outcome,
+          JSON.stringify(row.quality),
         ],
       );
       const testId = inserted.rows[0].id;
@@ -84,7 +150,16 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
       }
     }
   });
-  return { runId, total: rows.length, passed, failed, flaky, skipped, durationMs: totalDuration };
+  return {
+    runId: savedId,
+    total: rows.length,
+    passed,
+    failed,
+    flaky,
+    skipped,
+    durationMs: totalDuration,
+    fingerprint,
+  };
 }
 
 function runIdFor(startedAt) {
@@ -117,7 +192,10 @@ export function ingestPlaywrightJson(report) {
           errorMessage: final.error?.message ?? null,
           errorStack: final.error?.stack ?? null,
           location: `${file}:${spec.line ?? 1}`,
-          flaky: failedSome && final.status === 'passed',
+          flaky: failedSome && final.status === 'passed' && test.expectedStatus !== 'failed',
+          caseId: spec.id ?? titleKey([...titles, spec.title].filter(Boolean), project),
+          outcome: outcomeFor(final.status, test.expectedStatus),
+          quality: qualityFor(test.quality),
           attempts: results.map((r) => ({
             status: r.status,
             durationMs: Math.round(r.duration ?? 0),
@@ -137,11 +215,12 @@ export function ingestPlaywrightJson(report) {
 
   const startedAt = report.stats?.startTime ?? new Date().toISOString();
   return saveRun({
-    runId: runIdFor(startedAt),
-    project: process.env.PACK_PROJECT ?? 'demo',
+    runId: report.runId ?? runIdFor(startedAt),
+    project: report.project ?? process.env.PACK_PROJECT ?? 'demo',
     startedAt,
     durationMs: report.stats?.duration ?? 0,
     source: 'playwright-json',
+    metadata: metadataFor(report.metadata ?? {}),
     rows,
   });
 }
@@ -164,6 +243,10 @@ export function ingestNormalized(payload) {
       project: t.project ?? '',
       status: final.status,
       expectedStatus: t.expectedStatus ?? 'passed',
+      caseId:
+        typeof t.caseId === 'string' && t.caseId.length <= 240 ? t.caseId : titleKey(titles, t.project ?? ''),
+      outcome: outcomeFor(final.status, t.expectedStatus ?? 'passed'),
+      quality: qualityFor(t.quality),
       durationMs: attempts.reduce((sum, a) => sum + a.durationMs, 0),
       retries: Math.max(0, attempts.length - 1),
       steps: Array.isArray(t.steps)
@@ -176,7 +259,7 @@ export function ingestNormalized(payload) {
       errorMessage: t.error?.message ?? final.errorMessage ?? null,
       errorStack: t.error?.stack ?? null,
       location: `${t.file ?? 'unknown'}:${t.line ?? 1}`,
-      flaky: failedSome && final.status === 'passed',
+      flaky: failedSome && final.status === 'passed' && t.expectedStatus !== 'failed',
       attempts,
       artifacts: (t.artifacts ?? []).map((a) => ({
         name: a.name,
@@ -192,6 +275,7 @@ export function ingestNormalized(payload) {
     startedAt: payload.startedAt ?? new Date().toISOString(),
     durationMs: payload.durationMs ?? 0,
     source: 'pack-reporter',
+    metadata: metadataFor(payload.metadata ?? payload),
     rows,
   });
 }
@@ -206,7 +290,7 @@ export async function listRuns(limit = 25) {
   return (await db.query('SELECT * FROM runs ORDER BY started_at DESC LIMIT $1', [limit])).rows;
 }
 
-export async function getRun(id) {
+export async function getRun(id, baselineId = null) {
   const run = (await db.query('SELECT * FROM runs WHERE id = $1', [id])).rows[0];
   if (!run) return null;
   const [tests, artifacts, attempts, linked] = await Promise.all([
@@ -227,30 +311,46 @@ export async function getRun(id) {
   const campaign = linked.rows[0] || null;
   // Keep rounds within their campaign. Standalone suites must share a project,
   // input format and at least one check, including the source file and lane.
-  const prior = campaign
-    ? await db.query(
-        `
+  const prior =
+    baselineId && campaign
+      ? await db.query(
+          `SELECT r.* FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
+         JOIN runs r ON r.id=rd->>'runId'
+         WHERE c.id=$1 AND r.id=$2 AND (rd->>'round')::int<$3 LIMIT 1`,
+          [campaign.id, baselineId, campaign.round],
+        )
+      : baselineId
+        ? await db.query(
+            `SELECT r.* FROM runs r
+           WHERE r.id=$1 AND r.project=$3 AND r.source=$4 AND (r.started_at,r.id)<($5,$2)
+             AND EXISTS(SELECT 1 FROM tests t JOIN tests p ON p.file=t.file AND p.project=t.project AND COALESCE(p.case_id,p.test_key)=COALESCE(t.case_id,t.test_key) WHERE t.run_id=$2 AND p.run_id=r.id)
+             AND NOT EXISTS(SELECT 1 FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd WHERE rd->>'runId'=r.id)`,
+            [baselineId, id, run.project, run.source, run.started_at],
+          )
+        : campaign
+          ? await db.query(
+              `
     SELECT r.* FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
     JOIN runs r ON r.id=rd->>'runId'
     WHERE c.id=$1 AND (rd->>'round')::int<$2 ORDER BY (rd->>'round')::int DESC LIMIT 1`,
-        [campaign.id, campaign.round],
-      )
-    : await db.query(
-        `SELECT r.* FROM runs r
+              [campaign.id, campaign.round],
+            )
+          : await db.query(
+              `SELECT r.* FROM runs r
       WHERE r.project=$2 AND r.source=$3 AND (r.started_at,r.id)<($4,$1)
-        AND EXISTS(SELECT 1 FROM tests t JOIN tests p USING(test_key,file)
+        AND EXISTS(SELECT 1 FROM tests t JOIN tests p ON p.file=t.file AND p.project=t.project AND COALESCE(p.case_id,p.test_key)=COALESCE(t.case_id,t.test_key)
           WHERE t.run_id=$1 AND p.run_id=r.id)
         AND NOT EXISTS(SELECT 1 FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
           WHERE rd->>'runId'=r.id)
       ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
-        [id, run.project, run.source, run.started_at],
-      );
+              [id, run.project, run.source, run.started_at],
+            );
   const baseline = prior.rowCount
     ? {
         run: prior.rows[0],
         tests: (
           await db.query(
-            'SELECT id,test_key,file,title,project,status,duration_ms,flaky,retries FROM tests WHERE run_id=$1 ORDER BY id',
+            'SELECT id,test_key,file,title,project,status,outcome,case_id,quality,duration_ms,flaky,retries FROM tests WHERE run_id=$1 ORDER BY id',
             [prior.rows[0].id],
           )
         ).rows,

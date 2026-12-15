@@ -1,0 +1,34 @@
+name: Beta checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    if: github.ref != 'refs/heads/platform' && github.head_ref != 'platform'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run db:up
+      - name: Exercise an isolated local installation
+        run: |
+          npm run dev > "$RUNNER_TEMP/qa.log" 2>&1 &
+          for attempt in {1..40}; do
+            if curl -fsS http://127.0.0.1:4175/api/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4175/api/health
+          QA_BUDDY_REUSE_DEMO=1 QA_BUDDY_TEST_BROWSERS=1 QA_BUDDY_BROWSERS=chromium,firefox,webkit node --env-file=.env scripts/verify-local.mjs

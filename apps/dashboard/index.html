@@ -7,6 +7,9 @@
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/reports.css" />
   <link rel="stylesheet" href="/run.css" />
+  <link rel="stylesheet" href="/beta.css" />
+  <link rel="stylesheet" href="/knowledge.css" />
+  <link rel="stylesheet" href="/breadth.css" />
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
@@ -26,7 +29,7 @@
     <section id="workspace">
       <div class="hero">
         <div>
-          <b>JAMES CLOUD ADVISORY</b>
+          <b>JAMES CLOUD ADVISORY · SELF-HOSTED BETA</b>
           <h1>Campaign <em>journal</em></h1>
           <p>Follow each plan from the first check to a verified fix.</p>
         </div>
@@ -50,6 +53,24 @@
       <div class="row">
         <h2>Campaigns by latest activity</h2>
         <button class="light" data-refresh>↻ Refresh</button>
+      </div>
+      <div id="journalTools" hidden>
+        <input
+          id="journalQuery"
+          type="search"
+          aria-label="Find a campaign"
+          placeholder="Search campaigns, builds or apps"
+        />
+        <select id="journalFilter" aria-label="Campaign status">
+          <option value="">All statuses</option>
+          <option value="attention">Needs attention</option>
+          <option value="auth_required">Sign-in required</option>
+          <option value="waiting">Awaiting fix</option>
+          <option value="ready">Release ready</option>
+          <option value="passed">Test passed</option>
+          <option value="stopped">Stopped</option>
+        </select>
+        <small id="journalCount" aria-live="polite"></small>
       </div>
       <div id="campaigns"></div>
     </section>
@@ -263,6 +284,7 @@
           ><small>Local treats each line as visible text or a sequence of steps. Use a model for prose.</small
           ><label>Import text or Markdown<input type="file" accept=".txt,.md" id="file" /></label>
         </div>
+        <div id="knowledgeSetup"></div>
         <label
           >Coverage<select name="mode">
             <option value="both">Standard + adversarial</option>
@@ -270,9 +292,8 @@
             <option value="adversarial">Adversarial QA</option>
           </select></label
         >
-        <p>
-          Standard uses clicks. Adversarial uses Enter and checks narrow layouts in Chromium and Electron.
-        </p>
+        <p>Standard uses clicks. Adversarial uses Enter and checks narrow browser and Electron layouts.</p>
+        <div id="testOptions"></div>
         <div class="actions"><button>Draft checks →</button></div>
       </form>
       <form id="review" class="card" hidden>
@@ -288,6 +309,7 @@
           >Join steps with | and finish with see, absent, available, ocr or image. Start a line with edge: to
           run it only in adversarial coverage. Each scenario starts fresh.</small
         >
+        <div id="knowledgeReview"></div>
         <div class="auth-review" id="reviewAuth" hidden></div>
         <details>
           <summary>Step examples & limits</summary>
@@ -295,7 +317,9 @@
 available Add to cart
 click Add to cart | see $13.75
 edge: fill Quantity = 0 | click Apply | see Invalid quantity
-reload | absent Loading</pre>
+reload | absent Loading
+api GET /api/items | status 200
+upload Evidence = sample.pdf | see Ready</pre>
           Use exact button/link names and input labels. The first matching button or link wins. Up to 16
           scenarios, 8 steps each.
         </details>
@@ -306,9 +330,56 @@ reload | absent Loading</pre>
       <form id="delivery" class="card" hidden>
         <h2>Reporting & repairs</h2>
         <p id="recap"></p>
+        <div id="coveragePreview"></div>
+        <div id="knowledgeDelivery"></div>
+        <details id="buildDetails">
+          <summary>
+            Build &amp; release criteria <small>Optional · leave blank for a local check</small>
+          </summary>
+          <p>
+            Record which deployment you tested. Without a build and environment, a passing test remains
+            unverified for release.
+          </p>
+          <div class="beta-fields">
+            <label>Environment<input name="environment" maxlength="160" placeholder="staging" /></label>
+            <label>Build<input name="build" maxlength="160" placeholder="2.4.1-rc.2" /></label>
+            <label>Commit (optional)<input name="commit" maxlength="160" placeholder="Git revision" /></label>
+            <label
+              >Time limit in seconds<input
+                name="maxSeconds"
+                type="number"
+                min="1"
+                max="86400"
+                placeholder="No limit"
+            /></label>
+            <label
+              >Allowed failures<input name="maxFailures" value="0" type="number" min="0" max="1000"
+            /></label>
+          </div>
+          <small
+            >Failure allowances only affect the release decision. Every failed check stays visible and can
+            still trigger repairs.</small
+          >
+        </details>
         <p class="auth-review" id="deliveryAuth" hidden></p>
+        <div id="fixtureFields" hidden>
+          <label
+            >Test data<select name="fixture">
+              <option value="none">Single check · no reset service</option>
+              <option value="disposable">I verified that replay is safe in this sandbox</option>
+              <option value="managed">Managed setup and cleanup</option>
+            </select></label
+          >
+          <small
+            >Clicks, uploads and form entries can change stored records. For repeated or signed-in actions,
+            confirm the sandbox is disposable or configure a fixture service. Use {{caseId}} for a unique
+            value per execution.</small
+          >
+        </div>
         <label>Report failures to<select name="output"></select></label
-        ><small>JSON is always available. Trackers receive one work item or issue per failed round.</small>
+        ><small
+          >JSON is always available. Review the destination before sending test details to a tracker.</small
+        >
         <label><input type="checkbox" name="loop" /> Retest until fixed</label>
         <div id="options" hidden>
           <p>

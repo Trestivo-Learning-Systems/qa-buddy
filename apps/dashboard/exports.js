@@ -17,7 +17,9 @@ const duration = (value) =>
   Number(value) >= 60000
     ? (Number(value) / 60000).toFixed(1) + ' min'
     : (Number(value) / 1000).toFixed(2) + ' s';
-const failure = (test) => ['failed', 'timedOut', 'interrupted'].includes(test.status);
+const failure = (test) =>
+  ['unexpected_failure', 'unexpected_pass'].includes(test.outcome) ||
+  (!test.outcome && ['failed', 'timedOut', 'interrupted'].includes(test.status));
 const describeChange = (kind) =>
   ({ new_failure: 'New failure', persistent_failure: 'Still failing', fixed: 'Recovered' })[kind] || kind;
 export function csv(rows) {
@@ -114,6 +116,8 @@ function portable(data) {
     project,
     status,
     expected_status,
+    outcome,
+    quality,
     duration_ms,
     retries,
     flaky,
@@ -126,6 +130,8 @@ function portable(data) {
     project,
     status,
     expected_status,
+    outcome,
+    quality,
     duration_ms,
     retries,
     flaky,
@@ -151,7 +157,8 @@ export function spreadsheet(data) {
         'Started',
         'Lane / role',
         'Check',
-        'Outcome',
+        'Actual result',
+        'Assessment',
         'Expected status',
         'Duration (ms)',
         'Retries',
@@ -168,6 +175,7 @@ export function spreadsheet(data) {
         t.project,
         t.title,
         t.status,
+        t.outcome || t.status,
         t.expected_status,
         t.duration_ms,
         t.retries,
@@ -295,7 +303,7 @@ export function briefing(data, now = new Date()) {
         data.tests.map((t) => [
           t.project,
           t.title,
-          t.flaky ? 'Passed on retry' : t.status,
+          t.flaky ? 'Passed on retry' : t.outcome || t.status,
           t.retries,
           duration(t.duration_ms),
         ]),
@@ -317,6 +325,17 @@ export function briefing(data, now = new Date()) {
     body =
       '<p>' +
       escape(comparisonText(data)) +
+      (data.recovery?.affected
+        ? '<br>' +
+          escape(
+            data.recovery.recovered +
+              ' of ' +
+              data.recovery.affected +
+              ' failing campaigns had a passing retest in this period. ' +
+              data.recovery.repeated +
+              ' failed more than once.',
+          )
+        : '') +
       '</p>' +
       table(
         'Campaigns needing attention',

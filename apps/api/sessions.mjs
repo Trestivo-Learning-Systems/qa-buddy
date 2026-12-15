@@ -74,6 +74,49 @@ const registry = [
 export const apps = registry.map((app) => app.public);
 export const targets = apps.map((app) => app.target);
 requireValid(new Set(targets).size === targets.length, 'The application ID staff-demo is reserved.');
+
+const browsers = new Set(['chromium', 'firefox', 'webkit']);
+const networks = new Set(['none', 'slow3g', 'offline']);
+const locales = new Set(['', 'en-US', 'en-GB', 'fr-FR', 'de-DE', 'es-ES', 'ja-JP']);
+const timezones = new Set([
+  '',
+  'UTC',
+  'America/Chicago',
+  'America/New_York',
+  'Europe/London',
+  'Europe/Berlin',
+  'Asia/Tokyo',
+]);
+
+/**
+ * Public campaign options. These describe test conditions only. Secrets,
+ * arbitrary upload paths and destructive network controls are intentionally
+ * excluded so a saved campaign can be reviewed safely.
+ */
+export function normalizeTestOptions(value = {}) {
+  requireValid(value && typeof value === 'object' && !Array.isArray(value), 'Invalid test options.');
+  const browser = value.browser || 'chromium';
+  const network = value.network || 'none';
+  const locale = value.locale || '';
+  const timezone = value.timezone || '';
+  requireValid(browsers.has(browser), 'Choose Chromium, Firefox or WebKit.');
+  requireValid(networks.has(network), 'Choose a supported network condition.');
+  requireValid(locales.has(locale), 'Choose a supported locale.');
+  requireValid(timezones.has(timezone), 'Choose a supported timezone.');
+  const requested = value.checks && typeof value.checks === 'object' ? value.checks : {};
+  return {
+    browser,
+    network,
+    locale,
+    timezone,
+    checks: {
+      accessibility: Boolean(requested.accessibility),
+      visual: Boolean(requested.visual),
+      performance: Boolean(requested.performance),
+      api: Boolean(requested.api),
+    },
+  };
+}
 export function registerSite({ id, label, url, login_origins }) {
   const target = 'app:' + id;
   requireValid(!targets.includes(target), 'This site ID already exists.', 409);
@@ -170,8 +213,26 @@ async function remote(app, options) {
 }
 
 let active = false;
-export async function session(target, execution = 'unattended', mobile = false, profile, verify = false) {
+export async function session(
+  target,
+  execution = 'unattended',
+  mobile = false,
+  profile,
+  verify = false,
+  testOptions = {},
+) {
   const app = lookup(target);
+  if (app.public.remote)
+    requireValid(
+      !(
+        (testOptions.browser && testOptions.browser !== 'chromium') ||
+        testOptions.locale ||
+        testOptions.timezone ||
+        (testOptions.network && testOptions.network !== 'none') ||
+        Object.values(testOptions.checks || {}).some(Boolean)
+      ),
+      'Advanced web conditions require the local runner.',
+    );
   requireValid(!active, 'Runner busy. Finish the current session first.', 409);
   active = true;
   const info = app.public.profiles?.find((p) => p.id === profile);
@@ -198,7 +259,15 @@ export async function session(target, execution = 'unattended', mobile = false, 
   try {
     if (profile !== undefined) selectedProfiles(target, [profile]);
     if (info?.mfa && verify) showChallenge(target, profile, info.challenge);
-    const options = { execution, mobile, profile, verify, onChallenge, mfa: !!info?.mfa };
+    const options = {
+      execution,
+      mobile,
+      profile,
+      verify,
+      onChallenge,
+      mfa: !!info?.mfa,
+      testOptions: normalizeTestOptions(testOptions),
+    };
     const driver = app.public.remote
       ? await remote(app, options)
       : await (await import('../runner/engine.mjs')).openSession(app, options);
@@ -215,6 +284,7 @@ export async function session(target, execution = 'unattended', mobile = false, 
       step: (raw) => guarded(() => driver.step(raw)),
       snapshot: () => guarded(() => driver.snapshot()),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
+      quality: (options) => guarded(() => driver.quality?.(options)),
       close: async () => {
         if (closed) return;
         closed = true;

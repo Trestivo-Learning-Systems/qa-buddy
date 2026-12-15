@@ -1,3 +1,6 @@
+import { renderTestOptions, readTestOptions } from './breadth.js';
+import { mountKnowledge } from './knowledge.js';
+import { actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
   String(value ?? '')
@@ -21,10 +24,26 @@ const delivery = $('#delivery');
 const fields = setup.elements;
 const routing = delivery.elements;
 const values = () => ({
-  ...Object.fromEntries(new FormData(setup)),
+  ...Object.fromEntries(
+    [...new FormData(setup)].filter(([k]) => !k.startsWith('test-') && !k.startsWith('knowledge')),
+  ),
+  ...(fields.kind.value === 'web' ? { testOptions: readTestOptions($('#testOptions')) } : {}),
   profiles: [...new FormData(setup).getAll('profiles')],
   docs: fields.source.value === 'docs' ? fields.docs.value : '',
 });
+const knowledge = mountKnowledge({ setup, review: $('#review'), delivery, api, values, showError });
+function resetExtras(item) {
+  renderTestOptions($('#testOptions'), item?.testOptions || {});
+  knowledge.reset(item);
+  $('#buildDetails').open = false;
+  if (item?.release) {
+    routing.environment.value = item.release.environment || '';
+    routing.maxFailures.value = item.release.gates?.maxFailures || 0;
+    routing.maxSeconds.value = item.release.gates?.maxDurationMs / 1000 || '';
+    $('#buildDetails').open = Boolean(routing.environment.value);
+  }
+}
+resetExtras();
 let studio;
 let timer;
 let version = 0;
@@ -84,6 +103,7 @@ function configure() {
       option(name, destination ? `${trackerName(name)} · ${destination}` : trackerName(name), !!destination),
     )
     .join('');
+  routing.fixture.querySelector('[value=managed]').disabled = !studio.fixtureReady;
   routing.repair.disabled = !studio.repairReady;
   $('#repairHint').textContent = studio.repairReady
     ? 'Requests a fix after each failure with rounds remaining.'
@@ -251,6 +271,8 @@ function desktopOptions() {
 }
 
 function controls() {
+  $('#testOptions').hidden = fields.kind.value !== 'web';
+  $('#knowledgeSetup').hidden = fields.source.value === 'record';
   $('#document').hidden = fields.source.value !== 'docs';
   $('#privacy').textContent =
     fields.agent.value === 'Local'
@@ -373,6 +395,7 @@ async function finishDesktop() {
   clearRecording();
   delivery.reset();
 
+  resetExtras();
   $('#recordState').textContent = 'Ready to review';
   fields.source.value = 'record';
   fields.agent.value = 'Local';
@@ -466,7 +489,8 @@ function workspace(summary) {
   const items = studio.campaigns;
   $('#welcome').hidden = !intro;
   $('#campaigns').hidden = !items.length && intro;
-  $('#campaigns').previousElementSibling.hidden = !items.length && intro;
+  $('#journalTools').previousElementSibling.hidden = !items.length && intro;
+  $('#journalTools').hidden = !items.length;
   $('#stats').innerHTML = [
     [summary.runs, 'Total runs'],
     [summary.tests, 'Checks run'],
@@ -474,12 +498,37 @@ function workspace(summary) {
   ]
     .map(([count, label]) => `<div><strong>${count}</strong>${label}</div>`)
     .join('');
+  journal();
+}
+$('#journalQuery').oninput = journal;
+$('#journalFilter').onchange = journal;
+function journal() {
+  const filter = $('#journalFilter').value;
+  const query = $('#journalQuery').value.trim().toLowerCase();
+  const items = studio.campaigns.filter((item) => {
+    const matches =
+      filter === 'attention'
+        ? ['auth_required', 'waiting', 'error', 'exhausted', 'failed'].includes(item.status)
+        : filter === 'ready'
+          ? item.results.at(-1)?.release?.underlying === 'ready' && item.results.at(-1)?.round === item.round
+          : !filter || item.status === filter;
+    return (
+      matches &&
+      [item.name, item.target, item.release?.environment, item.release?.build, item.release?.commit]
+        .join(' ')
+        .toLowerCase()
+        .includes(query)
+    );
+  });
+  $('#journalCount').textContent = items.length + ' of ' + studio.campaigns.length;
   $('#campaigns').innerHTML = list(
     items.map((item) => {
       const mfa = item.mfaProfiles?.length ? item.mfaProfiles : mfaProfilesForItem(item);
-      return `<a class="entry ${mfa.length || item.mfaPending?.length ? 'requires-mfa' : ''}" href="#detail/${item.id}"><div class="grow">${esc(item.name)}<small>${esc(item.target)} · ${item.mode} · ${item.agent}${mfa.length ? ' · 2FA required' : ''}</small></div>${roundTrail(item)} ${badge(item.status)} →</a>`;
+      return `<a class="entry ${mfa.length || item.mfaPending?.length ? 'requires-mfa' : ''}" href="#detail/${item.id}"><div class="grow">${esc(item.name)}<small>${esc(item.target)} · ${item.mode} · ${esc(item.agent)}${item.release?.build ? ' · ' + esc(item.release.environment) + ' / ' + esc(item.release.build) : ''}${mfa.length ? ' · 2FA required' : ''}</small></div>${roundTrail(item)} ${badge(item.status)} →</a>`;
     }),
-    '<b>START HERE</b><h2>Try the coffee storefront</h2><p>Explore the included demo and review its cart checks before testing.</p><button class="light" data-new>Draft my first plan →</button>',
+    studio.campaigns.length
+      ? 'No campaigns match these filters.'
+      : '<b>START HERE</b><h2>Try the coffee storefront</h2><p>Explore the included demo and review its cart checks before testing.</p><button class="light" data-new>Draft my first plan →</button>',
   );
 }
 
@@ -575,6 +624,11 @@ function detail(item) {
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
     ${roundTrail(item)}
+    ${decision(item)}
+    ${item.testOptions && item.testOptions.browser && appCatalog().find((a) => a.target === item.target)?.kind === 'web' ? `<small>Test conditions · ${[item.testOptions.browser, item.testOptions.locale, item.testOptions.timezone, item.testOptions.network === 'none' ? '' : item.testOptions.network].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
+    ${item.knowledge?.requirements?.length ? `<details><summary>Requirements · ${item.knowledge.requirements.filter((r) => r.checks.length).length} of ${item.knowledge.requirements.length} linked</summary><p>Text matches from the approved plan. Inspect the run to verify each outcome.</p>${item.knowledge.requirements.map((r) => `<p><strong>${esc(r.requirement)}</strong><small>${r.checks.map((c) => esc(c.title)).join(' · ') || 'No linked check'}</small></p>`).join('')}</details>` : ''}
+    ${item.fixtureReceipt ? `<small>Fixture ${esc(item.fixtureReceipt.namespace)} · ${item.fixtureReceipt.cleaned ? 'Cleaned' : 'Check cleanup'}</small>` : ''}
+    ${!['testing', 'reporting'].includes(item.status) && item.deliveries?.some((e) => ['error', 'pending'].includes(e.status)) ? `<article class="card"><h2>Tracker delivery needs review</h2><p>Check the tracker for this campaign and round. Retry only if the issue or comment did not arrive.</p><label><input type="checkbox" id="confirmMissing"> I checked and the delivery is missing</label><button data-action="reconcile">Retry delivery</button></article>` : ''}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
     ${studio.pending?.campaign === item.id ? `<div class="supervise"><div><b>SUPERVISION REQUIRED</b><strong>${esc(studio.pending.step || 'Approve the next desktop action')}</strong><small>${esc(studio.pending.lane)} · Confirm this step before it runs.</small></div><div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>` : ''}
     ${
@@ -582,7 +636,8 @@ function detail(item) {
         ? `<div class="card auth-blocked"><b>${item.mfaPending?.length ? '2FA REQUIRED' : 'SIGN-IN REQUIRED'}</b><h2>${item.mfaPending?.length ? 'A person needs to complete sign-in' : item.mfaVerified ? '2FA verification is complete' : 'Authentication needs attention'}</h2><p>${item.mfaPending?.length ? 'This saved test is known to require a second factor. Use the runner browser for each identity below. Do not paste a code, push approval, recovery code, or security-key response into QA Buddy.' : item.mfaVerified ? 'Each required identity has been verified. Resume the same round within ten minutes. The saved test will then replay from the beginning.' : 'The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.'}</p>${item.mfaPending?.length ? `<div class="mfa-pending">${item.mfaPending.map((profile) => `<div><strong>${esc(profile)}</strong><small>${studio.authChallenge?.profile === profile && studio.authChallenge.target === item.target ? esc(challengeInstruction(studio.authChallenge)) : 'Open the runner browser and complete the provider prompt.'}</small><button data-action="verify" ${studio.authChallenge ? 'disabled' : ''} data-profile="${esc(profile)}">Open runner and verify 2FA →</button></div>`).join('')}</div>` : ''}<div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume" ${item.mfaPending?.length ? 'disabled title="Complete every 2FA prompt first"' : ''}>Resume round →</button></div></div>`
         : item.status === 'waiting'
           ? `<div class="card"><h2>Verify the next build</h2>After deploying the fix, rerun this exact plan.
-      ${studio.callbackReady ? `<details><summary>CI callback · POST to the API</summary><pre>${esc(studio.callbackBase)}/api/campaigns/${item.id}/ready\nAuthorization: Bearer $PACK_CALLBACK_TOKEN\nContent-Type: application/json\n\n{"round":${item.round}}</pre></details>` : ''}
+      ${retestFields(item)}
+      ${studio.callbackReady ? `<details><summary>CI callback · POST to the API</summary><pre>${esc(studio.callbackBase)}/api/campaigns/${item.id}/ready\nAuthorization: Bearer $PACK_CALLBACK_TOKEN\nContent-Type: application/json\n\n${esc(JSON.stringify(deployment(item), null, 2))}</pre></details>` : ''}
       <div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="retest">Retest now →</button></div></div>`
           : ''
     }
@@ -595,6 +650,15 @@ function detail(item) {
         (
           result,
         ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
+      ${result.release ? `<small>${esc(result.release.provenance?.build || 'Unverified build')} · ${esc(result.release.underlying)} · ${esc(result.release.reason)}</small>` : ''}
+      ${(result.tests || [])
+        .map((test, i) => {
+          const visual = test.quality?.visual;
+          if (!visual?.candidateId) return '';
+          const link = 'campaigns/' + item.id + '/visual/' + result.round + '/' + i;
+          return `<details class="visual-review"><summary>Visual · ${esc(test.project)} · ${esc(test.title)} · ${esc(visual.state || 'Review')}${visual.difference != null ? ' · ' + Number(visual.difference).toFixed(2) + '% changed' : ''}</summary><img loading="lazy" src="/api/${link}" alt="Guest capture for visual comparison" style="width:100%"><p>Approving replaces the reference image for this check under the same conditions. Run it again to compare.</p>${['matched', 'approved'].includes(visual.state) ? '' : `<button class="light" data-approve-image="${link}">Approve as baseline</button>`}</details>`;
+        })
+        .join('')}
       <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>${artifactLinks(test.artifacts)}`).join('')}</article>`,
       )
       .join('')}
@@ -714,6 +778,7 @@ document.addEventListener('submit', async (event) => {
   if (!event.target.closest('#builder')) return;
   event.preventDefault();
   const button = event.submitter;
+  if (!button) return;
   const original = button.textContent;
   button.disabled = true;
   button.textContent = 'Working…';
@@ -736,13 +801,27 @@ document.addEventListener('submit', async (event) => {
           'Authenticated exploration uses the Local planner. Choose Local or use documentation.',
         );
       }
-      const plan = await api('learn', input);
+      const learned = await knowledge.draft(input);
+      const plan =
+        typeof learned === 'string'
+          ? { script: learned, evidence: 'Local learning draft · review the proposed changes below.' }
+          : learned || (await api('learn', input));
       if (JSON.stringify(input) !== JSON.stringify(values())) throw new Error('Setup changed. Draft again.');
       $('#evidence').textContent = plan.evidence;
       $('#script').value = plan.script;
+      knowledge.preview(plan.script);
       step(1);
     } else if (event.target === $('#review')) {
       const input = values();
+      const preview = await api('coverage', {
+        script: $('#script').value,
+        mode: input.mode,
+        target: input.target,
+        profiles: input.profiles,
+      });
+      showCoverage($('#coveragePreview'), preview);
+      $('#fixtureFields').hidden =
+        !/(?:^|[|:\n])\s*(?:click(?:-image)?|fill|upload) /i.test($('#script').value) && !studio.fixtureReady;
       const { count } = await api('learn/validate', {
         script: $('#script').value,
         mode: input.mode,
@@ -757,6 +836,9 @@ document.addEventListener('submit', async (event) => {
       const { docs, ...input } = values();
       const item = await api('campaigns', {
         ...input,
+        ...gateInputs(delivery),
+        fixture: routing.fixture.value,
+        ...knowledge.payload(),
         script: $('#script').value,
         output: routing.output.value,
         limit: routing.loop.checked ? Number(routing.limit.value) : 1,
@@ -779,12 +861,17 @@ document.addEventListener('click', async (event) => {
   const data = button.dataset;
   if (data.desktopAction || data.recordStep) $('#error').hidden = true;
   const item = studio?.campaigns.find((entry) => location.hash === `#detail/${entry.id}`);
+  if ('certificate' in data) {
+    window.print();
+    return;
+  }
   if ('refresh' in data) return render();
   if ('back' in data) return step(Number(data.back));
   if ('new' in data || 'copy' in data) {
     setup.reset();
     delete fields.namedItem('name').dataset.recordedName;
     delivery.reset();
+    resetExtras(item);
     configure();
     if (item) {
       const selected = appCatalog().find((a) => a.target === item.target);
@@ -965,10 +1052,24 @@ document.addEventListener('click', async (event) => {
     }
     return;
   }
+  if (data.approveImage) {
+    button.disabled = true;
+    try {
+      await api(data.approveImage + '/approve', {});
+      detail.last = null;
+      await render();
+    } catch (error) {
+      button.disabled = false;
+      showError(error);
+    }
+    return;
+  }
+  if (data.action === 'reconcile' && !$('#confirmMissing')?.checked)
+    return showError(Error('Confirm the receipt is missing before retrying.'));
   if (data.action && item) {
     button.disabled = true;
     try {
-      await api(`campaigns/${item.id}/${data.action}`, { round: item.round, profile: data.profile });
+      await api(`campaigns/${item.id}/${data.action}`, actionPayload(item, button));
       detail.last = null;
       await render();
     } catch (error) {

@@ -1,5 +1,7 @@
 # JCA QA Buddy
 
+**Self-hosted beta · 0.2.0-beta.1** · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
+
 Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).
 
 By [James Cloud Advisory](https://www.jamescloudadvisory.com/), a DBA of [Trestivo Learning Systems LLC](https://www.trestivo.com/) · [GitHub repository](https://github.com/Trestivo-Learning-Systems/qa-buddy)
@@ -15,6 +17,10 @@ Read the circles from left to right. Each one represents a round. In this exampl
 **[MIT License](LICENSE) · © 2026 Trestivo Learning Systems LLC d/b/a James Cloud Advisory.** Commercial use, modification, redistribution and resale are permitted free of charge. Include the copyright and permission notices in all copies or substantial portions of the software.
 
 Existing installations can keep their PostgreSQL database and Docker volume. Configure the current database password in `PACK_DB_PASSWORD` or supply `DATABASE_URL` before upgrading. The sample storefront retains its Pack Coffee Co. name so saved test plans continue to work.
+
+## Self-hosted workflow
+
+Use an isolated test tenant and keep the dashboard on loopback. Start with local JSON. Opt into [replay controls and managed test data](docs/beta.md#repeat-tests-with-disposable-data) before repeating workflows that create records. Configure [scheduled private briefings](docs/beta.md#scheduled-local-briefs) on the runner if needed.
 
 ## Quality reports
 
@@ -60,7 +66,7 @@ Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Conn
 1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Or paste/import up to 16,000 characters of text or Markdown. Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
 2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, eight steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
 3. **Choose coverage.** Standard uses normal clicks. Adversarial uses Enter for named controls and checks narrow rendering in Chromium and Electron. Native windows retain their size. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice.
-4. **Deliver.** JSON is always stored. Select a tracker separately to create one issue per failed round with target, identifiers, steps and errors. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
+4. **Deliver.** JSON is always stored. Select a tracker separately to create a campaign issue with the target, identifiers, steps and errors. Later rounds append evidence to that issue. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
 
 ```text
 available Add to cart
@@ -89,6 +95,8 @@ edge: click Add to cart | reload | absent Coffee beans x1
 Enable **Retest until fixed** and choose 2–10 total rounds. After each failure with budget left, JCA QA Buddy waits. Use **Retest now** after deployment or **Stop loop** while waiting. A pass or exhausted limit ends the loop. No timer repeats a broken build.
 
 To initiate a repair, configure `PACK_REPAIR_URL` and `PACK_REPAIR_TOKEN`, then check **Send failures to repair webhook**. JCA QA Buddy POSTs JSON with `campaign`, `round`, `target`, absolute `callback`, `runId`, counts, timing, `delivery` and `failures`. The headers include `Authorization: Bearer <repair token>` and `Idempotency-Key: <campaign>:<round>`. Return 2xx promptly; the external worker owns code changes, review and deployment. A failed handoff allows manual retesting. Outbound receipts appear in `receipts` keyed by round.
+
+For a build-aware campaign, include the previous and new build, environment and any tracked commits in the [deployment receipt](docs/verification.md). The round-only example below is for campaigns without build metadata.
 
 For automatic resumption, provision a separate `PACK_CALLBACK_TOKEN` in JCA QA Buddy and CI. Use the URL shown on the waiting campaign or received in the handoff. POST the **failed** round after the fix is deployed:
 

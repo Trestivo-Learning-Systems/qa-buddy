@@ -11,6 +11,8 @@ import {
   demo,
   evidence as capture,
   confirmStep,
+  normalizeTestOptions,
+  factors,
 } from './sessions.mjs';
 import { validStep, assertion, syntax } from '../runner/steps.mjs';
 export { targets, apps };
@@ -74,20 +76,55 @@ export function validatePlan(script, mode, target, profiles = []) {
   if (target) selectedProfiles(target, profiles);
   const scenarios = parse(script, target ? lookup(target).public : undefined);
   requireValid(
-    mode !== 'standard' || scenarios.some((scenario) => !scenario.edge),
-    'Standard coverage needs at least one scenario without the edge: prefix.',
-  );
-  requireValid(
     scenarios.every((s) => !s.profile || profiles.includes(s.profile)),
     'Select each profile named by an as prefix.',
   );
-  for (const profile of profiles) {
-    requireValid(
-      scenarios.some((s) => (!s.profile || s.profile === profile) && (mode !== 'standard' || !s.edge)),
-      'Include an applicable scenario for ' + profile + '.',
-    );
+  const preview = coveragePreviewFromScenarios(scenarios, mode, profiles);
+  for (const lane of preview.lanes.filter((item) => item.required)) {
+    requireValid(lane.planned > 0, `Include a ${lane.lane} scenario for ${lane.profile || 'guest testing'}.`);
   }
   return scenarios;
+}
+
+function coveragePreviewFromScenarios(scenarios, mode, profiles = []) {
+  const selected = profiles.length ? profiles : [null];
+  const lanes = mode === 'both' ? ['standard', 'adversarial'] : [mode];
+  return {
+    scenarios: scenarios.length,
+    lanes: selected.flatMap((profile) =>
+      lanes.map((lane) => {
+        const applicable = scenarios.filter((scenario) => !scenario.profile || scenario.profile === profile);
+        const planned =
+          lane === 'standard' ? applicable.filter((scenario) => !scenario.edge).length : applicable.length;
+        return { lane, profile, required: true, planned, edgeOnly: applicable.length > 0 && planned === 0 };
+      }),
+    ),
+  };
+}
+
+export function coveragePreview(script, mode, target, profiles = []) {
+  if (target) selectedProfiles(target, profiles);
+  const scenarios = parse(script, target ? lookup(target).public : undefined);
+  const preview = coveragePreviewFromScenarios(scenarios, mode, profiles);
+  return { ...preview, ready: preview.lanes.every((lane) => lane.planned > 0) };
+}
+
+export function planSafety(script) {
+  const text = String(script || '').toLowerCase();
+  const warnings = [];
+  if (
+    /\b(click (?:place order|pay|submit|delete|remove|transfer)|fill .*?(?:card|password|ssn|social security))\b/.test(
+      text,
+    )
+  )
+    warnings.push(
+      'This plan can change data or uses a sensitive-looking field. Use a disposable test tenant and synthetic values.',
+    );
+  if (/\b(fill|click)\b/.test(text) && !/\b(reset|cleanup|fixture)\b/.test(text))
+    warnings.push(
+      'This plan has state-changing steps. Confirm the test data is unique or reset outside QA Buddy before replaying.',
+    );
+  return warnings;
 }
 
 export function settings(input) {
@@ -104,11 +141,30 @@ export function settings(input) {
   );
   const profiles = selectedProfiles(target, input.profiles);
   requireValid(
+    source !== 'explore' || !factors(target, profiles).length,
+    'Verify 2FA in the runner, then use documentation learning for this protected application.',
+  );
+  requireValid(
     !profiles.length || source !== 'explore' || agent === 'Local',
     'Use the Local planner to explore signed-in applications.',
   );
+  if (input.testOptions?.checks?.visual)
+    requireValid(
+      !profiles.length,
+      'Visual capture requires a guest session. Disable visual capture for signed-in checks.',
+    );
+  if (typeof input.script === 'string' && /(?:^|[|:\n])\s*api GET /.test(input.script))
+    requireValid(input.testOptions?.checks?.api, 'Enable read-only API assertions under Test conditions.');
   if (typeof input.script === 'string') validatePlan(input.script, mode, target, profiles);
-  return { target, agent, mode, source, execution, profiles };
+  return {
+    target,
+    agent,
+    mode,
+    source,
+    execution,
+    profiles,
+    testOptions: normalizeTestOptions(input.testOptions),
+  };
 }
 
 async function withBrowser(work) {
@@ -252,11 +308,27 @@ export async function learn(input) {
     typeof script === 'string' && script.trim(),
     'No checks found. Try documentation or another planner.',
   );
-  return { script, evidence };
+  return {
+    script,
+    evidence,
+    coverage: coveragePreview(script, mode, target, profiles),
+    safety: planSafety(script),
+  };
 }
 
-export async function execute({ script, mode, target, execution = 'unattended', id, profiles = [] }) {
+export async function execute({
+  script,
+  mode,
+  target,
+  execution = 'unattended',
+  id,
+  round = 1,
+  profiles = [],
+  testOptions = {},
+  fixtureId,
+}) {
   const scenarios = validatePlan(script, mode, target, profiles);
+  const qualityOptions = normalizeTestOptions(testOptions);
   const app = lookup(target).public;
   const tests = [];
   for (const profile of profiles.length ? profiles : [undefined]) {
@@ -266,11 +338,13 @@ export async function execute({ script, mode, target, execution = 'unattended', 
       for (const { edge, steps, profile: role } of scenarios) {
         if (role && role !== profile) continue;
         if (edge && !mobile) continue;
+        const title = steps.join(' | ');
         const start = Date.now();
-        const driver = await session(target, execution, mobile, profile);
+        const driver = await session(target, execution, mobile, profile, false, qualityOptions);
         let step,
           error,
-          artifacts = [];
+          artifacts = [],
+          quality;
         const trace = steps.map((step) => ({ step, status: 'notRun', durationMs: 0 }));
         if (mobile && ['web', 'electron'].includes(app.kind))
           trace.push({ step: 'Fit content inside window', status: 'notRun', durationMs: 0 });
@@ -283,10 +357,40 @@ export async function execute({ script, mode, target, execution = 'unattended', 
             event.status = 'failed';
             try {
               if (layout) await driver.checkLayout?.();
-              else await driver.step(step);
+              else {
+                // Keep the reviewed plan and report stable. The disposable
+                // fixture token only exists in the runner command.
+                const runtimeStep = fixtureId ? step.replaceAll('{{caseId}}', fixtureId) : step;
+                await driver.step(runtimeStep);
+              }
               event.status = 'passed';
             } finally {
               event.durationMs = Math.round(performance.now() - began);
+            }
+          }
+          quality = await driver.quality?.();
+          if (qualityOptions.checks.visual && !profile && id) {
+            const visual = await driver.visual?.();
+            if (visual?.png) {
+              const { saveVisualCandidate, visualCaseId, visualScope, compareVisual } =
+                await import('./visual.mjs');
+              quality ??= {};
+              const caseId = visualCaseId(title);
+              const scope = visualScope({ target, lane: project, testOptions: qualityOptions });
+              const comparison = await compareVisual({ scope, caseId, png: visual.png });
+              quality.visual = {
+                ...(await saveVisualCandidate({
+                  campaignId: id,
+                  round,
+                  index: tests.length,
+                  scope,
+                  caseId,
+                  png: visual.png,
+                })),
+                state: comparison.state,
+                difference: comparison.difference,
+                baseline: comparison.baseline,
+              };
             }
           }
         } catch (cause) {
@@ -299,13 +403,13 @@ export async function execute({ script, mode, target, execution = 'unattended', 
         } finally {
           await driver.close();
         }
-        const title = steps.join(' | ');
         tests.push({
           title,
           project,
           file: target,
           titlePath: [target.startsWith('app:') ? target : new URL(target).host, title],
           artifacts,
+          quality,
           steps: trace,
           attempts: [
             {

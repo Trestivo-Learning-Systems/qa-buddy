@@ -1,6 +1,6 @@
 {
   "name": "jca-qa-buddy",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "private": true,
   "author": "Trestivo Learning Systems LLC d/b/a James Cloud Advisory",
   "license": "MIT",
@@ -25,7 +25,7 @@
     "test": "playwright test",
     "test:web": "playwright test tests/web",
     "test:studio": "node scripts/studio-check.mjs",
-    "test:unit": "node --test apps/runner/state.test.mjs apps/runner/auth.test.mjs apps/runner/engine.test.mjs apps/runner/remote.test.mjs packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs apps/api/reports.test.mjs apps/dashboard/exports.test.mjs",
+    "test:unit": "node --test apps/runner/*.test.mjs apps/api/*.test.mjs apps/dashboard/*.test.mjs packages/ai-gateway/*.test.mjs scripts/*.test.mjs",
     "test:all": "npm run test:unit && npm test",
     "key:capture": "node scripts/capture-key.mjs",
     "key:capture:file": "node scripts/capture-key.mjs --store file",
@@ -35,7 +35,10 @@
     "test:ui": "playwright test --ui",
     "test:smoke": "playwright test --grep @smoke",
     "report": "playwright show-report",
-    "install:browsers": "playwright install chromium"
+    "install:browsers": "playwright install chromium",
+    "test:beta": "node scripts/beta-check.mjs",
+    "install:matrix": "playwright install chromium firefox webkit",
+    "briefing": "node --env-file-if-exists=.env scripts/briefing.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",

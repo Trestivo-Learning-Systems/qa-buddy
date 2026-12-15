@@ -57,9 +57,11 @@ npm ci
 npm run install:browsers
 npm run db:up
 npm run dev</pre>
-      <p>For new installations, db:up creates a private database password and an encryption key in .env.
-        Keep the file outside Git and protect its backup. Existing databases need their current password
-        configured before startup. Changing .env alone does not change a PostgreSQL password.</p>
+      <p>
+        For new installations, db:up creates a private database password and an encryption key in .env. Keep
+        the file outside Git and protect its backup. Existing databases need their current password configured
+        before startup. Changing .env alone does not change a PostgreSQL password.
+      </p>
       <p>
         Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last
         two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker
@@ -108,9 +110,10 @@ click Add to cart | see $13.75</pre>
       <p>
         For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections
         choose Create an interactive profile. Use an exact, non-sensitive role marker that stays visible on
-        every screen. For automatic credentials use the private runner catalog. A profile has a stable ID, a role label and a sign-in method. QA Buddy stores only the
-        profile ID in a campaign, report or JSON download. It never places passwords, browser cookies, tokens,
-        certificates or saved login state in the dashboard.
+        every screen. For automatic credentials use the private runner catalog. A profile has a stable ID, a
+        role label and a sign-in method. QA Buddy stores only the profile ID in a campaign, report or JSON
+        download. It never places passwords, browser cookies, tokens, certificates or saved login state in the
+        dashboard.
       </p>
       <p>
         Open <strong>Connections</strong> and choose <strong>Verify sign-in</strong>. Interactive profiles
@@ -127,16 +130,16 @@ click Add to cart | see $13.75</pre>
         Never paste a one-time code, push approval, recovery code or hardware-key response into QA Buddy.
       </p>
       <p>
-        To practice, choose Coffee staff and only <strong>Operator · simulated approval</strong>.
-        Draft <code>see Operator account</code> from Documentation and run with JSON.
-        Choose <strong>Open runner and verify 2FA</strong>, then <strong>Approve demo sign-in</strong>
-        in the local browser. No real notification is sent. Choose <strong>Resume round</strong>
+        To practice, choose Coffee staff and only <strong>Operator · simulated approval</strong>. Draft
+        <code>see Operator account</code> from Documentation and run with JSON. Choose
+        <strong>Open runner and verify 2FA</strong>, then <strong>Approve demo sign-in</strong> in the local
+        browser. No real notification is sent. Choose <strong>Resume round</strong>
         within ten minutes. The whole round restarts. Every deployment retest pauses for a person too.
       </p>
       <p>
         Use <strong>Mark 2FA required</strong> for custom prompts QA Buddy misses and
-        <strong>Mark as no 2FA</strong> to correct a false detection. Forgetting a saved session
-        keeps the 2FA setting.
+        <strong>Mark as no 2FA</strong> to correct a false detection. Forgetting a saved session keeps the 2FA
+        setting.
       </p>
       <p>
         Use Local when exploring an authenticated application. Explore runs as the first selected identity.
@@ -208,15 +211,82 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
       </p>
     </details>
     <details>
+      <summary>Beta · learn a system and check requirements</summary>
+      <p>
+        Select Local, then Documentation or Explore. Under System learning, enable versioning for the draft.
+        For an approved guest URL, choose up to three pages. Inspect the proposed changes and links between
+        requirements and checks. Matches are suggestions based on text. Review each one before approving.
+      </p>
+      <p>
+        Edit the plan before approval. Later edits require a new approval. Each campaign keeps the approved
+        version and the original plan. Unlinked requirements appear on the release report. Store only
+        synthetic material.
+      </p>
+    </details>
+    <details>
+      <summary>Beta · browser conditions, accessibility and visual checks</summary>
+      <p>
+        For web tests, open Test conditions. Choose an installed browser, locale and time zone. A slow or
+        offline connection begins after navigation. Install optional engines with
+        <code>npm run install:matrix</code>. Basic accessibility and navigation timing provide diagnostic
+        evidence.
+      </p>
+      <p>
+        Enable read-only API assertions to try <code>api GET /api/items | status 200</code> in the demo.
+        Uploads accept synthetic files from data/fixtures only. For guest visuals, expand the captured image
+        under Round reports, review it, then approve the reference and run the same plan again.
+      </p>
+    </details>
+    <details>
+      <summary>Beta · build verification, exceptions and safe replay</summary>
+      <p>
+        Check the planned totals on Delivery. Under Build &amp; release criteria, enter a build and
+        environment and optionally a commit and limits. Test status describes execution. The release decision
+        also checks coverage, visual review, linked requirements and build information. A recorded exception
+        preserves the underlying result. Approver names are self-reported.
+      </p>
+      <p>
+        Confirm disposable data before repeating actions. Managed setup requires PACK_FIXTURE_URL and
+        PACK_FIXTURE_TOKEN. The service must acknowledge setup and cleanup for the execution namespace. Use
+        {{caseId}} in step values. Check cleanup after an interruption.
+      </p>
+      <p>
+        For build-aware repair loops, supply the new build and any tracked commit when retesting. Copy the
+        exact callback example from the waiting campaign. A repair must name the previous build and the same
+        environment.
+      </p>
+    </details>
+    <details>
       <summary>Reports · assess a release and compare periods</summary>
-      <p>Open Reports. Select an application, project and period, then choose Refresh report. Compare the pass rate with the preceding period and check both sample sizes. All history has no preceding period. Select a bar to read daily counts in UTC.</p>
-      <p>Pass rate divides passes by passes plus failures. Skips have their own count. A dash means no scored checks. Review role coverage, frequent failures and slow checks. The campaign queue shows current work across dates, including runs paused for 2FA. Open a campaign to see what it needs.</p>
-      <p>What changed lists recent transitions. A failure can appear here after it has been fixed. Open its run to inspect the earlier result, failed step, duration, retries and available evidence. Use the campaign journal to confirm the latest round.</p>
+      <p>
+        Open Reports. Select an application, project and period, then choose Refresh report. Compare the pass
+        rate with the preceding period and check both sample sizes. All history has no preceding period.
+        Select a bar to read daily counts in UTC.
+      </p>
+      <p>
+        Pass rate divides passes by passes plus failures. Skips have their own count. A dash means no scored
+        checks. Review role coverage, frequent failures and slow checks. The campaign queue shows current work
+        across dates, including runs paused for 2FA. Open a campaign to see what it needs.
+      </p>
+      <p>
+        What changed lists recent transitions. A failure can appear here after it has been fixed. Open its run
+        to inspect the earlier result, failed step, duration, retries and available evidence. Use the campaign
+        journal to confirm the latest round.
+      </p>
     </details>
     <details>
       <summary>Share reports · HTML, PDF, CSV, JSON and JUnit XML</summary>
-      <p>Download HTML for an offline briefing or use Print / save PDF. Overview CSV contains up to 100 recent runs. Open a run for one row per check, JSON with attempt detail or JUnit XML for a build system. Downloads include all checks even when you filter the run view.</p>
-      <p>Review names, steps, URLs, diagnostics and tracker details before sharing. Use synthetic inputs. Screenshots and session files are separate from these downloads.</p>
+      <p>
+        Download HTML for an offline briefing or use Print / save PDF. Overview CSV contains up to 100 recent
+        runs. All runs CSV fetches every matching page. Pin a baseline inside a run to compare it with a later
+        result. Schedule npm run briefing on the runner for private HTML summaries. Open a run for one row per
+        check, JSON with attempt detail or JUnit XML for a build system. Downloads include all checks even
+        when you filter the run view.
+      </p>
+      <p>
+        Review names, steps, URLs, diagnostics and tracker details before sharing. Use synthetic inputs.
+        Screenshots and session files are separate from these downloads.
+      </p>
     </details>
     <details>
       <summary>Read the journal, reports and flaky tests</summary>
@@ -236,8 +306,9 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
       <summary>Deliver JSON, GitHub Issues or Jira reports</summary>
       <p>
         JSON is saved in every campaign. Download JSON includes the script, rounds, failure details and
-        delivery results. Treat text entered in steps as report data. A selected tracker receives one issue
-        per failed round, including the target URL, identifiers and failed steps.
+        delivery results. Treat text entered in steps as report data. The first failure opens one tracker
+        issue with the target, identifiers and failed steps. Later rounds add comments or history. Check the
+        tracker before retrying any delivery with an uncertain receipt.
       </p>
       <p>
         <strong>GitHub:</strong> set PACK_GITHUB_REPO to owner/repository and PACK_GITHUB_TOKEN to a token
@@ -269,7 +340,7 @@ PACK_ADO_PAT=
 </pre>
       <p>
         For a Basic project choose Issue instead of Bug. Restart the server, refresh Connections and verify
-        the project. In Delivery select Azure DevOps (ADO). A failed round creates one work item containing
+        the project. In Delivery select Azure DevOps (ADO). The first failure creates one work item containing
         the scenario, target, identifiers and error. Click its number in Round reports to open Boards. The
         item ID, type and URL also appear in JSON and in the optional repair request.
       </p>

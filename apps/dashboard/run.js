@@ -22,11 +22,13 @@ function badge(status) {
 }
 
 function statusOf(test) {
+  if (test.outcome === 'expected_failure') return 'passed';
+  if (test.outcome === 'unexpected_pass') return 'failed';
   return test.status || test.attempts?.at(-1)?.status || 'unknown';
 }
 
 function keyFor(test) {
-  return `${test.file || ''}\u0000${test.test_key || test.title || ''}`;
+  return `${test.project || ''}\u0000${test.file || ''}\u0000${test.case_id || test.test_key || test.title || ''}`;
 }
 
 function changeFor(test, baseline) {
@@ -115,6 +117,15 @@ function overview(root, data, visible) {
   const heading = element('div', 'run-overview-heading');
   heading.append(element('b', '', 'RUN REPORT'), element('h1', '', run.project || 'QA run'));
   heading.append(element('p', '', `${when(run.started_at)} · ${duration(run.duration_ms)} total`));
+  const provenance = [
+    run.metadata?.environment,
+    run.metadata?.build,
+    run.metadata?.commit,
+    run.metadata?.planVersion,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (provenance) heading.append(element('p', 'run-provenance', provenance));
   band.append(heading);
   const metrics = element('div', 'run-metrics');
   metrics.append(
@@ -236,7 +247,7 @@ function checks(root, data, visible) {
     const title = element('span', 'run-check-title', titleFor(test));
     const meta = element('span', 'run-check-meta');
     meta.append(
-      badge(status),
+      badge(['unexpected_pass', 'expected_failure'].includes(test.outcome) ? test.outcome : status),
       element('small', '', `${test.project || 'Default lane'} · ${duration(test.duration_ms)}`),
     );
     summary.append(title, meta);
@@ -244,6 +255,32 @@ function checks(root, data, visible) {
     const body = element('div', 'run-check-body');
     const change = changeFor(test, baseline?.tests);
     body.append(element('span', `run-change ${change.kind}`, change.label));
+    if (test.quality && Object.keys(test.quality).length) {
+      const quality = element(
+        'p',
+        'run-muted',
+        Object.entries(test.quality)
+          .filter(([, v]) => v != null)
+          .map(([key, value]) => {
+            if (key === 'performance' && typeof value === 'object')
+              return (
+                'Page load ' + duration(value.loadMs) + ' · DOM ready ' + duration(value.domContentLoadedMs)
+              );
+            if (key === 'accessibility' && Array.isArray(value))
+              return value.length ? 'Accessibility findings · ' + value.join(' ') : '';
+            if (key === 'visual' && value.state)
+              return (
+                'Visual · ' +
+                value.state.replaceAll('-', ' ') +
+                (value.difference != null ? ' · ' + value.difference + '% changed' : '')
+              );
+            return key + ' · ' + (typeof value === 'object' ? JSON.stringify(value) : value);
+          })
+          .filter(Boolean)
+          .join(' · '),
+      );
+      if (quality.textContent) body.append(quality);
+    }
     if (test.location) body.append(element('p', 'run-muted', test.location));
     if (test.error_message) {
       const error = element('pre', 'run-error', clean(test.error_message));
@@ -319,7 +356,53 @@ export function renderRun(root, data, parent) {
   exports.append(print);
   exports.append(element('small', 'run-muted', 'Downloads include all checks.'));
   if (exports) root.append(exports);
+  const scope = 'qabuddy.pin.' + JSON.stringify(campaign ? [campaign.id] : [run.project, run.source]);
+  const pin = element('button', 'light', 'Pin as baseline');
+  let saved;
+  try {
+    saved = localStorage.getItem(scope);
+  } catch {}
+  if (saved === run.id) pin.textContent = 'Unpin baseline';
+  pin.onclick = () => {
+    try {
+      if (saved === run.id) localStorage.removeItem(scope);
+      else localStorage.setItem(scope, run.id);
+      renderRun(root, { ...raw, baseline: raw.autoBaseline ?? raw.baseline, pinned: false }, parent);
+    } catch {
+      pin.textContent = 'Storage unavailable';
+    }
+  };
+  exports.append(pin);
+  if (saved && saved !== run.id) {
+    const compare = element(
+      'button',
+      'light',
+      data.pinned ? 'Use automatic baseline' : 'Compare with pinned run',
+    );
+    compare.onclick = async () => {
+      if (data.pinned) return renderRun(root, { ...raw, baseline: raw.autoBaseline, pinned: false }, parent);
+      compare.disabled = true;
+      try {
+        const response = await fetch(
+          '/api/runs/' + encodeURIComponent(run.id) + '?baseline=' + encodeURIComponent(saved),
+        );
+        const detail = await response.json();
+        if (!response.ok || !detail.baseline) throw Error('Choose an earlier run with matching checks.');
+        if (compare.isConnected)
+          renderRun(root, { ...detail, autoBaseline: raw.baseline, pinned: true }, parent);
+      } catch (e) {
+        compare.textContent = e.message;
+        compare.disabled = false;
+      }
+    };
+    exports.append(compare);
+  }
   comparison(root, tests, data.baseline);
+  if (data.pinned)
+    root
+      .querySelector('.comparison-grid')
+      ?.parentElement.querySelector('h2')
+      ?.replaceChildren('Changes since pinned baseline');
   filterControls(root, tests, (visible) => {
     checks(root, data, visible);
   });
@@ -328,7 +411,8 @@ export function renderRun(root, data, parent) {
     data,
     [...tests].sort(
       (a, b) =>
-        Number(['passed', 'skipped'].includes(a.status)) - Number(['passed', 'skipped'].includes(b.status)),
+        Number(['passed', 'skipped'].includes(statusOf(a))) -
+        Number(['passed', 'skipped'].includes(statusOf(b))),
     ),
   );
 }

@@ -1,0 +1,54 @@
+.knowledge-card {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid #166b7540;
+  border-radius: 12px;
+  background: #eff7f5;
+}
+.knowledge-card summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #17312f;
+}
+.knowledge-card summary small {
+  display: inline;
+  margin-left: 8px;
+  font-weight: 400;
+}
+.knowledge-card h3 {
+  margin: 5px 0 8px;
+}
+.knowledge-card pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.knowledge-receipt {
+  padding: 10px 12px;
+  border-left: 3px solid #166b75;
+  background: #eff7f5;
+}
+.knowledge-confirmed {
+  color: #17633c;
+  font-weight: 700;
+}
+.knowledge-requirements {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.knowledge-requirements li {
+  border-left: 3px solid #a7652a;
+  padding: 7px 10px;
+  background: #fffaf2;
+}
+.knowledge-requirements li.covered {
+  border-color: #17633c;
+  background: #f3faf4;
+}
+.knowledge-requirements strong,
+.knowledge-requirements small {
+  display: block;
+}

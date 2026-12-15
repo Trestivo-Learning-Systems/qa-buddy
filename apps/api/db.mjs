@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS runs (
   failed      INTEGER NOT NULL DEFAULT 0,
   flaky       INTEGER NOT NULL DEFAULT 0,
   skipped     INTEGER NOT NULL DEFAULT 0,
-  source      TEXT NOT NULL DEFAULT 'playwright-json'
+  source      TEXT NOT NULL DEFAULT 'playwright-json',
+  evidence_hash TEXT,
+  metadata    JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
 CREATE TABLE IF NOT EXISTS tests (
@@ -102,9 +104,16 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 ALTER TABLE tests ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE tests ADD COLUMN IF NOT EXISTS flaky BOOLEAN;
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS case_id TEXT;
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS outcome TEXT;
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS quality JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE attempts ADD COLUMN IF NOT EXISTS test_id INTEGER;
 ALTER TABLE attempts ADD COLUMN IF NOT EXISTS error_message TEXT;
 ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS test_id INTEGER;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_evidence_hash ON runs(evidence_hash) WHERE evidence_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tests_case_id ON tests(case_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_run ON attempts(run_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
 UPDATE tests t SET flaky=(status='passed' AND retries>0 AND EXISTS(

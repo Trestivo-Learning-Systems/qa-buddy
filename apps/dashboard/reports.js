@@ -1,4 +1,4 @@
-import { comparisonText, exportButtons } from './exports.js';
+import { comparisonText, exportButtons, spreadsheet } from './exports.js';
 
 const escape = (value) =>
   String(value ?? '')
@@ -21,7 +21,14 @@ const label = (value) =>
     .replace(/[-_]/g, ' ')
     .replace(/\b\w/g, (character) => character.toUpperCase());
 
-const state = { days: '30', target: '', project: '' };
+const saved = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('qa-buddy-report-filter') || '{}');
+  } catch {
+    return {};
+  }
+})();
+const state = { days: saved.days || '30', target: saved.target || '', project: saved.project || '' };
 
 function rows(value) {
   return Array.isArray(value) ? value : [];
@@ -108,6 +115,28 @@ function table(items, columns, empty) {
     .join('')}</tbody></table></div>`;
 }
 
+async function downloadAllRuns() {
+  const all = [];
+  const filters = { ...state };
+  let cursor = null;
+  do {
+    const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+    query.set('limit', '5000');
+    if (cursor) query.set('cursor', cursor);
+    const response = await fetch(`/api/reports?${query}`);
+    const page = await response.json();
+    if (!response.ok) throw Error(page.error || 'Unable to prepare the complete CSV.');
+    all.push(...page.runs);
+    cursor = page.page?.nextCursor;
+  } while (cursor);
+  const url = URL.createObjectURL(new Blob([spreadsheet({ runs: all })], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `qa-buddy-runs-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function render(root, data) {
   const summary = data.summary || {};
   const total = Number(valueAt(summary, 'total', 'tests', 'checks')) || 0;
@@ -127,7 +156,7 @@ function render(root, data) {
       <p>${escape([state.project || 'All projects', state.target || 'All applications'].join(' · '))}</p><p class="report-prior">${escape(comparisonText(data))}</p></div>
       <div class="report-health" aria-label="Current quality health"><strong>${percent(health)}</strong><span>pass rate</span><small>${number(passed + failed)} checks scored</small></div>
     </div>
-    <div class="report-tools"><small>Review test data before sharing. CSV includes the latest ${runList.length} runs in scope.</small></div><form class="report-filters" aria-label="Report filters">
+    <div class="report-tools"><button type="button" class="light" data-all-runs>↓ All runs CSV</button><small>Review test data before sharing. The overview loads ${runList.length.toLocaleString()} runs. All runs CSV fetches every matching page.</small></div><form class="report-filters" aria-label="Report filters">
       <label>Period<select name="days"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="all">All history</option></select></label>
       <label>Application<select name="target"><option value="">All applications</option>${targets.map((item) => `<option value="${escape(item.value || item.target || item)}">${escape(item.label || item.target || item)}</option>`).join('')}</select></label>
       <label>Project<select name="project"><option value="">All projects</option>${projects.map((item) => `<option value="${escape(item.value || item.project || item)}">${escape(item.label || item.project || item)}</option>`).join('')}</select></label>
@@ -137,9 +166,11 @@ function render(root, data) {
       ${metric('Failed checks', number(failed), total ? 'Across all selected runs' : 'No results in this period', failed ? 'risk' : '')}
       ${metric('Skipped', number(summary.skipped), 'Excluded from pass rate')}
       ${metric('Flaky passes', number(summary.flaky), 'Passed after a failed attempt', summary.flaky ? 'warn' : '')}
+      ${metric('First attempt', summary.first_scored ? percent((100 * summary.first_passed) / summary.first_scored) : '—', summary.first_scored ? `${number(summary.first_passed)} of ${number(summary.first_scored)} scored checks` : 'Attempt detail is unavailable')}
       ${metric('Campaigns', number(data.actions.length) + (data.actions.length === 40 ? '+' : ''), 'In the current queue')}
       ${metric('Run time', duration(summary.duration_ms), 'Combined wall time')}
     </section>
+    ${data.recovery?.affected ? `<aside class="recovery-note"><strong>Repair follow-up</strong> ${number(data.recovery.recovered)} of ${number(data.recovery.affected)} failing campaigns passed a later round. ${number(data.recovery.repeated)} failed more than once. ${data.recovery.mean_seconds != null ? 'Mean time to passing retest · ' + duration(data.recovery.mean_seconds * 1000) : ''}<small>Includes only campaign rounds inside the selected period. A passing retest can still require release review.</small></aside>` : ''}
     <section class="report-grid top">
       <article class="report-card report-trend"><div class="report-title"><div><b>QUALITY OVER TIME</b><h2>Checks and failures</h2></div><span>Bars show total checks. Amber shows failures. Gray shows skips.</span></div>${chart(data.trends)}</article>
       <article class="report-card"><div class="report-title"><div><b>ACT NOW</b><h2>Campaign queue</h2></div><span>Current status across dates</span></div>${actionQueue(data.actions || data.queue)}</article>
@@ -237,7 +268,7 @@ function render(root, data) {
         {
           name: 'Outcome',
           cell: (i) =>
-            `${number(valueAt(i, 'passed'))}/${number(valueAt(i, 'total', 'checks'))} passed${valueAt(i, 'failed', 'failures') ? ' · ' + number(valueAt(i, 'failed', 'failures')) + ' failed' : ''}`,
+            `${number(valueAt(i, 'passed'))}/${number(valueAt(i, 'total', 'checks'))} passed${valueAt(i, 'failed', 'failures') ? ' · ' + number(valueAt(i, 'failed', 'failures')) + ' failed' : ''}${i.metadata?.build ? ' · ' + escape(i.metadata.build) : ''}`,
         },
         { name: 'Duration', cell: (i) => duration(valueAt(i, 'duration_ms', 'durationMs')) },
       ],
@@ -264,9 +295,24 @@ function render(root, data) {
     state.days = form.days.value;
     state.target = form.elements.namedItem('target').value;
     state.project = form.project.value;
+    localStorage.setItem('qa-buddy-report-filter', JSON.stringify(state));
     load(root);
   });
   root.querySelector('[data-report-print]').addEventListener('click', () => window.print());
+  root.querySelector('[data-all-runs]').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = 'Preparing CSV…';
+    try {
+      await downloadAllRuns();
+      button.textContent = '↓ All runs CSV';
+    } catch (error) {
+      button.textContent = error.message;
+      setTimeout(() => (button.textContent = '↓ All runs CSV'), 3500);
+    } finally {
+      button.disabled = false;
+    }
+  });
   const controls = exportButtons?.(data);
   if (controls) root.querySelector('.report-tools').prepend(controls);
 }

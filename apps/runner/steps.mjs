@@ -1,8 +1,8 @@
 import { requireValid } from '../api/http.mjs';
 
-export const assertion = /^(available|see|absent|ocr|image) /;
+export const assertion = /^(available|see|absent|ocr|image|status) /;
 export const syntax =
-  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, reload, see Visible text, absent Text, ocr Text, image Template or click-image Template. End with available, see, absent, ocr or image.';
+  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. End with available, see, absent, ocr, image or status.';
 export function validStep(step, app) {
   if (
     typeof step !== 'string' ||
@@ -11,7 +11,7 @@ export function validStep(step, app) {
       step,
     ) ||
     /[|\r\n\0]/.test(step) ||
-    !/^(reload|(?:available|click|see|absent|ocr) \S.*|fill .+ = .+|(?:click-image|image) [A-Za-z0-9_.-]+)$/.test(
+    !/^(reload|status [1-5][0-9]{2}|api GET \/[A-Za-z0-9._~!$&'()*+,;=:@/%?-]*|(?:available|click|see|absent|ocr) \S.*|(?:fill|upload) .+ = .+|(?:click-image|image) [A-Za-z0-9_.-]+)$/.test(
       step,
     )
   )

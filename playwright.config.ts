@@ -1,6 +1,12 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const APP_PORT = process.env.APP_PORT ?? '4173';
+const browserProjects = (process.env.QA_BUDDY_BROWSERS || 'chromium')
+  .split(',')
+  .map((name) => name.trim())
+  .filter((name): name is 'chromium' | 'firefox' | 'webkit' =>
+    ['chromium', 'firefox', 'webkit'].includes(name),
+  );
 
 export default defineConfig({
   testDir: 'tests',
@@ -27,7 +33,15 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
 
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: browserProjects.map((name) => ({
+    name,
+    use:
+      name === 'firefox'
+        ? { ...devices['Desktop Firefox'] }
+        : name === 'webkit'
+          ? { ...devices['Desktop Safari'] }
+          : { ...devices['Desktop Chrome'] },
+  })),
 
   // The results API is a long-lived service (npm run dev). It is intentionally
   // not a webServer here: Playwright tears those down before reporters finish.
@@ -35,7 +49,7 @@ export default defineConfig({
     {
       command: 'node apps/demo-app/server.mjs',
       url: `http://127.0.0.1:${APP_PORT}`,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: !process.env.CI || process.env.QA_BUDDY_REUSE_DEMO === '1',
       timeout: 15_000,
     },
   ],

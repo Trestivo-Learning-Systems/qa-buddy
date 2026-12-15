@@ -23,9 +23,11 @@ Use **Bug** for projects with a Bug type, **Issue** for Basic, or another suppor
 2. Review the check. Choose **Azure DevOps (ADO)** under Delivery, enable **Retest until fixed**, and set two total rounds. Leave the repair webhook off. Running this example creates a real work item in the configured project. Choose JSON instead to rehearse locally.
 3. Run the campaign. Round 1 should fail. Open the linked work item and compare the target, campaign ID, run ID, scenario and error. The report remains downloadable if delivery fails. Use synthetic inputs because the scenario and errors leave the runner.
 4. Stop the demo stack with Ctrl+C, then run `npm run dev` without DEMO_BUG. Keep the same PostgreSQL database, target and tracker settings. Open the waiting campaign and choose **Retest now**.
-5. Round 2 should pass with the same script. The journal shows × then ✓. Review and close the Boards item yourself. QA Buddy creates one item per failed round, including a final failure. It does not synchronize work item states, close tickets or start deployments.
+5. Round 2 should pass with the same script. The journal shows × then ✓. Review and close the Boards item yourself. QA Buddy appends subsequent failures and passing verification evidence to the same item. It does not synchronize work item states, close tickets or start deployments.
 
 ## 3. Automate the handoff
+
+For a build-aware campaign, extend the round-only example with the [deployment receipt fields](verification.md#verify-a-repair). Set the previous build from the tested result and the new build from the successful deployment.
 
 Set PACK_REPAIR_URL and PACK_REPAIR_TOKEN on the API, then enable **Send failures to repair webhook**. For each failed round with budget left, QA Buddy sends the [repair payload](../README.md#test-until-fixed). On successful Boards delivery the payload and round JSON include:
 

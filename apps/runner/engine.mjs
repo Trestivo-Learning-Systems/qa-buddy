@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import playwright from 'playwright';
 import { matchTemplate, ocrText } from './visual.mjs';
 import {
@@ -13,7 +14,7 @@ import {
   verifyNativeAuthentication,
 } from './auth.mjs';
 
-const { chromium, _electron: electron } = playwright;
+const { chromium, firefox, webkit, _electron: electron } = playwright;
 
 const validKinds = new Set(['web', 'electron', 'windows', 'macos']);
 const nameOf = (value) =>
@@ -142,13 +143,47 @@ async function browserControls(page) {
 }
 
 function parseStep(step) {
-  const action = step.match(/^(click-image|available|click|fill|reload|see|absent|ocr|image)\b/);
+  const action = step.match(
+    /^(click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status)\b/,
+  );
   if (!action) throw new Error(`Unsupported desktop step: ${step}`);
   return { action: action[1], value: step.slice(action[0].length).trim() };
 }
 
-async function webSession(app, { mobile, execution, profile, verify, onChallenge, mfa }) {
+const fixturesRoot = () => resolve(process.env.QA_BUDDY_FIXTURES_DIR || 'data/fixtures');
+
+async function safeFixture(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(name) || name.includes('..'))
+    throw Error('Choose a fixture file name without folders.');
+  const file = resolve(fixturesRoot(), name);
+  if (!file.startsWith(fixturesRoot() + sep)) throw Error('Fixture is outside the approved fixture folder.');
+  const info = await lstat(file).catch(() => null);
+  if (!info?.isFile() || info.size > 5 * 1024 * 1024)
+    throw Error('Fixture is missing or larger than 5 MB. Put a synthetic file in data/fixtures.');
+  return {
+    name,
+    mimeType:
+      {
+        txt: 'text/plain',
+        csv: 'text/csv',
+        pdf: 'application/pdf',
+        png: 'image/png',
+        json: 'application/json',
+      }[name.split('.').pop().toLowerCase()] || 'application/octet-stream',
+    buffer: await readFile(file),
+  };
+}
+
+function browserEngine(name) {
+  const engines = { chromium, firefox, webkit };
+  if (!Object.hasOwn(engines, name || 'chromium'))
+    throw Error('Browser must be Chromium, Firefox or WebKit.');
+  return engines[name || 'chromium'];
+}
+
+async function webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions = {} }) {
   const isElectron = app.kind === 'electron';
+  const browser = testOptions.browser || 'chromium';
   const authentication = isElectron
     ? null
     : await prepareAuthentication(app, profile, verify === true, mfa === true);
@@ -158,10 +193,11 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     verify === true;
   let runtime;
   let context;
+  let networkActive = false;
   try {
     runtime = isElectron
       ? await electron.launch({ executablePath: app.path, args: app.args || [], env: safeChildEnv() })
-      : await chromium.launch({
+      : await browserEngine(browser).launch({
           headless: interactive ? false : execution !== 'visible',
           env: safeChildEnv(),
         });
@@ -171,6 +207,8 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
           ...authentication.context,
           serviceWorkers: 'block',
           viewport: { width: mobile ? 360 : 1366, height: 800 },
+          ...(testOptions.locale ? { locale: testOptions.locale } : {}),
+          ...(testOptions.timezone ? { timezoneId: testOptions.timezone } : {}),
         });
   } catch (error) {
     await runtime?.close().catch(() => {});
@@ -186,6 +224,10 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       await context.route('**/*', async (route) => {
         const url = new URL(route.request().url());
         if (!authentication.origins.has(url.origin)) return route.abort();
+        // The initial document must load before an offline or delayed journey can be assessed.
+        if (networkActive && testOptions.network === 'offline') return route.abort('internetdisconnected');
+        if (networkActive && testOptions.network === 'slow3g')
+          await new Promise((resolve) => setTimeout(resolve, 400));
         if (!authentication.authorization) return route.continue();
         // Keep the Authorization header out of redirect chains and browser-wide headers.
         try {
@@ -207,6 +249,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
           throw new AuthenticationRequired('Authentication is required before this campaign can run.');
         throw new Error(`Target unavailable (${response?.status() || 'no response'})`);
       }
+      networkActive = true;
       if (authentication.profile?.method === 'password' && !(authentication.profile.mfa && !verify)) {
         try {
           await signIn(page, authentication);
@@ -225,7 +268,12 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   }
 
   page.setDefaultTimeout(4000);
+  let lastResponse;
   const screenshot = () => page.screenshot({ type: 'png', scale: 'css' });
+  const visual = async () => {
+    const png = await screenshot();
+    return { sha256: createHash('sha256').update(png).digest('hex'), bytes: png.length, png };
+  };
   const snapshot = async () => ({
     text: (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim().slice(0, 16000),
     controls: await browserControls(page),
@@ -244,6 +292,41 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
         throw new Error('Horizontal overflow');
     },
+    async quality(options = {}) {
+      const requested = { ...testOptions, ...options, checks: { ...testOptions.checks, ...options.checks } };
+      const result = { accessibility: [], visual: null, performance: null };
+      if (requested.checks?.accessibility) {
+        result.accessibility = await page.evaluate(() => {
+          const problems = [];
+          if (!document.documentElement.lang) problems.push('Document has no language.');
+          document.querySelectorAll('img').forEach((image) => {
+            if (!image.hasAttribute('alt')) problems.push('Image missing alt text.');
+          });
+          document.querySelectorAll('input,select,textarea').forEach((field) => {
+            if (field.type !== 'hidden' && !field.labels?.length && !field.getAttribute('aria-label'))
+              problems.push('Input lacks a label.');
+          });
+          return [...new Set(problems)].slice(0, 20);
+        });
+      }
+      if (requested.checks?.visual && !profile) {
+        const image = await visual();
+        result.visual = { sha256: image.sha256, bytes: image.bytes };
+      }
+      if (requested.checks?.performance) {
+        result.performance = await page.evaluate(() => {
+          const nav = performance.getEntriesByType('navigation')[0];
+          return nav
+            ? {
+                loadMs: Math.round(nav.duration),
+                domContentLoadedMs: Math.round(nav.domContentLoadedEventEnd),
+              }
+            : null;
+        });
+      }
+      return result;
+    },
+    visual,
     async step(raw) {
       const { action, value } = parseStep(raw);
       if (action === 'click') {
@@ -260,6 +343,31 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
         if (await input.evaluate((el) => el.type === 'password' || el.autocomplete === 'one-time-code'))
           throw Error('Complete sign-in in the runner browser.');
         return input.fill(parts.join(' = '));
+      }
+      if (action === 'upload') {
+        const [label, ...parts] = value.split(' = ');
+        const input = page.getByLabel(label, { exact: true });
+        if ((await input.getAttribute('type')) !== 'file') throw Error(`${label} is not a file input`);
+        return input.setInputFiles(await safeFixture(parts.join(' = ')));
+      }
+      if (action === 'api') {
+        if (!testOptions.checks?.api)
+          throw Error('Enable read-only API assertions in Test conditions first.');
+        const [method, path] = value.split(/\s+/, 2);
+        if (method !== 'GET') throw Error('Only read-only API GET checks are supported.');
+        const endpoint = new URL(path, page.url());
+        if (endpoint.origin !== new URL(app.path).origin)
+          throw Error('API checks must remain on the application origin.');
+        if (testOptions.network === 'offline') throw Error('Network is offline for this test condition.');
+        if (testOptions.network === 'slow3g') await new Promise((resolve) => setTimeout(resolve, 400));
+        lastResponse = await page.request.get(endpoint.href, { timeout: 12000, maxRedirects: 0 });
+        return;
+      }
+      if (action === 'status') {
+        if (!lastResponse) throw Error('Run an api GET step before status.');
+        if (lastResponse.status() !== Number(value))
+          throw Error(`Expected HTTP ${value}, received ${lastResponse.status()}`);
+        return;
       }
       if (action === 'reload') return page.reload({ waitUntil: 'domcontentloaded' });
       if (action === 'see') return page.getByText(value).filter({ visible: true }).first().waitFor();
@@ -378,14 +486,35 @@ async function nativeSession(app, { mobile, profile }) {
 /** Open one isolated desktop session. Native agents may only control an app they launch. */
 export async function openSession(
   app,
-  { mobile = false, execution = 'unattended', profile, verify = false, onChallenge, mfa = false } = {},
+  {
+    mobile = false,
+    execution = 'unattended',
+    profile,
+    verify = false,
+    onChallenge,
+    mfa = false,
+    testOptions = {},
+  } = {},
 ) {
   if (!app || !validKinds.has(app.kind)) throw new Error('app.kind must be web, electron, windows or macos');
   if (typeof app.path !== 'string' || !app.path) throw new Error('app.path is required');
   if (!['unattended', 'visible', 'supervised'].includes(execution))
     throw new Error('execution must be unattended, visible or supervised');
+  const requested = testOptions || {};
+  const hasWebOnlyOption =
+    (requested.browser && requested.browser !== 'chromium') ||
+    (requested.network && requested.network !== 'none') ||
+    requested.locale ||
+    requested.timezone ||
+    Object.values(requested.checks || {}).some(Boolean);
+  if (!['web', 'electron'].includes(app.kind) && hasWebOnlyOption)
+    throw new Error(
+      'Browser, network, locale and evidence options are only available for web and Electron targets.',
+    );
+  if (app.kind === 'electron' && requested.browser && requested.browser !== 'chromium')
+    throw new Error('Electron uses its bundled Chromium engine.');
   const driver = await (['web', 'electron'].includes(app.kind)
-    ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa })
+    ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
     : nativeSession(app, { mobile, profile }));
   if (!profile) return driver;
   const guarded = async (action) => {
@@ -400,6 +529,10 @@ export async function openSession(
     snapshot: () => guarded(() => driver.snapshot()),
     step: (raw) => guarded(() => driver.step(raw)),
     checkLayout: () => guarded(() => driver.checkLayout?.()),
+    quality: (options) => guarded(() => driver.quality?.(options)),
+    visual: async () => {
+      throw Error('Visual capture is disabled for authenticated sessions.');
+    },
     screenshot: async () => {
       throw Error('Screenshots disabled for authenticated sessions.');
     },

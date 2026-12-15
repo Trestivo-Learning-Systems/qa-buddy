@@ -7,6 +7,15 @@ import { profileAction, restoreProfiles } from './profiles.mjs';
 import { authChallenge, promptText } from './mfa.mjs';
 import { factors, apps, pending, supervise, record, isRecording } from './sessions.mjs';
 import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
+import {
+  evaluateRelease,
+  planFingerprint,
+  recordException,
+  releaseSettings,
+  validateDeployment,
+} from './release.mjs';
+import { verifyKnowledge } from './knowledge.mjs';
+import { fixturePolicy, fixtureReady, withFixture } from './fixtures.mjs';
 
 const env = process.env;
 const ado = boards(env);
@@ -54,12 +63,27 @@ export async function recover() {
   );
 }
 
+function trackerDestination(output) {
+  return output === 'Jira' ? `${jira}/${env.PACK_JIRA_PROJECT}` : routes[output];
+}
 async function report(item, result) {
+  if (item.trackerDestination)
+    requireValid(
+      item.trackerDestination === trackerDestination(item.output),
+      'Tracker destination changed. Review Connections.',
+      409,
+    );
   const title = `[JCA QA Buddy] ${item.name} · ${result.failed} failed · round ${result.round}`;
   const body =
     `${item.target}\nCampaign ${item.id} / ${result.runId}\n` +
     `Round ${result.round} · ${result.passed} passed · ${result.failed} failed · ${result.skipped} skipped\n` +
     (result.round > 1 ? `Previous round had ${item.results.at(-2)?.failed} failures.\n` : '') +
+    (result.release?.provenance?.build
+      ? `Build ${result.release.provenance.build} · ${result.release.provenance.environment} · ${result.release.provenance.commit || 'no commit recorded'}\n`
+      : '') +
+    (result.release?.underlying
+      ? `Release decision · ${result.release.underlying} · ${result.release.reason}\n`
+      : '') +
     result.failures
       .map((test) =>
         [
@@ -74,16 +98,22 @@ async function report(item, result) {
       ado && ado.destination === item.destination,
       'Azure DevOps destination changed. Check Connections.',
     );
-    result.workItem = await ado.create(title, body);
+    result.workItem =
+      item.issue?.provider === 'ADO' ? await ado.append(item.issue.id, body) : await ado.create(title, body);
+    item.issue = { provider: 'ADO', ...result.workItem };
     return `Azure DevOps ${result.workItem.type} #${result.workItem.id}`;
   }
   if (item.output === 'GitHub') {
+    const existing = item.issue?.provider === 'GitHub' ? item.issue.number : null;
     const response = await send(
-      `https://api.github.com/repos/${github}/issues`,
-      { title, body },
+      `https://api.github.com/repos/${github}/issues${existing ? `/${existing}/comments` : ''}`,
+      existing ? { body } : { title, body },
       { authorization: `Bearer ${env.PACK_GITHUB_TOKEN}` },
     );
-    return `GitHub #${(await response.json()).number}`;
+    const payload = await response.json();
+    item.issue ??= { provider: 'GitHub', number: existing || payload.number };
+    result.workItem = item.issue;
+    return `GitHub #${item.issue.number}`;
   }
   const auth = Buffer.from(`${env.PACK_JIRA_EMAIL}:${env.PACK_JIRA_TOKEN}`).toString('base64');
   const fields = {
@@ -96,52 +126,163 @@ async function report(item, result) {
       content: [{ type: 'paragraph', content: [{ type: 'text', text: body }] }],
     },
   };
-  const response = await send(`${jira}/rest/api/3/issue`, { fields }, { authorization: `Basic ${auth}` });
-  return `Jira ${(await response.json()).key}`;
+  const existing = item.issue?.provider === 'Jira' ? item.issue.key : null;
+  const response = await send(
+    existing
+      ? `${jira}/rest/api/3/issue/${encodeURIComponent(existing)}/comment`
+      : `${jira}/rest/api/3/issue`,
+    existing
+      ? {
+          body: {
+            type: 'doc',
+            version: 1,
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: body }] }],
+          },
+        }
+      : { fields },
+    { authorization: `Basic ${auth}` },
+  );
+  const payload = await response.json();
+  item.issue ??= { provider: 'Jira', key: existing || payload.key };
+  result.workItem = item.issue;
+  return `Jira ${item.issue.key}`;
+}
+
+function deliveryEntry(item, result) {
+  item.deliveries ??= [];
+  const key = `${result.round}:${item.issue?.provider || item.output}:${item.issue?.id || item.issue?.key || item.issue?.number || 'new'}`;
+  let entry = item.deliveries.find((value) => value.key === key && value.status !== 'sent');
+  if (!entry) {
+    entry = {
+      key,
+      round: result.round,
+      output: item.output,
+      status: 'pending',
+      attempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    item.deliveries.push(entry);
+  }
+  return entry;
+}
+
+async function deliver(item, result) {
+  const entry = deliveryEntry(item, result);
+  entry.attempts++;
+  entry.attemptedAt = new Date().toISOString();
+  entry.status = 'pending';
+  await save(item);
+  try {
+    const receipt = await report(item, result);
+    entry.status = 'sent';
+    entry.receipt = receipt;
+    entry.sentAt = new Date().toISOString();
+    delete entry.error;
+    await save(item);
+    return receipt;
+  } catch (error) {
+    entry.status = 'error';
+    entry.error = String(error.message || 'Delivery failed.').slice(0, 500);
+    await save(item);
+    throw error;
+  }
 }
 
 async function run(item) {
   const startedAt = new Date().toISOString();
   try {
-    const tests = await execute(item);
+    const tests = await withFixture(item, execute, send, save);
     const counts = await ingest({
       project: item.name,
       startedAt,
       tests,
       durationMs: Date.now() - Date.parse(startedAt),
+      metadata: {
+        environment: item.release?.environment ?? null,
+        build: item.release?.deployment?.build ?? item.release?.build ?? null,
+        commit: item.release?.deployment?.commit ?? item.release?.commit ?? null,
+        planId: item.release?.planId ?? null,
+        planVersion: item.release?.planVersion ?? null,
+      },
     });
     const result = {
       ...counts,
       startedAt,
       round: item.round,
       failures: tests.filter((test) => test.error),
+      tests: tests.map(({ title, project, quality }) => ({ title, project, quality })),
       delivery: 'JSON saved',
+    };
+    item.release ??= {
+      verified: false,
+      gates: { maxFailures: 0, requireVerifiedBuild: true, maxDurationMs: null },
+    };
+    result.release = evaluateRelease(
+      item,
+      tests,
+      validatePlan(item.script, item.mode, item.target, item.profiles),
+    );
+    result.release.provenance = item.release.deployment || {
+      environment: item.release.environment,
+      build: item.release.build,
+      commit: item.release.commit,
+      verified: item.release.verified,
     };
     item.results.push(result);
     item.status = 'reporting';
     await save(item);
-    if (counts.failed && item.output !== 'JSON') {
+    if (counts.failed && item.deliveries?.some((entry) => entry.status !== 'sent') && !item.issue) {
+      result.delivery = 'Check the earlier tracker delivery before creating another issue.';
+    } else if (counts.failed && item.output !== 'JSON') {
       try {
-        result.delivery = await report(item, result);
+        result.delivery = await deliver(item, result);
       } catch (error) {
         result.delivery = `${item.output} delivery failed: ${error.message}`;
       }
       await save(item);
     }
-    item.status = !counts.failed
-      ? 'passed'
-      : item.round < item.limit
-        ? 'waiting'
-        : item.limit > 1
-          ? 'exhausted'
-          : 'failed';
+    if (item.issue && !counts.failed && item.output !== 'JSON') {
+      try {
+        result.delivery = await deliver(item, result);
+      } catch (error) {
+        result.delivery = `${item.output} delivery reconciliation failed: ${error.message}`;
+      }
+    }
+    item.status =
+      !counts.total || counts.skipped === counts.total
+        ? 'error'
+        : !counts.failed
+          ? 'passed'
+          : item.round < item.limit
+            ? 'waiting'
+            : item.limit > 1
+              ? 'exhausted'
+              : 'failed';
     await save(item);
     if (item.repair && item.status === 'waiting') {
       const callback = `${callbackBase}/api/campaigns/${item.id}/ready`;
       try {
+        const repairResult = {
+          runId: result.runId,
+          round: result.round,
+          passed: result.passed,
+          failed: result.failed,
+          skipped: result.skipped,
+          release: result.release,
+          workItem: result.workItem,
+          durationMs: result.durationMs,
+          delivery: result.delivery,
+          failures: result.failures.map(({ title, project, error, steps }) => ({
+            title,
+            project,
+            error: { message: error.message },
+            steps,
+          })),
+          tests: tests.map(({ title, project, quality }) => ({ title, project, quality })),
+        };
         await send(
           env.PACK_REPAIR_URL,
-          { campaign: item.id, target: item.target, callback, ...result },
+          { campaign: item.id, target: item.target, callback, ...repairResult },
           { authorization: `Bearer ${env.PACK_REPAIR_TOKEN}`, 'idempotency-key': `${item.id}:${item.round}` },
         );
         result.repair = 'Repair requested';
@@ -242,6 +383,8 @@ export async function campaigns(method, path, input, authorization) {
       repairReady,
       callbackBase,
       callbackReady: Boolean(env.PACK_CALLBACK_TOKEN),
+      fixtureReady,
+      beta: true,
       campaigns: await all(),
     };
   if (method === 'POST' && /^\/api\/auth\/(verify|forget|create|site|mfa)$/.test(path)) {
@@ -271,7 +414,9 @@ export async function campaigns(method, path, input, authorization) {
         (s) => input.mode !== 'standard' || !s.edge,
       ).length,
     };
-  const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume|verify))?$/);
+  const match = path.match(
+    /^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume|verify|exception|reconcile))?$/,
+  );
   if (method === 'POST' && match?.[2] === 'verify') return verifyRound(match[1], input);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
   requireValid(method === 'POST' && (match?.[2] || path === '/api/campaigns'), 'Unknown route', 404);
@@ -286,6 +431,51 @@ export async function campaigns(method, path, input, authorization) {
           401,
         );
       item = await read(match[1], client);
+      if (match[2] === 'exception') {
+        requireValid(
+          item.round === input.round &&
+            item.results.at(-1)?.round === item.round &&
+            item.results.at(-1)?.release?.underlying !== 'ready',
+          'Choose the current blocked or incomplete result.',
+          409,
+        );
+        requireValid(
+          ['waiting', 'failed', 'exhausted', 'passed', 'auth_required'].includes(item.status),
+          'Exceptions can be recorded after a campaign has started.',
+          409,
+        );
+        const exception = recordException(item, input);
+        const latest = item.results?.at(-1);
+        if (latest?.release) {
+          latest.release.exceptions = item.release.exceptions.filter((entry) => entry.round === latest.round);
+          latest.release.state = latest.release.underlying === 'ready' ? 'ready' : 'exception';
+        }
+        await save(item, client);
+        return { ...item, exception };
+      }
+      if (match[2] === 'reconcile') {
+        requireValid(item.output !== 'JSON', 'JSON delivery has no tracker receipt.', 409);
+        requireValid(
+          ['waiting', 'failed', 'exhausted', 'passed', 'stopped', 'error'].includes(item.status),
+          'Tracker reconciliation is unavailable while this campaign is active.',
+          409,
+        );
+        const delivery = [...(item.deliveries || [])]
+          .reverse()
+          .find((entry) => ['error', 'pending'].includes(entry.status));
+        requireValid(delivery, 'There is no failed tracker delivery to reconcile.', 409);
+        requireValid(
+          input.confirmedAbsent === true,
+          'Confirm the tracker issue is absent before retrying a failed creation.',
+          409,
+        );
+        const result = item.results?.find((entry) => entry.round === delivery.round);
+        requireValid(result, 'The failed delivery has no saved result.', 409);
+        const previousStatus = item.status;
+        item.status = 'reporting';
+        await save(item, client);
+        return { ...item, reconcile: { round: delivery.round, previousStatus } };
+      }
       requireValid(
         input.round === item.round &&
           (item.status === 'auth_required'
@@ -301,6 +491,16 @@ export async function campaigns(method, path, input, authorization) {
       }
       requireValid(targets.includes(item.target), 'Target no longer configured.');
       validatePlan(item.script, item.mode, item.target, item.profiles);
+      if (match[2] === 'ready' || (match[2] === 'retest' && item.release?.verified)) {
+        const receipt = validateDeployment(input, item.release);
+        if (receipt.verified) {
+          item.release.deployments ??= [];
+          item.release.deployments.push(receipt);
+          item.release.deployment = receipt;
+          item.release.build = receipt.build;
+          if (receipt.commit) item.release.commit = receipt.commit;
+        }
+      }
       if (match[2] !== 'resume') item.round++;
       delete item.error;
     } else {
@@ -313,17 +513,36 @@ export async function campaigns(method, path, input, authorization) {
       );
       requireValid(Number.isInteger(limit) && limit >= 1 && limit <= 10, 'Choose 1–10 rounds.');
       requireValid(!repair || (repairReady && limit > 1), 'Configure repair and allow retests.');
+      const campaignSettings = settings(input);
+      const release = releaseSettings(input);
+      const fixture = fixturePolicy({ ...input, profiles: campaignSettings.profiles });
+      const knowledge = await verifyKnowledge({
+        target: campaignSettings.target,
+        knowledge: input.knowledge,
+        plan: script,
+      });
       item = {
-        ...settings(input),
+        ...campaignSettings,
         name,
         script,
         output,
+        ...(output !== 'JSON' ? { trackerDestination: trackerDestination(output) } : {}),
         ...(output === 'ADO' ? { destination: ado.destination } : {}),
         limit,
         repair: Boolean(repair),
+        fixture,
         id: randomUUID(),
         round: 1,
         results: [],
+        release: {
+          ...release,
+          planId: release.planId || randomUUID(),
+          planVersion:
+            release.planVersion || planFingerprint({ ...input, profiles: campaignSettings.profiles }),
+          deployments: [],
+          exceptions: [],
+        },
+        ...(knowledge ? { knowledge } : {}),
       };
     }
     requireValid(
@@ -346,6 +565,18 @@ export async function campaigns(method, path, input, authorization) {
     await save(item, client);
     return item;
   });
+  if (match?.[2] === 'reconcile') {
+    const reconciliation = claimed.reconcile;
+    delete claimed.reconcile;
+    const result = claimed.results.find((entry) => entry.round === reconciliation.round);
+    try {
+      result.delivery = await deliver(claimed, result);
+    } catch (error) {
+      result.delivery = `${claimed.output} delivery failed: ${error.message}`;
+    }
+    claimed.status = reconciliation.previousStatus;
+    await save(claimed);
+  }
   if (claimed.status === 'testing') void run(claimed).catch(console.error);
   return claimed;
 }

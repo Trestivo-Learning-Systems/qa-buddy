@@ -15,10 +15,11 @@ For example, if 18 checks pass, two fail and five are skipped, the pass rate is 
 
 | Measure | Definition |
 | --- | --- |
-| Pass rate | Total passed divided by passed plus failed across all matching runs. Timeouts and interruptions count as failures. A dash indicates no scored checks. Empty and all-skipped runs are incomplete. Results use actual outcomes, including tests with an expected failure. |
+| Pass rate | Total passed divided by passed plus failed across all matching runs. Timeouts and interruptions count as failures. A dash indicates no scored checks. Empty and all-skipped runs are incomplete. A declared expected failure counts as meeting the expectation. An unexpected pass needs investigation. |
 | Period comparison | Rolling 7, 30 or 90 days against the immediately preceding equal interval, with the same filters. Differences use percentage points. Changes in test mix can move the rate. All history has no previous window. |
 | Flaky pass | A failed attempt followed by a final pass in the same check execution. The ranking counts affected runs divided by runs with a scored observation of that check. A successful later repair round is separate. |
 | Run time | Sum of recorded run durations. Parallel runs can overlap. Check durations include attempts where available. The slowest-check ranking excludes skips. |
+| First attempt | Checks which passed on their first recorded attempt divided by checks with first-attempt detail. This exposes recovery through retries. It is unavailable for imported records without attempts. |
 | What changed | Each scored check compared with its preceding observation in the window. A pass followed by failure is new, two failures are persistent and a failure followed by a pass is fixed. A skip breaks the comparison. This is a history of changes. |
 | Run baseline | The previous available round in the same campaign, or the most recent earlier standalone run from the same project and input format sharing a file and test key. Run detail can look outside the period. Renaming a check or lane can break continuity. |
 
@@ -31,7 +32,21 @@ Use unique scenario names within a file and lane. The overview groups duplicate 
 - **JSON** contains the overview or individual run data. Use the campaign journal's JSON for the approved plan and full repair history.
 - **JUnit XML** exports the selected run with test cases, failures, skips, durations and retry counts. Import it as a test result in your build system.
 
-Run downloads include every check regardless of the on-screen search. Treat reports as sensitive. Review titles, input values, target URLs, file names, diagnostic messages and tracker references before distributing them. Use synthetic test data. Screenshots remain separate.
+Run downloads include every check regardless of the on-screen search. Reports retain up to 5,000 matching runs in this self-hosted beta. Treat reports as sensitive. Review titles, input values, target URLs, file names, diagnostic messages and tracker references before distributing them. Use synthetic test data. Screenshots remain separate.
+
+## Evidence identity
+
+The reporter accepts optional `metadata` with `environment`, `build`, `commit`, `planId` and `planVersion`. QA Buddy records those values with the run and shows build provenance in run detail. Reposting identical normalized evidence is safe and returns the existing run. Reusing a run ID for changed evidence is rejected. This protects local history from an accidental overwrite.
+
+Each check may provide a stable `caseId`. It remains the comparison identity when a title changes. Without one, QA Buddy derives an identity from the planned title path and lane. A normal failure is an unexpected failure. A Playwright expected failure is reported separately as an expected failure. A pass where failure was expected and a timeout or interruption are unexpected outcomes. Expected outcome handling helps interpretation. It does not replace a release decision.
+
+## Pin a baseline and follow repairs
+
+Open a run and select **Pin as baseline**. In a later round of that campaign or a comparable standalone run, choose **Compare with pinned run**. Return to the automatic comparison at any time. The browser saves the baseline reference and last report filters locally. A baseline must be earlier and comparable. The API accepts an optional URL-encoded `baseline` run ID.
+
+**Repair follow-up** measures campaigns with a failed round in the selected period. It counts repeated failures and campaigns that passed a subsequent retest. Mean time runs from the first selected failure start through the end of the passing retest. It includes time waiting for a deployment or operator. This is campaign history, not an issue tracker SLA.
+
+**All runs CSV** follows the API cursor through every page. Standard overview downloads use the returned page. Use `limit` from 1 to 5,000 and supply the returned `page.nextCursor` as `cursor` with the same filters until it is null. Each page is read separately. Avoid changing data while preparing an audit export.
 
 ## Local API and limits
 
