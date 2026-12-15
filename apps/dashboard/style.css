@@ -907,3 +907,80 @@ body:has(dialog[open]) {
 #identityMessage {
   overflow-wrap: anywhere;
 }
+
+.export-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.export-group button {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.badge.incomplete {
+  background: #fbe6be;
+  color: #714111;
+}
+@media (min-width: 721px) and (max-width: 1050px) {
+  .bar {
+    gap: 14px;
+    height: auto;
+    min-height: 74px;
+    flex-wrap: wrap;
+  }
+  nav {
+    gap: 12px;
+    min-height: 46px;
+  }
+  .logo {
+    font-size: 21px;
+  }
+  #health {
+    font-size: 12px;
+  }
+}
+@media (max-width: 545px) {
+  nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    height: auto;
+    gap: 0 5px;
+  }
+  nav a,
+  nav button {
+    justify-content: center;
+    min-height: 39px;
+  }
+}
+@media print {
+  body > header,
+  .export-group,
+  .no-print,
+  #error,
+  button {
+    display: none !important;
+  }
+  body,
+  html {
+    background: white;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  main {
+    width: 100%;
+    padding: 0;
+  }
+  main::before {
+    content: 'James Cloud Advisory   /   QA Buddy';
+    display: block;
+    font-size: 10pt;
+    color: #166b75;
+    margin-bottom: 8pt;
+  }
+  .entry,
+  tr,
+  .row {
+    break-inside: avoid;
+  }
+}

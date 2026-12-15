@@ -1,3 +1,4 @@
+import { requireValid } from './http.mjs';
 import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 
@@ -8,6 +9,12 @@ function titleKey(titles, project) {
 }
 
 async function saveRun({ runId, project, startedAt, durationMs, source, rows }) {
+  requireValid(Number.isFinite(Date.parse(startedAt)), 'Invalid run start date.');
+  startedAt = new Date(startedAt).toISOString();
+  requireValid(
+    rows.every((r) => FAILED.has(r.status) || ['passed', 'skipped'].includes(r.status)),
+    'Invalid check outcome.',
+  );
   const passed = rows.filter((r) => r.status === 'passed').length;
   const failed = rows.filter((r) => FAILED.has(r.status)).length;
   const skipped = rows.filter((r) => r.status === 'skipped').length;
@@ -24,7 +31,7 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
         project,
         startedAt,
         totalDuration,
-        failed ? 'failed' : 'passed',
+        failed ? 'failed' : passed ? 'passed' : 'incomplete',
         rows.length,
         passed,
         failed,
@@ -34,9 +41,9 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
       ],
     );
     for (const row of rows) {
-      await client.query(
-        `INSERT INTO tests (run_id,test_key,file,title,project,status,expected_status,duration_ms,retries,error_message,error_stack,location)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      const inserted = await client.query(
+        `INSERT INTO tests (run_id,test_key,file,title,project,status,expected_status,duration_ms,retries,error_message,error_stack,location,flaky,steps)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
         [
           runId,
           row.testKey,
@@ -50,18 +57,29 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows }) 
           row.errorMessage,
           row.errorStack,
           row.location,
+          row.flaky,
+          JSON.stringify(row.steps || []),
         ],
       );
+      const testId = inserted.rows[0].id;
       for (const [index, attempt] of row.attempts.entries()) {
         await client.query(
-          'INSERT INTO attempts (run_id,test_key,attempt,status,duration_ms) VALUES ($1,$2,$3,$4,$5)',
-          [runId, row.testKey, index + 1, attempt.status, attempt.durationMs],
+          'INSERT INTO attempts (run_id,test_key,attempt,status,duration_ms,test_id,error_message) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+          [
+            runId,
+            row.testKey,
+            index + 1,
+            attempt.status,
+            attempt.durationMs,
+            testId,
+            attempt.errorMessage ?? null,
+          ],
         );
       }
       for (const file of row.artifacts) {
         await client.query(
-          'INSERT INTO artifacts (run_id,test_key,name,path,content_type) VALUES ($1,$2,$3,$4,$5)',
-          [runId, row.testKey, file.name, file.path, file.contentType],
+          'INSERT INTO artifacts (run_id,test_key,name,path,content_type,test_id) VALUES ($1,$2,$3,$4,$5,$6)',
+          [runId, row.testKey, file.name, file.path, file.contentType, testId],
         );
       }
     }
@@ -100,7 +118,11 @@ export function ingestPlaywrightJson(report) {
           errorStack: final.error?.stack ?? null,
           location: `${file}:${spec.line ?? 1}`,
           flaky: failedSome && final.status === 'passed',
-          attempts: results.map((r) => ({ status: r.status, durationMs: Math.round(r.duration ?? 0) })),
+          attempts: results.map((r) => ({
+            status: r.status,
+            durationMs: Math.round(r.duration ?? 0),
+            errorMessage: r.error?.message,
+          })),
           artifacts: (final.attachments ?? []).map((a) => ({
             name: a.name,
             path: a.path ?? null,
@@ -129,6 +151,7 @@ export function ingestNormalized(payload) {
   const rows = (payload.tests ?? []).map((t) => {
     const attempts = (t.attempts ?? []).map((a) => ({
       status: a.status ?? 'failed',
+      errorMessage: a.errorMessage,
       durationMs: Math.round(a.durationMs ?? 0),
     }));
     const final = attempts[attempts.length - 1] ?? { status: t.status ?? 'failed' };
@@ -143,7 +166,14 @@ export function ingestNormalized(payload) {
       expectedStatus: t.expectedStatus ?? 'passed',
       durationMs: attempts.reduce((sum, a) => sum + a.durationMs, 0),
       retries: Math.max(0, attempts.length - 1),
-      errorMessage: t.error?.message ?? null,
+      steps: Array.isArray(t.steps)
+        ? t.steps.map(({ step, status, durationMs }) => ({
+            step: String(step),
+            status: String(status),
+            durationMs: Math.round(durationMs) || 0,
+          }))
+        : [],
+      errorMessage: t.error?.message ?? final.errorMessage ?? null,
       errorStack: t.error?.stack ?? null,
       location: `${t.file ?? 'unknown'}:${t.line ?? 1}`,
       flaky: failedSome && final.status === 'passed',
@@ -179,11 +209,54 @@ export async function listRuns(limit = 25) {
 export async function getRun(id) {
   const run = (await db.query('SELECT * FROM runs WHERE id = $1', [id])).rows[0];
   if (!run) return null;
-  const tests = (
-    await db.query('SELECT * FROM tests WHERE run_id = $1 ORDER BY status DESC, title ASC', [id])
-  ).rows;
-  const artifacts = (await db.query('SELECT * FROM artifacts WHERE run_id = $1', [id])).rows;
-  return { run, tests, artifacts };
+  const [tests, artifacts, attempts, linked] = await Promise.all([
+    db.query('SELECT * FROM tests WHERE run_id=$1 ORDER BY id', [id]),
+    db.query('SELECT * FROM artifacts WHERE run_id=$1 ORDER BY id', [id]),
+    db.query('SELECT * FROM attempts WHERE run_id=$1 ORDER BY test_id, attempt, id', [id]),
+    db.query(
+      `SELECT c.id, c.state->>'target' AS target, c.state->>'output' AS output,
+       (rd->>'round')::int AS round, rd->>'delivery' AS delivery,
+       rd->'workItem' AS "workItem", c.state->'receipts'->>(rd->>'round') AS receipt,
+       c.state->>'mode' AS mode, c.state->>'execution' AS execution,
+       c.state->'profiles' AS profiles, c.state->>'status' AS status
+       FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
+       WHERE rd->>'runId'=$1 LIMIT 1`,
+      [id],
+    ),
+  ]);
+  const campaign = linked.rows[0] || null;
+  // Keep rounds within their campaign. Standalone suites must share a project,
+  // input format and at least one check, including the source file and lane.
+  const prior = campaign
+    ? await db.query(
+        `
+    SELECT r.* FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
+    JOIN runs r ON r.id=rd->>'runId'
+    WHERE c.id=$1 AND (rd->>'round')::int<$2 ORDER BY (rd->>'round')::int DESC LIMIT 1`,
+        [campaign.id, campaign.round],
+      )
+    : await db.query(
+        `SELECT r.* FROM runs r
+      WHERE r.project=$2 AND r.source=$3 AND (r.started_at,r.id)<($4,$1)
+        AND EXISTS(SELECT 1 FROM tests t JOIN tests p USING(test_key,file)
+          WHERE t.run_id=$1 AND p.run_id=r.id)
+        AND NOT EXISTS(SELECT 1 FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.state->'results') rd
+          WHERE rd->>'runId'=r.id)
+      ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
+        [id, run.project, run.source, run.started_at],
+      );
+  const baseline = prior.rowCount
+    ? {
+        run: prior.rows[0],
+        tests: (
+          await db.query(
+            'SELECT id,test_key,file,title,project,status,duration_ms,flaky,retries FROM tests WHERE run_id=$1 ORDER BY id',
+            [prior.rows[0].id],
+          )
+        ).rows,
+      }
+    : null;
+  return { run, tests: tests.rows, artifacts: artifacts.rows, attempts: attempts.rows, baseline, campaign };
 }
 
 // Flake score: fraction of runs where a test both passed and failed (across

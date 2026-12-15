@@ -8,6 +8,8 @@ Use PostgreSQL as the system of record. Keep the existing reporter contract and 
 
 ## Delivered locally
 
+- [Reporting](docs/reporting.md) with a current campaign queue, period comparison, daily and role breakdowns, failure and timing rankings, retry diagnostics, run comparisons and portable exports.
+
 - [Online web testing and 2FA](docs/authentication.md#add-an-online-web-application) with saved HTTPS targets, per-identity prompt recognition, operator verification and a mandatory pause on each new round.
 
 - [Authenticated testing](docs/authentication.md) with role-specific plans, encrypted browser state, sign-in verification and same-round recovery. The local Coffee staff fixture passed eight manager and reader checks. Live provider and native identity validation remain environment-specific.
@@ -28,6 +30,7 @@ The [Flight log demo](docs/desktop.md#try-the-electron-demo) passed both standar
 
 ## Next iterations, in order
 
-1. **Broader learning:** version source evidence, compare approved expectations with observed changes, extend identity coverage to live SSO fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
-2. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
-3. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Validate native apps on dedicated interactive runners and add more OS-specific fixtures.
+1. **Release evidence.** Capture revision and environment on each run. Allow teams to pin a baseline and configure gates for critical failures, missing coverage and stability. Show every contributing check and record who approved an exception. Add scheduled delivery after access controls are in place.
+2. **Broader learning:** version source evidence, compare approved expectations with observed changes, extend identity coverage to live SSO fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
+3. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
+4. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Validate native apps on dedicated interactive runners and add more OS-specific fixtures.

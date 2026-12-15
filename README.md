@@ -16,6 +16,12 @@ Read the circles from left to right. Each one represents a round. In this exampl
 
 Existing installations can keep their PostgreSQL database and Docker volume. Configure the current database password in `PACK_DB_PASSWORD` or supply `DATABASE_URL` before upgrading. The sample storefront retains its Pack Coffee Co. name so saved test plans continue to work.
 
+## Quality reports
+
+Open [Reports](http://127.0.0.1:4175/#reports) for the current campaign queue, daily results, pass rate versus the previous period, results by role, recurring failures, flaky passes and slow checks. Open a run to inspect its previous result, individual attempts, campaign steps and evidence. Export an offline HTML briefing, print to PDF, download CSV or JSON, or use JUnit XML for a single run.
+
+[Learn how to review a release, interpret the metrics and share results safely](docs/reporting.md).
+
 ## Start locally
 
 On your first visit, **Getting started** walks you through a checkout test with no API keys. Choose **Start demo** to open the campaign builder, or **Skip introduction** to dismiss it in this browser. To bring it back, open **Guide → Getting started → Show getting started in Workspace**.

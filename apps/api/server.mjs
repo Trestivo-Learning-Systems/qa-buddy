@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
 await recover();
 import { ingest, listRuns, getRun, flakeScores, testHistory, summary } from './ingest.mjs';
@@ -56,6 +57,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true });
+    if (req.method === 'GET' && path === '/api/reports')
+      return json(res, 200, await report(url.searchParams));
     if (req.method === 'GET' && path === '/api/summary') return json(res, 200, await summary());
     if (req.method === 'GET' && path === '/api/flakes') return json(res, 200, await flakeScores());
 

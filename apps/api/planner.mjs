@@ -271,14 +271,23 @@ export async function execute({ script, mode, target, execution = 'unattended', 
         let step,
           error,
           artifacts = [];
+        const trace = steps.map((step) => ({ step, status: 'notRun', durationMs: 0 }));
+        if (mobile && ['web', 'electron'].includes(app.kind))
+          trace.push({ step: 'Fit content inside window', status: 'notRun', durationMs: 0 });
         try {
-          for (step of steps) {
-            if (execution === 'supervised') await confirmStep(id, step, project);
-            await driver.step(step);
-          }
-          if (mobile && ['web', 'electron'].includes(app.kind)) {
-            step = 'Fit content inside window';
-            await driver.checkLayout?.();
+          for (const [index, event] of trace.entries()) {
+            step = event.step;
+            const layout = index === steps.length;
+            if (!layout && execution === 'supervised') await confirmStep(id, step, project);
+            const began = performance.now();
+            event.status = 'failed';
+            try {
+              if (layout) await driver.checkLayout?.();
+              else await driver.step(step);
+              event.status = 'passed';
+            } finally {
+              event.durationMs = Math.round(performance.now() - began);
+            }
           }
         } catch (cause) {
           if (cause.authRequired) throw authError(profile, cause.challenge);
@@ -297,7 +306,14 @@ export async function execute({ script, mode, target, execution = 'unattended', 
           file: target,
           titlePath: [target.startsWith('app:') ? target : new URL(target).host, title],
           artifacts,
-          attempts: [{ status: error ? 'failed' : 'passed', durationMs: Date.now() - start }],
+          steps: trace,
+          attempts: [
+            {
+              status: error ? 'failed' : 'passed',
+              durationMs: Date.now() - start,
+              errorMessage: error?.message,
+            },
+          ],
           error,
         });
       }

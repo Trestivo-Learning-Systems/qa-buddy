@@ -5,6 +5,8 @@
   <link rel="icon" href="/brand-mark.svg" />
   <title>JCA QA Buddy · Campaign journal</title>
   <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/reports.css" />
+  <link rel="stylesheet" href="/run.css" />
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
@@ -12,8 +14,8 @@
         <span><span class="brand-prefix">JCA</span> QA Buddy</span>
       </a>
       <nav>
-        <a href="#workspace">Workspace</a><a href="#runs">Run history</a><a href="#desktop">Desktop</a
-        ><a href="#connections">Connections</a>
+        <a href="#workspace">Workspace</a><a href="#reports">Reports</a><a href="#runs">Run history</a
+        ><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
         <button id="help" aria-haspopup="dialog">Guide</button>
       </nav>
       <span id="health">Connecting…</span>
@@ -51,6 +53,7 @@
       </div>
       <div id="campaigns"></div>
     </section>
+    <section id="reports" hidden></section>
     <section id="runs" hidden>
       <div class="row">
         <h1>Run history</h1>

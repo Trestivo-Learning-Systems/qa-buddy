@@ -197,6 +197,43 @@ test(
       [1, 0],
     );
     assert.equal(requests.length, 3);
+    const { getRun, ingest } = await import('./ingest.mjs');
+    const { report } = await import('./reports.mjs');
+    const rounds = (await wait(path, 'passed')).results;
+    const verified = await getRun(rounds[1].runId);
+    assert.equal(verified.baseline.run.id, rounds[0].runId);
+    assert.equal(verified.tests[0].steps.at(-1).status, 'passed');
+    assert.equal(verified.attempts[0].test_id, verified.tests[0].id);
+    assert.equal((await report()).regressions[0].kind, 'fixed');
+    const project = 'Reporting fixture';
+    const firstRun = await ingest({
+      project,
+      tests: [
+        {
+          title: 'Retry',
+          file: 'a',
+          attempts: [{ status: 'failed', errorMessage: 'try again' }, { status: 'passed' }],
+        },
+        { title: 'Retry', file: 'b', status: 'passed' },
+      ],
+    });
+    const skipped = await ingest({ project, tests: [{ title: 'Skipped', status: 'skipped' }] });
+    assert.equal((await getRun(skipped.runId)).run.status, 'incomplete');
+    const analytics = await report(new URLSearchParams({ project, days: 'all' }));
+    assert.equal(analytics.summary.checks, 3);
+    assert.equal(analytics.summary.pass_rate, 100);
+    assert.equal(analytics.noBaseline, true);
+    assert.equal(analytics.flaky.length, 1);
+    assert.equal(analytics.flaky[0].runId, firstRun.runId);
+    await ingest({
+      project,
+      startedAt: new Date(Date.now() - 10 * 86400000).toISOString(),
+      tests: [{ title: 'Earlier', status: 'failed' }],
+    });
+    const recent = await report(new URLSearchParams({ project, days: '7' }));
+    assert.equal(recent.summary.checks, 3);
+    assert.equal(recent.previous.pass_rate, 0);
+    assert.equal(recent.previous.scored, 1);
     const second =
       'campaigns/' +
       (await post('campaigns', { ...config, script: 'absent Ready', repair: false, output: 'JSON' })).id;

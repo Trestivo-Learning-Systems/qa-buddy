@@ -8,9 +8,15 @@ try {
     if ((await client.query('SELECT 1 FROM runs LIMIT 1')).rowCount)
       throw Error('Import requires an empty runs table.');
     for (const table of ['runs', 'tests', 'attempts', 'artifacts']) {
+      const sourceColumns = new Set(
+        source
+          .prepare('PRAGMA table_info(' + table + ')')
+          .all()
+          .map((c) => c.name),
+      );
       const columns = (await client.query(`SELECT * FROM ${table} LIMIT 0`)).fields
         .map((f) => f.name)
-        .filter((c) => table === 'runs' || c !== 'id');
+        .filter((c) => sourceColumns.has(c) && (table === 'runs' || c !== 'id'));
       const sql = `INSERT INTO ${table} (${columns}) VALUES (${columns.map((_, i) => '$' + (i + 1))})`;
       for (const row of source.prepare(`SELECT * FROM ${table}`).iterate())
         await client.query(

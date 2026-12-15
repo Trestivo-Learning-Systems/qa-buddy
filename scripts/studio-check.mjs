@@ -40,7 +40,32 @@ try {
   await page.getByRole('button', { name: /reuse plan/i }).click();
   await page.getByRole('heading', { name: /new campaign/i }).waitFor();
   assert.equal(await page.getByLabel(/scenarios/i).inputValue(), 'absent Pack Coffee Co.');
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile UI overflows horizontally');
+  assert.ok(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    'mobile UI overflows horizontally',
+  );
+  await page.getByRole('link', { name: 'Reports', exact: true }).click();
+  await page.locator('.report-metrics').waitFor();
+  await page.locator('.report-filters select[name=days]').selectOption('7');
+  await page.getByRole('button', { name: 'Refresh report' }).click();
+  await page
+    .locator('.report-hero')
+    .getByText(/last 7 days/i)
+    .waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.locator('.report-runs a').first().click();
+  await page.locator('.run-check').first().waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const [xml] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download JUnit XML' }).click(),
+  ]);
+  assert.match(xml.suggestedFilename(), /\.xml$/);
+  await page.getByRole('link', { name: /back to reports/i }).click();
+  await page
+    .locator('.report-hero')
+    .getByText(/last 7 days/i)
+    .waitFor();
   console.log('Studio smoke check passed.');
 } finally {
   await browser.close();

@@ -58,7 +58,17 @@ async function report(item, result) {
   const title = `[JCA QA Buddy] ${item.name} · ${result.failed} failed · round ${result.round}`;
   const body =
     `${item.target}\nCampaign ${item.id} / ${result.runId}\n` +
-    result.failures.map((test) => `${test.project}: ${test.title}\n${test.error.message}`).join('\n\n');
+    `Round ${result.round} · ${result.passed} passed · ${result.failed} failed · ${result.skipped} skipped\n` +
+    (result.round > 1 ? `Previous round had ${item.results.at(-2)?.failed} failures.\n` : '') +
+    result.failures
+      .map((test) =>
+        [
+          test.project + ' · ' + test.title,
+          ...test.steps.map((s, i) => `${i + 1}. ${s.step} [${s.status}, ${s.durationMs} ms]`),
+          test.error.message,
+        ].join('\n'),
+      )
+      .join('\n\n');
   if (item.output === 'ADO') {
     requireValid(
       ado && ado.destination === item.destination,

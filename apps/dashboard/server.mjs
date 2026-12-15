@@ -33,8 +33,21 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       return res.end(license);
     }
-    if (['/studio.js', '/style.css'].includes(url.pathname)) {
-      res.writeHead(200, { 'content-type': url.pathname.endsWith('js') ? 'text/javascript' : 'text/css' });
+    if (
+      [
+        '/studio.js',
+        '/style.css',
+        '/reports.js',
+        '/reports.css',
+        '/run.js',
+        '/run.css',
+        '/exports.js',
+      ].includes(url.pathname)
+    ) {
+      res.writeHead(200, {
+        'cache-control': 'no-store',
+        'content-type': url.pathname.endsWith('js') ? 'text/javascript' : 'text/css',
+      });
       return res.end(await readFile(new URL(`.${url.pathname}`, import.meta.url)));
     }
     // Single ingress: the browser only talks to the dashboard origin.
@@ -59,7 +72,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      const [html,guide] = await Promise.all([
+      const [html, guide] = await Promise.all([
         readFile(INDEX, 'utf8'),
         readFile(new URL('./guide.html', import.meta.url), 'utf8'),
       ]);

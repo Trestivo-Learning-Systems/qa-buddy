@@ -392,12 +392,12 @@ async function finishDesktop() {
 function step(index) {
   if (index > 0) renderProfileSummary();
   $('#error').hidden = true;
-  document.querySelectorAll('form').forEach((form, position) => (form.hidden = index !== position));
+  document.querySelectorAll('#builder form').forEach((form, position) => (form.hidden = index !== position));
   document
     .querySelectorAll('.steps span')
     .forEach((span, position) => span.classList.toggle('active', position === index));
   window.scrollTo(0, 0);
-  $('form:not([hidden]) :is(input,textarea,select)').focus({
+  $('#builder form:not([hidden]) :is(input,textarea,select)').focus({
     preventScroll: true,
   });
 }
@@ -617,15 +617,36 @@ async function render() {
   clearTimeout(timer);
   const request = ++version;
   const [route, id, parent] = location.hash.slice(1).split('/');
-  const view = ['builder', 'connections', 'desktop', 'runs', 'detail', 'result'].includes(route)
+  const view = ['builder', 'connections', 'desktop', 'reports', 'runs', 'detail', 'result'].includes(route)
     ? route
     : 'workspace';
   $('#error').hidden = true;
-  document.querySelectorAll('main section').forEach((section) => (section.hidden = section.id !== view));
+  document.querySelectorAll('main > section').forEach((section) => (section.hidden = section.id !== view));
   document
     .querySelectorAll('nav a')
     .forEach((link) => link.toggleAttribute('aria-current', link.hash === `#${view}`));
   try {
+    if (view === 'reports' || view === 'result') {
+      const root = $('#' + view);
+      root.replaceChildren();
+      root.setAttribute('aria-busy', 'true');
+      try {
+        if (view === 'reports') {
+          const { renderReports } = await import('./reports.js');
+          if (request === version) await renderReports(root);
+        } else {
+          const [{ renderRun }, data] = await Promise.all([
+            import('./run.js'),
+            api('runs/' + encodeURIComponent(decodeURIComponent(id))),
+          ]);
+          if (request === version) renderRun(root, data, parent);
+        }
+        if (request === version) $('#health').textContent = '● Runner online';
+      } finally {
+        root.removeAttribute('aria-busy');
+      }
+      return;
+    }
     const [data, summary] = await Promise.all([api('studio'), api('summary')]);
     if (request !== version) return;
     const first = !studio;
@@ -652,19 +673,6 @@ async function render() {
         ),
         'No inconsistent retries recorded.',
       );
-    }
-    if (view === 'result') {
-      const { run, tests, artifacts } = await api(`runs/${id}`);
-      $('#result').innerHTML =
-        `<a href="${parent && /^[a-f0-9-]+$/.test(parent) ? `#detail/${parent}` : '#runs'}">← Back</a><h1>${esc(run.project)}</h1>${badge(run.status)} ${date(run.started_at)} · ${run.duration_ms} ms` +
-        list(
-          tests.map(
-            (test) =>
-              `<div class="entry"><div class="grow">${esc(test.title)}<small>${esc(test.project)} · ${esc(test.location)} · ${test.retries} retries · ${test.duration_ms} ms</small>${test.error_message ? `<pre>${esc(test.error_message)}</pre>` : ''}${artifactLinks(artifacts.filter((file) => file.test_key === test.test_key))}</div>${badge(test.status)}</div>`,
-          ),
-          'No checks',
-        ) +
-        artifacts.map((file) => `<pre>${esc(file.name)}: ${esc(file.path)}</pre>`).join('');
     }
     if (
       request === version &&
@@ -703,6 +711,7 @@ $('#file').onchange = async (event) => {
   if (file) fields.docs.value = await file.text();
 };
 document.addEventListener('submit', async (event) => {
+  if (!event.target.closest('#builder')) return;
   event.preventDefault();
   const button = event.submitter;
   const original = button.textContent;

@@ -24,9 +24,14 @@ export default class QABuddyReporter {
       });
     }
     const entry = this.tests.get(id);
-    entry.attempts.push({ status: result.status, durationMs: result.duration ?? 0 });
+    entry.attempts.push({
+      status: result.status,
+      durationMs: result.duration ?? 0,
+      errorMessage: result.error?.message,
+    });
     entry.status = result.status;
-    if (result.error) {
+    if (!result.error) delete entry.error;
+    else {
       entry.error = { message: result.error.message, stack: result.error.stack };
     }
     for (const a of result.attachments ?? []) {
@@ -57,11 +62,15 @@ export default class QABuddyReporter {
         console.error(`[jca-qa-buddy] API returned ${res.status}`);
       } else {
         const saved = await res.json();
-        console.log(`[jca-qa-buddy] saved ${saved.runId} (${saved.passed} passed, ${saved.failed} failed, ${saved.flaky} flaky)`);
+        console.log(
+          `[jca-qa-buddy] saved ${saved.runId} (${saved.passed} passed, ${saved.failed} failed, ${saved.flaky} flaky)`,
+        );
       }
     } catch {
       // Never fail the test run because the local dashboard is down.
-      console.log(`[jca-qa-buddy] results API not running at ${this.apiUrl} - skipping upload (start it with: npm run dev)`);
+      console.log(
+        `[jca-qa-buddy] results API not running at ${this.apiUrl} - skipping upload (start it with: npm run dev)`,
+      );
     }
   }
 }

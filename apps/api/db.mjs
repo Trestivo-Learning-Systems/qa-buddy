@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS tests (
   error_stack     TEXT,
   location        TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_runs_recent ON runs(project,source,started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tests_run ON tests(run_id);
 CREATE INDEX IF NOT EXISTS idx_tests_key ON tests(test_key);
 
@@ -99,4 +100,15 @@ CREATE TABLE IF NOT EXISTS artifacts (
   path         TEXT,
   content_type TEXT
 );
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS flaky BOOLEAN;
+ALTER TABLE attempts ADD COLUMN IF NOT EXISTS test_id INTEGER;
+ALTER TABLE attempts ADD COLUMN IF NOT EXISTS error_message TEXT;
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS test_id INTEGER;
+CREATE INDEX IF NOT EXISTS idx_attempts_run ON attempts(run_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+UPDATE tests t SET flaky=(status='passed' AND retries>0 AND EXISTS(
+  SELECT FROM attempts a WHERE a.run_id=t.run_id AND a.test_key=t.test_key AND a.status IN ('failed','timedOut','interrupted')
+)) WHERE flaky IS NULL;
+UPDATE runs SET status='incomplete' WHERE passed=0 AND failed=0 AND status='passed';
 `);
