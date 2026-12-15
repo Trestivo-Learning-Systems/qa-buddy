@@ -1,3 +1,4 @@
+import { requireValid, send } from './http.mjs';
 import { chromium } from '@playwright/test';
 
 const env = process.env;
@@ -40,28 +41,6 @@ export const providers = Object.entries(agents).map(([name, agent]) => ({
     name === 'Local' ||
     Boolean(agent.url && agent.model && (agent.key || ['Savant', 'Ollama', 'Custom'].includes(name))),
 }));
-
-export function requireValid(condition, message, status = 400) {
-  if (!condition) throw Object.assign(new Error(message), { status });
-}
-
-export async function send(url, payload, headers = {}) {
-  const response = await fetch(url, {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(45000),
-    headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(payload),
-  }).catch(() => {
-    throw new Error('Connection failed. Check the configured service and timeout.');
-  });
-  requireValid(
-    response.ok,
-    `Service returned HTTP ${response.status}. Check credentials and configuration.`,
-    502,
-  );
-  return response;
-}
 
 const syntax =
   'One scenario per line. Prefix an adversarial-only scenario with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, reload, see Visible text, or absent Text. End with available, see, or absent.';

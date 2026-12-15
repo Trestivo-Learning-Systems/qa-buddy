@@ -55,9 +55,16 @@ edge: click Add to cart | reload | absent Coffee beans x1
 | OpenAI, Claude, Gemini | Set both `*_MODEL` and `*_API_KEY` using `OPENAI`, `ANTHROPIC` or `GEMINI` |
 | Custom | `PACK_MODEL_URL` (full chat completions URL), `PACK_MODEL`, optional `PACK_MODEL_KEY` |
 | GitHub Issues | `PACK_GITHUB_REPO=owner/repo` and `PACK_GITHUB_TOKEN` with issue creation access |
+| [Azure DevOps Boards (ADO)](docs/azure-devops.md) | `PACK_ADO_ORG`, `PACK_ADO_PROJECT`, `PACK_ADO_PAT` (Work Items read/write), optional `PACK_ADO_TYPE` (Bug by default; Issue for Basic). Azure DevOps Services only. |
 | Jira Cloud | `PACK_JIRA_SITE`, `PACK_JIRA_PROJECT`, `PACK_JIRA_EMAIL`, `PACK_JIRA_TOKEN`, optional `PACK_JIRA_TYPE` (default Bug). Use a project that accepts summary and description without extra required fields. |
 
 ## Test until fixed
+
+**[Azure Boards setup, demo and Azure Pipelines example](docs/azure-devops.md)** · In the app, open **Guide** and search for “ADO” or “feedback loop”.
+
+1. **Test and report.** Choose JSON, Azure DevOps, GitHub or Jira. Each failure round stays in the journal. Successful ADO delivery adds a linked work item and a `workItem` object with ID, type and URL to both JSON and the repair request.
+2. **Request a fix.** Optionally notify a repair worker. A tracker issue alone does not start a repair. A failed tracker request does not block the worker.
+3. **Deploy and verify.** After deploying to the same target, trigger one retest manually or from CI. QA Buddy repeats the approved checks. Updating a work item does not signal readiness; a pass does not automatically close the ticket.
 
 Enable **Retest until fixed** and choose 2–10 total rounds. After each failure with budget left, JCA QA Buddy waits. Use **Retest now** after deployment or **Stop loop** while waiting. A pass or exhausted limit ends the loop. No timer repeats a broken build.
 

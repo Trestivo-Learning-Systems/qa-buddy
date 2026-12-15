@@ -1,22 +1,24 @@
+import { requireValid, send } from './http.mjs';
 import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 import { ingest } from './ingest.mjs';
+import { boards } from './ado.mjs';
 import {
   execute,
   learn,
   validatePlan,
   providers,
-  requireValid,
-  send,
   settings,
   targets,
 } from './planner.mjs';
 
 const env = process.env;
+const ado = boards(env);
 const github = env.PACK_GITHUB_REPO;
 const jira = env.PACK_JIRA_SITE?.replace(/\/$/, '');
 const routes = {
   JSON: 'Local download',
+  ADO: ado?.destination ?? null,
   GitHub: github && env.PACK_GITHUB_TOKEN ? github : null,
   Jira:
     jira && env.PACK_JIRA_PROJECT && env.PACK_JIRA_EMAIL && env.PACK_JIRA_TOKEN
@@ -60,6 +62,11 @@ async function report(item, result) {
   const body =
     `${item.target}\nCampaign ${item.id} / ${result.runId}\n` +
     result.failures.map((test) => `${test.project}: ${test.title}\n${test.error.message}`).join('\n\n');
+  if (item.output === 'ADO') {
+    requireValid(ado && ado.destination === item.destination, 'Azure DevOps destination changed. Check Connections.');
+    result.workItem = await ado.create(title, body);
+    return `Azure DevOps ${result.workItem.type} #${result.workItem.id}`;
+  }
   if (item.output === 'GitHub') {
     const response = await send(
       `https://api.github.com/repos/${github}/issues`,
@@ -211,6 +218,7 @@ export async function campaigns(method, path, input, authorization) {
         name,
         script,
         output,
+        ...(output === 'ADO' ? { destination: ado.destination } : {}),
         limit,
         repair: Boolean(repair),
         id: randomUUID(),

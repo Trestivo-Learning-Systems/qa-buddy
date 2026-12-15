@@ -45,6 +45,8 @@ function showError(error) {
   $('#error').scrollIntoView();
 }
 
+const trackerName = name => name === 'ADO' ? 'Azure DevOps (ADO)' : name;
+
 function configure() {
   const option = (value, label, enabled = true) =>
     `<option value="${esc(value)}" ${enabled ? '' : 'disabled'}>${esc(label)}${enabled ? '' : ' · setup needed'}</option>`;
@@ -54,7 +56,7 @@ function configure() {
     .join('');
   routing.output.innerHTML = Object.entries(studio.routes)
     .map(([name, destination]) =>
-      option(name, destination ? `${name} · ${destination}` : name, !!destination),
+      option(name, destination ? `${trackerName(name)} · ${destination}` : trackerName(name), !!destination),
     )
     .join('');
   routing.repair.disabled = !studio.repairReady;
@@ -179,12 +181,20 @@ function connections() {
     '<h2>Reporting & repair</h2>' +
     list([
       ...Object.entries(studio.routes).map(([name, destination]) =>
-        row(name, destination || `See PACK_${name.toUpperCase()}_* in .env.example`, destination),
+        row(trackerName(name), destination || (name === 'ADO' ? 'PACK_ADO_ORG + PACK_ADO_PROJECT + PACK_ADO_PAT' : `See PACK_${name.toUpperCase()}_* in .env.example`), destination),
       ),
       row('Repair webhook', 'PACK_REPAIR_URL + PACK_REPAIR_TOKEN', studio.repairReady),
       row('Ready callback', 'PACK_CALLBACK_TOKEN', studio.callbackReady),
     ]) +
     '<p>Configuration indicates settings only. Connectivity is checked during use.</p>';
+}
+
+function deliveryReceipt(result) {
+  const label = esc(result.delivery);
+  const url = result.workItem?.url;
+  return url?.startsWith('https://dev.azure.com/')
+    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`
+    : label;
 }
 
 function detail(item) {
@@ -194,7 +204,7 @@ function detail(item) {
   detail.last = fingerprint;
   $('#detail').innerHTML =
     `<a href="#workspace">← Workspace</a><div class="row"><h1>${esc(item.name)}</h1>${badge(item.status)}</div>
-    <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${item.output}</p>
+    <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${roundTrail(item)}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
     ${
@@ -213,7 +223,7 @@ function detail(item) {
         (
           result,
         ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
-      <small>${date(result.startedAt)} · ${esc(result.delivery)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>`).join('')}</article>`,
+      <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>`).join('')}</article>`,
       )
       .join('')}
     <button class="light" data-copy>Reuse plan</button>`;

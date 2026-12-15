@@ -141,9 +141,10 @@ reload | absent Loading</pre>
         <h2>Reporting & repairs</h2>
         <p id="recap"></p>
         <label>Report failures to<select name="output"></select></label
-        ><small>JSON is always available. Connected trackers receive one issue per failed round.</small>
+        ><small>JSON is always available. Trackers receive one work item or issue per failed round.</small>
         <label><input type="checkbox" name="loop" /> Retest until fixed</label>
         <div id="options" hidden>
+          <p>After a failure, deploy the fix to the same environment. Resume manually or from CI. Changing a tracker status alone won’t start a retest.</p>
           <label
             >Maximum rounds including initial test<input
               type="number"

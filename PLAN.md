@@ -11,7 +11,7 @@ Use PostgreSQL as the system of record. Keep the existing reporter contract and 
 - PostgreSQL 17 Compose service, transactional legacy import, persistent history and campaign state.
 - Responsive workspace, guided drafting and review, connection readiness, per-round diagnostics, JSON export and reusable plans.
 - Initial-page discovery and requirements input, deterministic rules or configurable planners, restricted step language and fresh Chromium contexts.
-- Desktop and narrow keyboard execution, adversarial-only edge cases, optional GitHub or Jira failure delivery, repair handoff and authenticated deployment callbacks. A database lock serializes round claims; stop, success and maximum rounds terminate a loop.
+- Desktop and narrow keyboard execution, adversarial-only edge cases, optional GitHub, Jira or [Azure Boards failure delivery](docs/azure-devops.md), repair handoff and authenticated deployment callbacks. A database lock serializes round claims; stop, success and maximum rounds terminate a loop.
 
 ## Acceptance gates
 

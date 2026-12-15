@@ -5,6 +5,34 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { boards } from './ado.mjs';
+
+const azure = { PACK_ADO_ORG: 'contoso', PACK_ADO_PROJECT: 'QA Lab', PACK_ADO_PAT: 'fixture-only' };
+
+test('Boards validates configuration and handles Issue fields and unsuccessful responses', async t => {
+  assert.equal(boards({ ...azure, PACK_ADO_PAT: '' }), null);
+  assert.equal(boards({ ...azure, PACK_ADO_ORG: 'https://dev.azure.com/example' }), null);
+  const client = boards({ ...azure, PACK_ADO_TYPE: 'Issue' });
+  let response = Response.json({ id: 42 });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, 'https://dev.azure.com/contoso/QA%20Lab/_apis/wit/workitems/$Issue?api-version=7.1');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['content-type'], 'application/json-patch+json');
+    assert.equal(init.headers.authorization, 'Basic ' + Buffer.from(':fixture-only').toString('base64'));
+    assert.equal(init.redirect, 'error');
+    assert.deepEqual(JSON.parse(init.body), [
+      { op: 'add', path: '/fields/System.Title', value: 'Title' },
+      { op: 'add', path: '/fields/System.Description', value: '&lt;button&gt; &amp; text<br>next' },
+    ]);
+    return response;
+  });
+  const create = () => client.create('Title', '<button> & text\nnext');
+  assert.equal((await create()).id, 42);
+  response = new Response('login page');
+  await assert.rejects(create, /No work item ID/);
+  response = new Response('denied', { status: 403 });
+  await assert.rejects(create, /HTTP 403/);
+});
 
 test(
   'plan, report, hand off, claim a single retest and stop on pass or limit',
@@ -37,6 +65,8 @@ test(
     t.after(() => fixture.close());
     const target = `http://127.0.0.1:${fixture.address().port}/`;
     Object.assign(process.env, {
+      ...azure,
+      PACK_ADO_TYPE: 'Bug',
       DATABASE_URL: url.href,
       PACK_TARGETS: target,
       PACK_MODEL_URL: target + 'model',
@@ -106,5 +136,28 @@ test(
     await post(second + '/retest', { round: 1 });
     await wait(second, 'exhausted');
     await assert.rejects(post(second + '/retest', { round: 2 }), { status: 409 });
+
+    const fetchLocal = globalThis.fetch;
+    const posted = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url).startsWith(target)) return fetchLocal(url, init);
+      posted.push({ url, patch: JSON.parse(init.body) });
+      return Response.json({ id: 71 });
+    });
+    const studio = await campaigns('GET', '/api/studio');
+    assert.equal(studio.routes.ADO, 'contoso/QA Lab · Bug');
+    assert.ok(!JSON.stringify(studio).includes(azure.PACK_ADO_PAT));
+    fixed = false;
+    const third = 'campaigns/' + (await post('campaigns', { ...config, script, output: 'ADO' })).id;
+    const round = (await wait(third, 'waiting')).results[0];
+    assert.match(posted[0].url, /workitems\/\$Bug\?api-version=7.1$/);
+    assert.equal(posted[0].patch[1].path, '/fields/Microsoft.VSTS.TCM.ReproSteps');
+    assert.ok(posted[0].patch[1].value.includes(round.runId));
+    assert.equal(round.workItem.url, 'https://dev.azure.com/contoso/QA%20Lab/_workitems/edit/71');
+    assert.deepEqual(requests.at(-1).data.workItem, round.workItem);
+    fixed = true;
+    await post(third + '/ready', { round: 1 }, 'Bearer in');
+    await wait(third, 'passed');
+    assert.equal(posted.length, 1);
   },
 );
