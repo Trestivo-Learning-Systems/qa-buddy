@@ -249,6 +249,10 @@ async function startDesktop() {
     await api('record/stop', { id: state.id });
     return;
   }
+  const name = fields.namedItem('name');
+  if (!name.value.trim() || name.value === name.defaultValue || name.value === name.dataset.recordedName) {
+    name.value = name.dataset.recordedName = (app.label.trim() || app.target).slice(0, 80);
+  }
   renderRecording(state);
 }
 
@@ -608,6 +612,7 @@ document.addEventListener('click', async (event) => {
   if ('back' in data) return step(Number(data.back));
   if ('new' in data || 'copy' in data) {
     setup.reset();
+    delete fields.namedItem('name').dataset.recordedName;
     delivery.reset();
     configure();
     if (item) {

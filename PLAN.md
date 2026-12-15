@@ -19,6 +19,10 @@ Use PostgreSQL as the system of record. Keep the existing reporter contract and 
 
 Run the [verification commands](README.md#verification) against an isolated database. Check that a new installation runs without a model, a legacy import preserves counts, a failed check remains downloadable, a bad callback is rejected, concurrent callbacks claim one run, and unchanged failures stop at budget. Verify hosted adapters against designated sandbox accounts before enabling them for a team. Do not use real customer data in test scripts.
 
+## Local verification · 15 December 2026
+
+The [Flight log demo](docs/desktop.md#try-the-electron-demo) passed both standard and adversarial checks on macOS using Electron. The supervised run clicked Save, checked the renderer text and verified the screen with Tesseract. The saved round remained visible after a reload. Native macOS and Windows helpers compiled, with live native app validation still pending. Remote execution was tested with a second process on the same machine.
+
 ## Next iterations, in order
 
 1. **Broader learning:** version source evidence, compare approved expectations with observed changes, support authenticated fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.

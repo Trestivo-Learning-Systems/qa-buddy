@@ -42,6 +42,16 @@ With a separate Electron runtime installed, add this entry to the catalog array.
 
 Restart the API and refresh **Desktop**. Choose **Electron** and **Flight log (demo)**. Open a session, select **Save**, then record `see Saved`. If Tesseract is installed, record `ocr Saved` too. Finish and review the steps, choose JSON delivery and approve each step during replay. The window should start at **Ready** and change to **Saved**. Each launch uses a fresh temporary profile.
 
+### Verify the saved result
+
+Guided recordings use the application label as the campaign name unless you entered a custom name. To rename the campaign, go back to setup before running it. For the Flight log demo with OCR, check that the approved plan reads:
+
+```text
+click Save | see Saved | ocr Saved
+```
+
+With both coverage modes selected, expect **2 passed, 0 failed** in the first round. Refresh the results page to confirm the saved report still appears. Choose **Download JSON** and check the target (`app:flight-log`), approved steps and results. If only the OCR step fails, check Tesseract and its English language data on the runner.
+
 ## Execution and coverage
 
 | Mode | Behavior |
