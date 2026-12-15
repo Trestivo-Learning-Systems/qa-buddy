@@ -121,6 +121,7 @@ function overview(root, data, visible) {
     run.metadata?.environment,
     run.metadata?.build,
     run.metadata?.commit,
+    run.metadata?.planId?.startsWith('library-') && run.metadata.planId,
     run.metadata?.planVersion,
   ]
     .filter(Boolean)

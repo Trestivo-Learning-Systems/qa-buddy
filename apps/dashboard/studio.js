@@ -1,3 +1,4 @@
+import { expand } from './library.js';
 import { renderTestOptions, readTestOptions } from './breadth.js';
 import { mountKnowledge } from './knowledge.js';
 import { actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
@@ -407,13 +408,17 @@ async function finishDesktop() {
   }
   controls();
   $('#script').value = plan.script;
+  prepareReview();
+  autosave();
   $('#evidence').textContent = plan.evidence || 'Guided desktop session';
   location.hash = 'builder';
   step(1);
 }
 
 function step(index) {
+  $('#reopen').disabled = !['web', 'electron'].includes(fields.kind.value);
   if (index > 0) renderProfileSummary();
+  if (index === 1) void loadWorkflows();
   $('#error').hidden = true;
   document.querySelectorAll('#builder form').forEach((form, position) => (form.hidden = index !== position));
   document
@@ -623,6 +628,7 @@ function detail(item) {
     `<a href="#workspace">← Workspace</a><div class="row"><h1>${esc(item.name)}</h1>${badge(item.status)}</div>
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
+    ${item.release?.planId?.startsWith('library-') ? '<small>Saved test · ' + esc(item.release.planId) + '</small>' : ''}
     ${roundTrail(item)}
     ${decision(item)}
     ${item.testOptions && item.testOptions.browser && appCatalog().find((a) => a.target === item.target)?.kind === 'web' ? `<small>Test conditions · ${[item.testOptions.browser, item.testOptions.locale, item.testOptions.timezone, item.testOptions.network === 'none' ? '' : item.testOptions.network].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
@@ -681,7 +687,16 @@ async function render() {
   clearTimeout(timer);
   const request = ++version;
   const [route, id, parent] = location.hash.slice(1).split('/');
-  const view = ['builder', 'connections', 'desktop', 'reports', 'runs', 'detail', 'result'].includes(route)
+  const view = [
+    'library',
+    'builder',
+    'connections',
+    'desktop',
+    'reports',
+    'runs',
+    'detail',
+    'result',
+  ].includes(route)
     ? route
     : 'workspace';
   $('#error').hidden = true;
@@ -718,6 +733,7 @@ async function render() {
     if (first) configure();
     $('#health').textContent = '● Runner online';
     if (view === 'workspace') workspace(summary);
+    if (view === 'library') await loadLibrary();
     if (view === 'connections') connections();
     if (view === 'desktop' && !recording) desktopOptions();
     if (view === 'detail') detail(studio.campaigns.find((item) => item.id === id));
@@ -754,6 +770,210 @@ async function render() {
     $('#health').textContent = 'Check connection';
     showError(error);
   }
+}
+
+const editor = $('#script');
+const draftKey = 'qa-buddy-review-v1';
+let workflows = [];
+let library;
+function reviewData() {
+  const { docs, ...plan } = values();
+  return {
+    ...plan,
+    name: $('#testName').value.trim(),
+    script: editor.value,
+    parameters: $('#parameters').value,
+  };
+}
+function resolvedScript() {
+  if (!editor.value.includes('{{') && !$('#parameters').value.trim()) return editor.value;
+  return expand(editor.value, JSON.parse($('#parameters').value.trim() || '{}'));
+}
+function autosave() {
+  try {
+    if (
+      /fill [^=]*(password|passcode|passphrase|secret|api[ _-]?key|token|one.time code|otp|verification code)/i.test(
+        editor.value,
+      )
+    ) {
+      $('#saveStatus').textContent = 'Draft not saved. Use an authentication profile for credentials.';
+      return;
+    }
+    localStorage.setItem(draftKey, JSON.stringify(reviewData()));
+    $('#saveStatus').textContent = 'Draft saved in this browser';
+  } catch {
+    $('#saveStatus').textContent = 'Browser storage unavailable. Save to the library.';
+  }
+}
+function prepareReview(item) {
+  library = item?.revision ? { id: item.id, revision: item.revision } : undefined;
+  $('#testName').value = item?.name || fields.namedItem('name').value;
+  $('#parameters').value =
+    item?.parameters ?? (Object.keys(item?.data || {}).length ? JSON.stringify(item.data) : '');
+  $('#expectedText').value = '';
+  $('#libraryTools').open = Boolean($('#parameters').value);
+  $('#saveStatus').textContent = item?.revision ? 'Loaded revision ' + item.revision : '';
+}
+$('#review').addEventListener('input', autosave);
+$('#manual').onclick = () => {
+  if (!fields.namedItem('name').reportValidity()) return;
+  fields.source.value = 'docs';
+  fields.agent.value = 'Local';
+  controls();
+  if (!$('#testName').value) prepareReview();
+  $('#evidence').textContent = 'Manual review';
+  step(1);
+};
+$('#saveTest').onclick = async function () {
+  this.disabled = true;
+  try {
+    const item = reviewData();
+    const { parameters, ...plan } = item;
+    const { id, revision } = await api('library', { ...plan, data: JSON.parse(parameters.trim() || '{}') });
+    if (JSON.stringify(item) !== JSON.stringify(reviewData())) {
+      $('#saveStatus').textContent = 'Saved revision ' + revision + '. New edits remain in the draft.';
+      return;
+    }
+    library = { id, revision };
+    fields.agent.value = 'Local';
+    fields.source.value = 'docs';
+    controls();
+    $('#saveStatus').textContent = 'Saved ' + item.name + ' · revision ' + revision;
+    $('#error').hidden = true;
+  } catch (error) {
+    showError(error);
+  } finally {
+    this.disabled = false;
+  }
+};
+async function loadLibrary() {
+  const tests = await api('library');
+  function display() {
+    const query = $('#librarySearch').value.toLowerCase();
+    const seen = new Set();
+    const matches = tests.filter((test) => {
+      if (seen.has(test.id) && !$('#olderTests').checked) return false;
+      seen.add(test.id);
+      return [test.name, test.target, test.script].some((value) => value.toLowerCase().includes(query));
+    });
+    $('#savedTests').innerHTML = list(
+      matches.map(
+        (test) =>
+          `<article class="entry"><div class="grow"><strong>${esc(test.name)} · v${test.revision}</strong>
+      <small>${esc(test.target)} · ${esc(test.mode)} · ${date(test.saved)}</small>
+      <details><summary>Inspect steps</summary><pre>${esc(test.script)}</pre></details></div>
+      <button type="button">Open test</button></article>`,
+      ),
+      tests.length ? 'No matching tests.' : 'Save a test from Review to start your library.',
+    );
+    $('#savedTests')
+      .querySelectorAll('button')
+      .forEach((button, i) => (button.onclick = () => openBuilder(matches[i])));
+  }
+  $('#librarySearch').oninput = $('#olderTests').onchange = display;
+  display();
+  $('#restoreDraft').replaceChildren();
+  try {
+    const draft = JSON.parse(localStorage.getItem(draftKey));
+    if (draft) {
+      const button = document.createElement('button');
+      button.textContent = 'Restore draft · ' + draft.name;
+      button.onclick = () => openBuilder(draft);
+      const discard = document.createElement('button');
+      discard.textContent = 'Discard draft';
+      discard.className = 'light';
+      discard.onclick = () => {
+        localStorage.removeItem(draftKey);
+        $('#restoreDraft').replaceChildren();
+      };
+      $('#restoreDraft').append(button, discard);
+    }
+  } catch {
+    /* Browser storage is optional. */
+  }
+}
+async function loadWorkflows() {
+  const target = fields.target.value;
+  workflows = [];
+  $('#workflow').replaceChildren();
+  try {
+    const tests = await api('library');
+    if (fields.target.value !== target) return;
+    workflows = tests.filter((item) => item.target === target);
+    $('#workflow').replaceChildren(
+      ...workflows.map((item) => new Option(item.name + ' · v' + item.revision)),
+    );
+  } catch {
+    $('#workflow').replaceChildren(new Option('Library unavailable'));
+  }
+}
+function insertSteps(text) {
+  const before = editor.value.slice(0, editor.selectionStart).split('\n').at(-1).trimEnd();
+  const after = editor.value.slice(editor.selectionEnd).split('\n')[0].trimStart();
+  const separator = text.includes('\n') || /^\s*(as |edge:)/.test(text) ? '\n' : ' | ';
+  editor.setRangeText(
+    (before && !before.endsWith('|') ? separator : '') +
+      text +
+      (after && !after.startsWith('|') ? separator : ''),
+    editor.selectionStart,
+    editor.selectionEnd,
+    'end',
+  );
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  editor.focus();
+}
+$('#insertWorkflow').onclick = () => {
+  const item = workflows[$('#workflow').selectedIndex];
+  if (item) {
+    const text = expand(item.script, item.data);
+    if (text.includes('\n') || /^(as |edge:)/.test(text)) {
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+      insertSteps(text);
+    } else insertSteps(text);
+  }
+};
+$('#reopen').onclick = () => {
+  const text = $('#expectedText').value.trim();
+  if (!text || text.includes('|')) return showError(Error('Enter expected text without pipes.'));
+  insertSteps('reload | see ' + text);
+};
+
+function openBuilder(item) {
+  setup.reset();
+  editor.value = '';
+  prepareReview(item);
+  if (!item) $('#testName').value = '';
+  delete fields.namedItem('name').dataset.recordedName;
+  delivery.reset();
+  resetExtras(item);
+  configure();
+  if (item) {
+    const selected = appCatalog().find((a) => a.target === item.target);
+    if (!selected) return showError(Error('This target is no longer configured.'));
+    fields.kind.value = selected.kind;
+    configureTargets();
+    fields.execution.value = item.execution || 'unattended';
+    for (const key of ['name', 'target', 'mode', 'agent', 'source']) fields[key].value = item[key];
+    campaignProfileControls({ clear: true });
+    const missing = (item.profiles || []).filter(
+      (profile) => !setup.querySelector(`input[name="profiles"][value="${CSS.escape(profile)}"]`),
+    );
+    if (missing.length)
+      return showError(
+        Error(
+          `Cannot reuse this protected plan. These identities are no longer configured: ${missing.join(', ')}.`,
+        ),
+      );
+    for (const checkbox of setup.querySelectorAll('input[name="profiles"]'))
+      checkbox.checked = (item.profiles || []).includes(checkbox.value);
+    fields.agent.value = 'Local';
+    fields.source.value = 'docs';
+    editor.value = item.script;
+    $('#evidence').textContent = 'Reused from ' + item.name;
+    controls();
+  }
+  location.hash = 'builder';
+  step(item ? 1 : 0);
 }
 
 $('#desktopPath').onchange = desktopOptions;
@@ -809,21 +1029,24 @@ document.addEventListener('submit', async (event) => {
       if (JSON.stringify(input) !== JSON.stringify(values())) throw new Error('Setup changed. Draft again.');
       $('#evidence').textContent = plan.evidence;
       $('#script').value = plan.script;
+      prepareReview();
+      autosave();
       knowledge.preview(plan.script);
       step(1);
     } else if (event.target === $('#review')) {
       const input = values();
+      const script = resolvedScript();
       const preview = await api('coverage', {
-        script: $('#script').value,
+        script,
         mode: input.mode,
         target: input.target,
         profiles: input.profiles,
       });
       showCoverage($('#coveragePreview'), preview);
       $('#fixtureFields').hidden =
-        !/(?:^|[|:\n])\s*(?:click(?:-image)?|fill|upload) /i.test($('#script').value) && !studio.fixtureReady;
+        !/(?:^|[|:\n])\s*(?:click(?:-image)?|fill|upload) /i.test(script) && !studio.fixtureReady;
       const { count } = await api('learn/validate', {
-        script: $('#script').value,
+        script,
         mode: input.mode,
         target: input.target,
         profiles: input.profiles,
@@ -831,15 +1054,20 @@ document.addEventListener('submit', async (event) => {
       renderProfileSummary();
       $('#recap').textContent =
         `${input.name} · ${input.target} · ${input.mode} · ${count} scenario${count === 1 ? '' : 's'}`;
+      if (script !== resolvedScript()) throw Error('Steps changed. Review again.');
+      $('#resolvedSteps').textContent = script;
       step(2);
     } else {
       const { docs, ...input } = values();
+      const script = resolvedScript();
+      if (script !== $('#resolvedSteps').textContent) throw Error('Review the changed script again.');
       const item = await api('campaigns', {
         ...input,
         ...gateInputs(delivery),
+        library,
         fixture: routing.fixture.value,
         ...knowledge.payload(),
-        script: $('#script').value,
+        script,
         output: routing.output.value,
         limit: routing.loop.checked ? Number(routing.limit.value) : 1,
         repair: routing.loop.checked && routing.repair.checked,
@@ -867,38 +1095,7 @@ document.addEventListener('click', async (event) => {
   }
   if ('refresh' in data) return render();
   if ('back' in data) return step(Number(data.back));
-  if ('new' in data || 'copy' in data) {
-    setup.reset();
-    delete fields.namedItem('name').dataset.recordedName;
-    delivery.reset();
-    resetExtras(item);
-    configure();
-    if (item) {
-      const selected = appCatalog().find((a) => a.target === item.target);
-      if (!selected) return showError(Error('This target is no longer configured.'));
-      fields.kind.value = selected.kind;
-      configureTargets();
-      fields.execution.value = item.execution || 'unattended';
-      for (const key of ['name', 'target', 'mode', 'agent', 'source']) fields[key].value = item[key];
-      campaignProfileControls({ clear: true });
-      const missing = (item.profiles || []).filter(
-        (profile) => !setup.querySelector(`input[name="profiles"][value="${CSS.escape(profile)}"]`),
-      );
-      if (missing.length)
-        return showError(
-          Error(
-            `Cannot reuse this protected plan. These identities are no longer configured: ${missing.join(', ')}.`,
-          ),
-        );
-      for (const checkbox of setup.querySelectorAll('input[name="profiles"]'))
-        checkbox.checked = (item.profiles || []).includes(checkbox.value);
-      $('#script').value = item.script;
-      $('#evidence').textContent = 'Reused from ' + item.name;
-      controls();
-    }
-    location.hash = 'builder';
-    step(item ? 1 : 0);
-  }
+  if ('new' in data || 'copy' in data) return openBuilder(item);
   if (data.desktopAction) {
     button.disabled = true;
     try {

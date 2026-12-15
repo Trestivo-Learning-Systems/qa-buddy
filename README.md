@@ -22,6 +22,16 @@ Existing installations can keep their PostgreSQL database and Docker volume. Con
 
 Use an isolated test tenant and keep the dashboard on loopback. Start with local JSON. Opt into [replay controls and managed test data](docs/beta.md#repeat-tests-with-disposable-data) before repeating workflows that create records. Configure [scheduled private briefings](docs/beta.md#scheduled-local-briefs) on the runner if needed.
 
+## Test library
+
+Choose **New campaign → Write or edit steps** or draft with an optional planner. In Review, enter a library name and choose **Save to library**. The same name and target append a PostgreSQL revision. The latest edited review draft is also recoverable in this browser. Use synthetic data only. Discard a draft from the library when finished.
+
+Open **Test library → Open test** to review and run without discovery, a model or an API key. Earlier revisions remain selectable. Each revision stores the script, target, identity references, execution mode, coverage, browser conditions and test data. Delivery, build details and reset policy are chosen per campaign. Exact replays carry a library revision ID in campaign and run reports. Changes to resolved steps or conditions produce an independent plan unless saved again.
+
+Under **Reusable steps and test data**, insert a same-target workflow as a copy. A single ordinary scenario joins the current line. Multiple scenarios and role or edge scenarios append as separate lines. Later revisions never silently alter earlier scripts. For example, use `click {{control}} | see $13.75` with `{"control":"Add to cart"}`. Inspect **Steps to run** before running. Use `{{caseId}}` for a fresh round identifier and managed fixtures for cleanup. **Insert reload and verify** adds a refresh and visible-text check for web or Electron. Add navigation steps explicitly when reopening a record requires more than a refresh.
+
+Run `node scripts/library-check.mjs` against a disposable local demo installation to exercise draft recovery, versioning and repeated browser execution.
+
 ## Quality reports
 
 Open [Reports](http://127.0.0.1:4175/#reports) for the current campaign queue, daily results, pass rate versus the previous period, results by role, recurring failures, flaky passes and slow checks. Open a run to inspect its previous result, individual attempts, campaign steps and evidence. Export an offline HTML briefing, print to PDF, download CSV or JSON, or use JUnit XML for a single run.
@@ -64,7 +74,7 @@ Open **Connections → Authentication profiles**. Try the built-in Coffee staff 
 Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Connections** after changes. Server settings control the available choices; configured means settings are present, not that credentials have been tested. The local planner, demo and JSON need no service credentials.
 
 1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Or paste/import up to 16,000 characters of text or Markdown. Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
-2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, eight steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
+2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, 24 steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
 3. **Choose coverage.** Standard uses normal clicks. Adversarial uses Enter for named controls and checks narrow rendering in Chromium and Electron. Native windows retain their size. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice.
 4. **Deliver.** JSON is always stored. Select a tracker separately to create a campaign issue with the target, identifiers, steps and errors. Later rounds append evidence to that issue. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
 

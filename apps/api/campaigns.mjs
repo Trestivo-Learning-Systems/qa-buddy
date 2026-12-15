@@ -1,3 +1,4 @@
+import { replayId } from './library.mjs';
 import { requireValid, send } from './http.mjs';
 import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
@@ -515,6 +516,10 @@ export async function campaigns(method, path, input, authorization) {
       requireValid(!repair || (repairReady && limit > 1), 'Configure repair and allow retests.');
       const campaignSettings = settings(input);
       const release = releaseSettings(input);
+      if (input.library) {
+        release.planId = await replayId(client, input.library, campaignSettings, script);
+        release.planVersion = null;
+      }
       const fixture = fixturePolicy({ ...input, profiles: campaignSettings.profiles });
       const knowledge = await verifyKnowledge({
         target: campaignSettings.target,

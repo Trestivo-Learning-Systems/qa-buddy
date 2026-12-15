@@ -36,6 +36,7 @@ const server = createServer(async (req, res) => {
     if (
       [
         '/studio.js',
+        '/library.js',
         '/style.css',
         '/reports.js',
         '/reports.css',

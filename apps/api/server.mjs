@@ -1,3 +1,4 @@
+import { saveTest, listTests } from './library.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { learnSystem, approveKnowledge, getKnowledge } from './knowledge.mjs';
@@ -43,7 +44,9 @@ const server = createServer(async (req, res) => {
       return json(res, 403, { error: 'Use the local dashboard.' });
     if (path === '/api/knowledge/get' && req.method === 'GET')
       return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
+    if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
     const actions = new Map([
+      ['/api/library', saveTest],
       ['/api/knowledge/learn', learnSystem],
       ['/api/knowledge/get', getKnowledge],
       ['/api/knowledge/approve', approveKnowledge],

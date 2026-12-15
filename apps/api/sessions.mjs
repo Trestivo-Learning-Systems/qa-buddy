@@ -403,8 +403,8 @@ export async function record(action, input) {
       const step = input.step;
       checkStep(step, lookup(target).public);
       requireValid(
-        steps.length < 7 || (steps.length === 7 && assertion.test(step)),
-        'Finish with an assertion within eight steps.',
+        steps.length < 23 || (steps.length === 23 && assertion.test(step)),
+        'Finish with an assertion within 24 steps.',
       );
       await driver.step(step);
       steps.push(step);

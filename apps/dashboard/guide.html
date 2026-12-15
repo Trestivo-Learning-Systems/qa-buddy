@@ -189,10 +189,16 @@ as reader: edge: absent Manage team</pre>
       </ul>
     </details>
     <details>
+      <summary>Test library · save, edit and replay without AI</summary>
+      <p>Choose New campaign and Write or edit steps, or draft checks with a planner. In Review, name the test and choose Save to library. Saving the same name for the same target adds a revision.</p>
+      <p>Open Test library to search, restore the latest browser draft or choose an earlier revision. Open test goes straight to Review. Under Reusable steps and test data, insert a saved workflow or supply synthetic data such as {"customer":"Demo"} for {{customer}}. Insert reload and verify checks visible text after refresh.</p>
+      <p>Inspect Steps to run before starting. Choose the appropriate reset policy each time. Browser drafts, library data and reports can contain entered text. Keep credentials in authentication profiles.</p>
+    </details>
+    <details>
       <summary>Write checks · syntax and coverage</summary>
       <p>
         Write one scenario per line. Separate steps with | and end with see, absent or available. Use at most
-        16 scenarios, 8 steps per scenario, 250 characters per step and 12,000 characters overall.
+        16 scenarios, 24 steps per scenario, 250 characters per step and 12,000 characters overall.
       </p>
       <pre>
 available Add to cart

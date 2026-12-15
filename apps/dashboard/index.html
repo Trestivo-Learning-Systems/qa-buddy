@@ -17,8 +17,8 @@
         <span><span class="brand-prefix">JCA</span> QA Buddy</span>
       </a>
       <nav>
-        <a href="#workspace">Workspace</a><a href="#reports">Reports</a><a href="#runs">Run history</a
-        ><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
+        <a href="#workspace">Workspace</a><a href="#library">Test library</a><a href="#reports">Reports</a
+        ><a href="#runs">Run history</a><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
         <button id="help" aria-haspopup="dialog">Guide</button>
       </nav>
       <span id="health">Connecting…</span>
@@ -237,6 +237,17 @@
         </p>
       </article>
     </section>
+    <section id="library" hidden>
+      <h1>Test library</h1>
+      <p>Open a revision for local review and replay. No discovery or model required.</p>
+      <button data-new>New test</button>
+      <div id="restoreDraft"></div>
+      <label
+        >Find a test<input type="search" id="librarySearch" placeholder="Name, application or step"
+      /></label>
+      <label><input type="checkbox" id="olderTests" /> Include earlier revisions</label>
+      <div id="savedTests"></div>
+    </section>
     <section id="builder" hidden>
       <a href="#workspace">← Workspace</a>
       <h1>New campaign</h1>
@@ -294,7 +305,10 @@
         >
         <p>Standard uses clicks. Adversarial uses Enter and checks narrow browser and Electron layouts.</p>
         <div id="testOptions"></div>
-        <div class="actions"><button>Draft checks →</button></div>
+        <div class="actions">
+          <button>Draft checks →</button
+          ><button type="button" class="light" id="manual">Write or edit steps</button>
+        </div>
       </form>
       <form id="review" class="card" hidden>
         <h2>Review the scenarios</h2>
@@ -309,6 +323,31 @@
           >Join steps with | and finish with see, absent, available, ocr or image. Start a line with edge: to
           run it only in adversarial coverage. Each scenario starts fresh.</small
         >
+        <details class="knowledge-card" id="libraryTools">
+          <summary>Reusable steps and test data</summary>
+          <label>Saved workflow for this target<select id="workflow"></select></label>
+          <button type="button" id="insertWorkflow" class="light">Insert at cursor</button>
+          <button type="button" id="reopen" class="light">Insert reload and verify</button>
+          <label>Expected text after reopening<input id="expectedText" maxlength="240" /></label>
+          <label
+            >Test data (JSON)<textarea
+              id="parameters"
+              rows="2"
+              placeholder='{"customer":"Demo Customer"}'
+            ></textarea>
+          </label>
+          <small
+            >Use {{customer}} in steps and supply synthetic text values here. Leave {{caseId}} for the
+            runner.</small
+          >
+        </details>
+        <label>Library name<input id="testName" maxlength="80" /></label>
+        <button type="button" class="light" id="saveTest">Save to library</button>
+        <small id="saveStatus" role="status"></small>
+        <small
+          >Same name and target adds a revision. Review drafts autosave in this browser. Use synthetic data
+          only.</small
+        >
         <div id="knowledgeReview"></div>
         <div class="auth-review" id="reviewAuth" hidden></div>
         <details>
@@ -319,9 +358,10 @@ click Add to cart | see $13.75
 edge: fill Quantity = 0 | click Apply | see Invalid quantity
 reload | absent Loading
 api GET /api/items | status 200
-upload Evidence = sample.pdf | see Ready</pre>
+upload Evidence = sample.pdf | see Ready</pre
+          >
           Use exact button/link names and input labels. The first matching button or link wins. Up to 16
-          scenarios, 8 steps each.
+          scenarios, 24 steps each.
         </details>
         <div class="actions">
           <button type="button" class="light" data-back="0">Back</button><button>Choose delivery →</button>
@@ -362,6 +402,10 @@ upload Evidence = sample.pdf | see Ready</pre>
           >
         </details>
         <p class="auth-review" id="deliveryAuth" hidden></p>
+        <details>
+          <summary>Steps to run</summary>
+          <pre id="resolvedSteps"></pre>
+        </details>
         <div id="fixtureFields" hidden>
           <label
             >Test data<select name="fixture">
@@ -408,8 +452,8 @@ upload Evidence = sample.pdf | see Ready</pre>
   </main>
   <footer>
     <a href="https://www.jamescloudadvisory.com/"
-      ><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James Cloud
-      Advisory</a
+      ><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James
+      Cloud Advisory</a
     >
     <a href="https://www.trestivo.com/"
       ><img src="/trestivo-mark.svg" height="24" alt="" /> Explore Trestivo ↗</a
