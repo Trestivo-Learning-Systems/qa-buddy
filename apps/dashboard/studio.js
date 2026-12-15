@@ -1,3 +1,5 @@
+import { mountAdvisor } from './advisor.js';
+import { latestTests } from './gaps.js';
 import { expand } from './library.js';
 import { renderTestOptions, readTestOptions } from './breadth.js';
 import { mountKnowledge } from './knowledge.js';
@@ -416,6 +418,7 @@ async function finishDesktop() {
 }
 
 function step(index) {
+  scheduleAdvisor();
   $('#reopen').disabled = !['web', 'electron'].includes(fields.kind.value);
   if (index > 0) renderProfileSummary();
   if (index === 1) void loadWorkflows();
@@ -629,7 +632,7 @@ function detail(item) {
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
     ${item.release?.planId?.startsWith('library-') ? '<small>Saved test · ' + esc(item.release.planId) + '</small>' : ''}
-    ${roundTrail(item)}
+    ${roundTrail(item)}<div id="detailGaps"></div>
     ${decision(item)}
     ${item.testOptions && item.testOptions.browser && appCatalog().find((a) => a.target === item.target)?.kind === 'web' ? `<small>Test conditions · ${[item.testOptions.browser, item.testOptions.locale, item.testOptions.timezone, item.testOptions.network === 'none' ? '' : item.testOptions.network].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
     ${item.knowledge?.requirements?.length ? `<details><summary>Requirements · ${item.knowledge.requirements.filter((r) => r.checks.length).length} of ${item.knowledge.requirements.length} linked</summary><p>Text matches from the approved plan. Inspect the run to verify each outcome.</p>${item.knowledge.requirements.map((r) => `<p><strong>${esc(r.requirement)}</strong><small>${r.checks.map((c) => esc(c.title)).join(' · ') || 'No linked check'}</small></p>`).join('')}</details>` : ''}
@@ -719,7 +722,32 @@ async function render() {
             import('./run.js'),
             api('runs/' + encodeURIComponent(decodeURIComponent(id))),
           ]);
-          if (request === version) renderRun(root, data, parent);
+          if (request === version) {
+            // Baseline changes rebuild the report. Keep the test assistant outside that subtree.
+            const report = document.createElement('div');
+            root.append(report);
+            renderRun(report, data, parent);
+            if (data.campaign) {
+              const [current, tests] = await Promise.all([
+                api('studio'),
+                api('library').catch(() => catalogTests),
+              ]);
+              if (request !== version) return;
+              const firstVisit = !studio;
+              studio = current;
+              catalogTests = tests;
+              if (firstVisit) configure();
+              const item = current.campaigns.find((c) => c.id === data.campaign.id);
+              const result = item?.results.find((r) => r.runId === data.run.id);
+              if (result) {
+                reportContext = { item, result };
+                const host = document.createElement('div');
+                host.id = 'resultGaps';
+                root.prepend(host);
+                refreshAdvisor();
+              }
+            }
+          }
         }
         if (request === version) $('#health').textContent = '● Runner online';
       } finally {
@@ -732,12 +760,20 @@ async function render() {
     const first = !studio;
     studio = data;
     if (first) configure();
+    if (first && view !== 'library')
+      void api('library')
+        .then((tests) => {
+          catalogTests = tests;
+          refreshAdvisor();
+        })
+        .catch(() => {});
     $('#health').textContent = '● Runner online';
     if (view === 'workspace') workspace(summary);
     if (view === 'library') await loadLibrary();
     if (view === 'connections') connections();
     if (view === 'desktop' && !recording) desktopOptions();
     if (view === 'detail') detail(studio.campaigns.find((item) => item.id === id));
+    if (request === version) refreshAdvisor();
     if (view === 'runs') {
       const [runs, flakes] = await Promise.all([api('runs?limit=50'), api('flakes')]);
       $('#history').innerHTML = list(
@@ -836,6 +872,7 @@ $('#saveTest').onclick = async function () {
       return;
     }
     library = { id, revision };
+    void loadWorkflows();
     fields.agent.value = 'Local';
     fields.source.value = 'docs';
     controls();
@@ -849,6 +886,16 @@ $('#saveTest').onclick = async function () {
 };
 async function loadLibrary() {
   const tests = await api('library');
+  catalogTests = tests;
+  const latest = latestTests(tests);
+  const selector = $('#analyzeTest');
+  selector.parentElement.hidden = !latest.length;
+  selector.replaceChildren(...latest.map((item) => new Option(item.name + ' · ' + item.target, item.id)));
+  librarySelection = latest[0];
+  selector.onchange = () => {
+    librarySelection = latest[selector.selectedIndex];
+    refreshAdvisor();
+  };
   function display() {
     const query = $('#librarySearch').value.toLowerCase();
     const seen = new Set();
@@ -900,6 +947,8 @@ async function loadWorkflows() {
   try {
     const tests = await api('library');
     if (fields.target.value !== target) return;
+    catalogTests = tests;
+    scheduleAdvisor();
     workflows = tests.filter((item) => item.target === target);
     $('#workflow').replaceChildren(
       ...workflows.map((item) => new Option(item.name + ' · v' + item.revision)),
@@ -940,6 +989,7 @@ $('#reopen').onclick = () => {
 };
 
 function openBuilder(item) {
+  advisor.reset();
   setup.reset();
   editor.value = '';
   prepareReview(item);
@@ -975,7 +1025,112 @@ function openBuilder(item) {
   }
   location.hash = 'builder';
   step(item ? 1 : 0);
+  return true;
 }
+
+let catalogTests = [];
+let librarySelection;
+let reportContext;
+const advisor = mountAdvisor({
+  api,
+  async supervise(token, approve) {
+    await api('supervise', { token, approve });
+    await render();
+  },
+  async apply(context, proposal, current) {
+    if (/[\r\n]/.test(proposal)) throw Error('Add one scenario at a time.');
+    if (context.mode === 'standard' && /^(as [\w.-]+:\s*)?edge:/.test(proposal))
+      throw Error('Choose both or adversarial coverage before adding an edge scenario.');
+    const input = context.item || values();
+    if (!context.item && (input.target !== context.target || resolvedScript() !== context.script))
+      throw Error('The draft changed. Check the current steps before adding this scenario.');
+    if (context.script.split('\n').some((line) => line.trim() === proposal))
+      throw Error('That scenario is already in the plan.');
+    const script = [context.script.trim(), proposal].filter(Boolean).join('\n');
+    const original = editor.value;
+    const hash = location.hash;
+    if (script.length > 12000 || [context.item?.script ?? original, proposal].join('\n').length > 12000)
+      throw Error('This plan exceeds the script limit. Start a separate test.');
+    await api('coverage', { script, mode: input.mode, target: input.target, profiles: input.profiles });
+    if (
+      !current() ||
+      hash !== location.hash ||
+      original !== editor.value ||
+      (!context.item && JSON.stringify(input) !== JSON.stringify(values()))
+    )
+      throw Error('The test changed. Review your suggestion again.');
+    if (context.item) {
+      if (!openBuilder(context.item))
+        throw Error('Check the target and identities before reusing this test.');
+    } else if (!$('#setup').hidden) {
+      $('#manual').click();
+      if (!$('#setup').hidden) throw Error('Complete setup first.');
+    } else step(1);
+    editor.value = [editor.value.trim(), proposal].filter(Boolean).join('\n');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    editor.focus();
+  },
+});
+function refreshAdvisor() {
+  if (!studio) return;
+  const [route, id] = location.hash.slice(1).split('/');
+  let context, host;
+  if (route === 'builder') {
+    const input = values();
+    let script = editor.value;
+    try {
+      script = resolvedScript();
+    } catch {
+      /* A draft can have incomplete data. */
+    }
+    context = {
+      ...input,
+      script,
+      key: 'draft:' + input.target,
+      phase: !$('#setup').hidden ? 'Setup' : !$('#review').hidden ? 'Review' : 'Delivery',
+    };
+    host = $('#builderGaps');
+  } else {
+    const item =
+      route === 'detail'
+        ? studio.campaigns.find((test) => test.id === id)
+        : route === 'library'
+          ? librarySelection
+          : route === 'result'
+            ? reportContext?.item
+            : null;
+    if (!item) return advisor.update(null);
+    const result = route === 'result' ? reportContext.result : item.results?.at(-1);
+    context = {
+      item,
+      key: route + ':' + (id || item.id),
+      target: item.target,
+      profiles: item.profiles,
+      name: item.name,
+      phase:
+        route === 'library'
+          ? 'Library · v' + item.revision
+          : route === 'result'
+            ? 'Round ' + result.round
+            : item.status,
+      kind: appCatalog().find((app) => app.target === item.target)?.kind,
+      mode: item.mode,
+      result,
+      pending: route === 'detail' && studio.pending?.campaign === item.id ? studio.pending : null,
+      script: item.revision ? expand(item.script, item.data) : item.script,
+      docs: item.knowledge?.requirements?.map((entry) => entry.requirement).join('\n') || '',
+    };
+    host = $('#' + route + 'Gaps');
+  }
+  advisor.update({ ...context, campaigns: studio.campaigns, library: catalogTests }, host, studio.providers);
+}
+let refreshTimer;
+function scheduleAdvisor() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshAdvisor, 150);
+}
+$('#builder').addEventListener('input', scheduleAdvisor);
+$('#builder').addEventListener('change', scheduleAdvisor);
 
 $('#desktopPath').onchange = desktopOptions;
 $('#desktopProfile').onchange = desktopOptions;
@@ -1283,6 +1438,8 @@ document.addEventListener('click', async (event) => {
   }
 });
 window.onhashchange = () => {
+  advisor.update(null);
+  reportContext = null;
   if (location.hash !== '#desktop') abandon();
   window.scrollTo(0, 0);
   render();

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/beta.css" />
   <link rel="stylesheet" href="/knowledge.css" />
   <link rel="stylesheet" href="/breadth.css" />
+  <link rel="stylesheet" href="/advisor.css" />
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
@@ -246,6 +247,8 @@
         >Find a test<input type="search" id="librarySearch" placeholder="Name, application or step"
       /></label>
       <label><input type="checkbox" id="olderTests" /> Include earlier revisions</label>
+      <label hidden>Analyze saved test<select id="analyzeTest"></select></label>
+      <div id="libraryGaps"></div>
       <div id="savedTests"></div>
     </section>
     <section id="builder" hidden>
@@ -254,6 +257,7 @@
       <div class="steps">
         <span>01 &nbsp; Learn</span><span>02 &nbsp; Review</span><span>03 &nbsp; Delivery</span>
       </div>
+      <div id="builderGaps"></div>
       <form id="setup" class="card">
         <h2>What should QA Buddy test?</h2>
         <label
@@ -458,6 +462,52 @@ upload Evidence = sample.pdf | see Ready</pre
     <section id="detail" hidden></section>
     <section id="result" hidden></section>
   </main>
+  <aside id="advisor" class="card" aria-label="Test assistant" hidden>
+    <div class="advisorHead">
+      <h2>Test assistant</h2>
+      <button class="light" id="closeAdvisor">Close</button>
+    </div>
+    <small id="advisorPhase"></small>
+    <div id="liveStep"></div>
+    <label
+      >Assistant<select id="advisorProvider">
+        <option value="Local">Local · rules, no AI</option>
+      </select></label
+    >
+    <small
+      >Choosing a model sends your question, recent chat with that provider and the context below when you
+      ask. Keep secrets out.</small
+    >
+    <details id="shareContext">
+      <summary>Review shared context</summary>
+      <pre id="sharedText"></pre>
+    </details>
+    <div id="conversation" role="log"></div>
+    <form id="askForm">
+      <label
+        >Ask about this test<textarea
+          id="question"
+          rows="2"
+          maxlength="2000"
+          required
+          placeholder="What is the highest risk we missed?"
+        ></textarea>
+      </label>
+      <button id="askTest">Ask</button>
+      <button type="button" class="light" id="clearAdvisor">Clear chat</button>
+    </form>
+    <small role="status" id="advisorNotice"></small>
+    <label
+      >Proposed scenario<textarea
+        id="proposal"
+        rows="3"
+        maxlength="12000"
+        placeholder="Edit or enter one scenario"
+      ></textarea>
+    </label>
+    <small>Changes go to Review. Active runs and saved revisions stay unchanged.</small>
+    <button id="applyProposal">Add to review draft</button>
+  </aside>
   <footer>
     <a href="https://www.jamescloudadvisory.com/"
       ><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James

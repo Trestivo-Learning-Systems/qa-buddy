@@ -37,6 +37,9 @@ const server = createServer(async (req, res) => {
       [
         '/studio.js',
         '/library.js',
+        '/gaps.js',
+        '/advisor.js',
+        '/advisor.css',
         '/style.css',
         '/reports.js',
         '/reports.css',

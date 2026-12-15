@@ -40,6 +40,16 @@ When a click or fill label disappears, the runner can use a unique equivalent la
 
 To test with a disposable installation, start the API with `PACK_TARGETS=http://127.0.0.1:4577/` and run `node scripts/healing-check.mjs`. The test serves its own temporary application and includes deliberate failures.
 
+## Testing gaps and the test assistant
+
+**Testing gaps** automatically ranks up to five potential omissions in the selected library test, draft, campaign or linked run. Check missing role coverage, previously failing scenarios, unmatched requirements, transaction totals, duplicate submissions, persistence, input validation and untested controls. Saved scenarios come from the latest revisions for the same target and identities. The ranking uses local rules and text matching. A suggestion may already be covered indirectly, and an empty list does not prove complete coverage.
+
+Choose **Review** to inspect reusable steps or **Discuss** to ask about a risk. **Ask AI** opens the assistant at any stage. Local mode works offline with gap explanations, status and pending-step questions, or an explicit instruction such as `Add: available Add to cart`. For open-ended questions, select a configured model. Check **Review shared context** before asking. The provider receives your question, recent conversation with that provider and the displayed context. Fill values and upload paths in steps are masked, but labels and expected text can still contain sensitive information. Use synthetic data.
+
+Edit the proposed scenario and add it to Review. The assistant never executes a proposal. During a supervised campaign you can approve the pending step or abort the run yourself. A suggestion from a saved test, running campaign or report opens a new review draft, preserving the original and its results.
+
+For the browser integration check, start a disposable demo instance with `AI_GATEWAY_PORT=4576` on the API, then run `node scripts/advisor-check.mjs`. The check starts a mock model on that port.
+
 ## Quality reports
 
 Open [Reports](http://127.0.0.1:4175/#reports) for the current campaign queue, daily results, pass rate versus the previous period, results by role, recurring failures, flaky passes and slow checks. Open a run to inspect its previous result, individual attempts, campaign steps and evidence. Export an offline HTML briefing, print to PDF, download CSV or JSON, or use JUnit XML for a single run.

@@ -1,0 +1,94 @@
+.gapBox {
+  margin: 18px 0;
+  padding: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gapHeader,
+.gapRow,
+#advisor .advisorHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+.gapHeader h2,
+#advisor h2 {
+  margin: 0;
+}
+.gapRow {
+  border-top: 1px solid #dae5e5;
+  padding: 14px 0;
+  margin-top: 10px;
+}
+.gapRow small,
+.gapRow code,
+#advisor small,
+#liveStep strong {
+  display: block;
+  margin: 5px 0;
+  line-height: 1.45;
+}
+.gapRow code {
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.gapBox button,
+#advisor button {
+  font-size: 14px;
+  padding: 9px 12px;
+  flex-shrink: 0;
+}
+#advisor {
+  position: fixed;
+  z-index: 100;
+  right: 14px;
+  bottom: 14px;
+  width: min(440px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  box-shadow: 0 12px 60px #12324a38;
+  padding: 20px;
+  margin: 0;
+  background: white;
+}
+#advisor textarea,
+#advisor select {
+  margin: 4px 0;
+  width: 100%;
+  min-width: 0;
+}
+#advisor label {
+  margin: 10px 0;
+}
+#advisor pre,
+#conversation {
+  max-height: 23vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+#conversation p,
+#liveStep:not(:empty) {
+  padding: 12px;
+  background: #ebf5f3;
+  border-radius: 10px;
+}
+#advisorNotice {
+  color: #83431b;
+}
+@media (max-width: 520px) {
+  .gapRow {
+    align-items: start;
+    flex-direction: column;
+  }
+  .gapBox {
+    padding: 12px;
+  }
+}
+@media print {
+  #advisor,
+  .gapBox {
+    display: none !important;
+  }
+}
