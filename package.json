@@ -11,6 +11,10 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "setup:local": "node scripts/init-local.mjs",
+    "predb:up": "npm run setup:local",
+    "release:check": "node scripts/check-release.mjs",
+    "prepack": "node -e \"throw Error('Private app: use npm run release:check for a checked Git source archive.')\"",
     "db:up": "docker compose up -d --wait postgres",
     "db:import": "node --env-file-if-exists=.env scripts/import-sqlite.mjs",
     "start:app": "node --env-file-if-exists=.env apps/demo-app/server.mjs",

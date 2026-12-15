@@ -1,5 +1,8 @@
 import pg from 'pg';
 
+if (!process.env.DATABASE_URL && !process.env.PACK_DB_PASSWORD)
+  throw Error('Run npm run db:up for a new installation or configure your existing PostgreSQL credentials.');
+
 export const db = new pg.Pool(
   process.env.DATABASE_URL
     ? { connectionString: process.env.DATABASE_URL }
@@ -8,7 +11,7 @@ export const db = new pg.Pool(
         port: 55475,
         user: 'pack',
         database: 'pack',
-        password: process.env.PACK_DB_PASSWORD || 'pack-local',
+        password: process.env.PACK_DB_PASSWORD,
       },
 );
 

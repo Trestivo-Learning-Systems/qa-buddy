@@ -12,7 +12,7 @@ Set these variables in your local .env or server environment. Use names, not URL
 PACK_ADO_ORG=contoso
 PACK_ADO_PROJECT="Storefront QA"
 PACK_ADO_TYPE=Bug
-PACK_ADO_PAT=replace-with-your-secret
+PACK_ADO_PAT=
 ```
 
 Use **Bug** for projects with a Bug type, **Issue** for Basic, or another supported type. QA Buddy fills the title and Bug Repro Steps (Description for other types). A process requiring additional custom fields needs an adapter change. Restart the server and refresh **Connections → Reporting & repair**. Configured means the settings are present; no test item is created automatically.

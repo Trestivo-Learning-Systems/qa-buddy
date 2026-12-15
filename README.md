@@ -14,7 +14,7 @@ Read the circles from left to right. Each one represents a round. In this exampl
 
 **[MIT License](LICENSE) · © 2026 Trestivo Learning Systems LLC d/b/a James Cloud Advisory.** Commercial use, modification, redistribution and resale are permitted free of charge. Include the copyright and permission notices in all copies or substantial portions of the software.
 
-Existing installations can keep their PostgreSQL database, Docker volume and `PACK_*` environment variables. The sample storefront retains its Pack Coffee Co. name so saved test plans continue to work.
+Existing installations can keep their PostgreSQL database and Docker volume. Configure the current database password in `PACK_DB_PASSWORD` or supply `DATABASE_URL` before upgrading. The sample storefront retains its Pack Coffee Co. name so saved test plans continue to work.
 
 ## Start locally
 
@@ -30,6 +30,10 @@ npm run install:browsers
 npm run db:up      # PostgreSQL 17, loopback port 55475, named volume
 npm run dev        # demo :4173, API :4174, dashboard :4175
 ```
+
+On a new Compose installation, `db:up` first runs `npm run setup:local`. It generates independent random values for `PACK_DB_PASSWORD` and `PACK_AUTH_STATE_KEY` in the private local `.env` file. Existing values are preserved. For an external database, set `DATABASE_URL` and run `npm run setup:local` to prepare the local state key. Keep encrypted backups of your configuration. The example settings contain no usable credentials.
+
+**Existing Compose volumes** retain the original database password. To retire the previous shared development password, use `docker exec -it <postgres-container> psql -U pack -d pack` and enter `\password pack` at the prompt. Store the same new password in your private `.env`, then restart Compose and the API. Never change the state key unless you are ready to verify all saved browser sessions again.
 
 Open [Workspace](http://127.0.0.1:4175). Choose **New campaign → Explore page → Draft checks**. Inspect the suggested storefront checks, choose **Delivery → JSON**, then run. Each round links to per-check results. Download the campaign JSON or reuse its approved plan. Run history also includes standalone Playwright reports.
 
@@ -91,6 +95,10 @@ curl --fail-with-body -X POST "http://127.0.0.1:4174/api/campaigns/$CAMPAIGN_ID/
 A 200 claims a run; inspect `GET /api/campaigns/:id` for results. Missing/invalid token returns 401; stale, duplicate or busy requests return 409. Retry only a busy runner while the same round remains waiting. API restart preserves waiting campaigns and marks interrupted tests/reporting as errors. Verify any pending tracker delivery before reusing a plan.
 
 Run a single local API per database. The dashboard and manual controls assume a trusted local user. For remote CI set `PACK_CALLBACK_BASE_URL` to the HTTPS origin of a restricted reverse proxy forwarding **only** POST `/api/campaigns/:uuid/ready` to the API with loopback Host and Authorization preserved. Keep the dashboard and other API paths private. Use trusted test environments: the browser restricts cross-origin requests and disables service workers and WebSockets, so apps relying on those may need a test proxy. Browser routing is not a network isolation boundary.
+
+## Source release checks
+
+Run `npm run release:check` on a clean commit with Git and Gitleaks 8.30.1 installed. It checks committed paths and configuration, scans a Git source archive and writes the checked ZIP under `artifacts/` only after a successful scan. Distribute that ZIP. Never distribute a working directory, a local database, saved browser state or a runner configuration. The private project blocks npm packaging. The Release safety workflow repeats the check on pull requests to main, main pushes and tags. Review the result before publishing. Separate manually uploaded assets need their own inspection.
 
 ## Verification
 

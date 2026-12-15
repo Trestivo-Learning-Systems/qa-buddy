@@ -17,7 +17,6 @@ test('password authentication validates a role and redacts invalid credential er
   const password = 'not-for-output-47';
   const username = 'admin-fixture';
   process.chdir(folder);
-  process.env.PACK_AUTH_STATE_KEY = '17'.repeat(32);
   process.env.PACK_AUTH_FIXTURE_USER = username;
   process.env.PACK_AUTH_FIXTURE_PASSWORD = password;
   const server = createServer(async (req, res) => {
@@ -67,7 +66,6 @@ test('password authentication validates a role and redacts invalid credential er
     await rm(folder, { recursive: true, force: true });
     delete process.env.PACK_AUTH_FIXTURE_USER;
     delete process.env.PACK_AUTH_FIXTURE_PASSWORD;
-    delete process.env.PACK_AUTH_STATE_KEY;
   });
 
   const browser = await chromium.launch();

@@ -3,7 +3,7 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: pack
-      POSTGRES_PASSWORD: ${PACK_DB_PASSWORD:-pack-local}
+      POSTGRES_PASSWORD: ${PACK_DB_PASSWORD:?Run npm run setup:local first}
       POSTGRES_DB: pack
     ports:
       - "127.0.0.1:55475:5432"

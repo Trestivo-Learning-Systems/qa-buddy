@@ -11,3 +11,17 @@ infra/windows/agent/bin/
 infra/windows/agent/obj/
 .playwright-cli/
 artifacts/
+# Local secrets and browser state
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keychain*
+*.kdbx
+*.json.enc
+.npmrc
+playwright/.auth/
+storageState.json
+auth-state/
+credentials.json

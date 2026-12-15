@@ -57,6 +57,9 @@ npm ci
 npm run install:browsers
 npm run db:up
 npm run dev</pre>
+      <p>For new installations, db:up creates a private database password and an encryption key in .env.
+        Keep the file outside Git and protect its backup. Existing databases need their current password
+        configured before startup. Changing .env alone does not change a PostgreSQL password.</p>
       <p>
         Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last
         two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker
@@ -251,7 +254,8 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
 PACK_ADO_ORG=contoso
 PACK_ADO_PROJECT="Storefront QA"
 PACK_ADO_TYPE=Bug
-PACK_ADO_PAT=replace-with-your-secret</pre>
+PACK_ADO_PAT=
+</pre>
       <p>
         For a Basic project choose Issue instead of Bug. Restart the server, refresh Connections and verify
         the project. In Delivery select Azure DevOps (ADO). A failed round creates one work item containing
