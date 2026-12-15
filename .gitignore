@@ -1,0 +1,10 @@
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+data/
+.env
+.env.*
+!.env.example
+.DS_Store
+.playwright-cli/

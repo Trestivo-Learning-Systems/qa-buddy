@@ -1,0 +1,43 @@
+{
+  "name": "jca-qa-buddy",
+  "version": "0.1.0",
+  "private": true,
+  "author": "Trestivo Learning Systems LLC d/b/a James Cloud Advisory",
+  "license": "MIT",
+  "repository": "github:damienjames/qa-buddy",
+  "type": "module",
+  "description": "JCA QA Buddy: browser test planning, Playwright checks and repair verification",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "db:up": "docker compose up -d --wait postgres",
+    "db:import": "node --env-file-if-exists=.env scripts/import-sqlite.mjs",
+    "start:app": "node --env-file-if-exists=.env apps/demo-app/server.mjs",
+    "start:api": "node --env-file-if-exists=.env apps/api/server.mjs",
+    "start:dashboard": "node --env-file-if-exists=.env apps/dashboard/server.mjs",
+    "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "test": "playwright test",
+    "test:web": "playwright test tests/web",
+    "test:studio": "node scripts/studio-check.mjs",
+    "test:unit": "node --test packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs",
+    "test:all": "npm run test:unit && npm test",
+    "key:capture": "node scripts/capture-key.mjs",
+    "key:capture:file": "node scripts/capture-key.mjs --store file",
+    "ai:check": "node scripts/ai-check.mjs",
+    "ai:gateway": "node --env-file-if-exists=.env packages/ai-gateway/server.mjs",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:smoke": "playwright test --grep @smoke",
+    "report": "playwright show-report",
+    "install:browsers": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

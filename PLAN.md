@@ -1,0 +1,24 @@
+# JCA QA Buddy delivery plan · 15 December 2026
+
+## Review and decisions
+
+The starting point was a working storefront, eight browser/API checks, a Playwright reporter, SQLite run history, a separate Savant gateway and Windows runner scaffolding. There was no workflow connecting requirements, approved plans, tracker delivery and deployment verification. The README also implied the API started automatically with tests.
+
+Use PostgreSQL as the system of record. Keep the existing reporter contract and test history. Store campaign state and rounds as JSONB, with run IDs linking to normalized results. Distinguish retries within a Playwright run from new verifications after deployment. Keep model choice independent of issue routing and repair credentials. Reuse the exact approved script on each retest so a changed expectation cannot silently turn a failure green.
+
+## Delivered locally
+
+- PostgreSQL 17 Compose service, transactional legacy import, persistent history and campaign state.
+- Responsive workspace, guided drafting and review, connection readiness, per-round diagnostics, JSON export and reusable plans.
+- Initial-page discovery and requirements input, deterministic rules or configurable planners, restricted step language and fresh Chromium contexts.
+- Desktop and narrow keyboard execution, adversarial-only edge cases, optional GitHub or Jira failure delivery, repair handoff and authenticated deployment callbacks. A database lock serializes round claims; stop, success and maximum rounds terminate a loop.
+
+## Acceptance gates
+
+Run the [verification commands](README.md#verification) against an isolated database. Check that a new installation runs without a model, a legacy import preserves counts, a failed check remains downloadable, a bad callback is rejected, concurrent callbacks claim one run, and unchanged failures stop at budget. Verify hosted adapters against designated sandbox accounts before enabling them for a team. Do not use real customer data in test scripts.
+
+## Next iterations, in order
+
+1. **Broader learning:** version source evidence, compare approved expectations with observed changes, support authenticated fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
+2. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
+3. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Native Windows execution remains a separate runner milestone.

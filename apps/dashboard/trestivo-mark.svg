@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 72" role="img" aria-labelledby="title desc">
+  <title id="title">Trestivo bridge mark</title>
+  <desc id="desc">An abstract rising bridge with an amber learner point.</desc>
+  <circle cx="52" cy="9" r="6" fill="#d98b2b"/>
+  <path d="M14 39h48v26H50v-8a12 12 0 0 0-24 0v8H14z" fill="#166b75"/>
+  <path d="M68 31l13-4v38H68z" fill="#12324a"/>
+  <path d="M7 25c25 3 49-2 80-13l4 10C59 34 33 40 7 36z" fill="#12324a"/>
+  <path d="M9 34c24 2 48-4 79-15l3 8C60 39 34 46 10 44z" fill="#20a7b5"/>
+  <path d="M11 34c24 2 48-4 78-15" fill="none" stroke="#fffefa" stroke-linecap="round" stroke-width="5"/>
+</svg>

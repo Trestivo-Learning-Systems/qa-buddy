@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="/brand-mark.svg" />
+  <title>JCA QA Buddy · Campaign journal</title>
+  <link rel="stylesheet" href="/style.css" />
+  <header>
+    <div class="bar">
+      <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
+        <img width="46" height="46" src="/brand-mark.svg" alt="" />
+        <span><span class="brand-prefix">JCA</span> QA Buddy</span>
+      </a>
+      <nav>
+        <a href="#workspace">Workspace</a><a href="#runs">Run history</a
+        ><a href="#connections">Connections</a>
+        <button id="help" aria-haspopup="dialog">Guide</button>
+      </nav>
+      <span id="health">Connecting…</span>
+    </div>
+  </header>
+  <main>
+    <div id="error" role="alert" hidden></div>
+    <section id="workspace">
+      <div class="hero">
+        <div>
+          <b>JAMES CLOUD ADVISORY</b>
+          <h1>Campaign <em>journal</em></h1>
+          <p>Follow each plan from the first check to a verified fix.</p>
+        </div>
+        <button data-new>＋ New campaign</button>
+      </div>
+      <article class="card" id="welcome" hidden>
+        <b>GETTING STARTED</b>
+        <h2>Check your first cart total</h2>
+        <p>Try a local coffee shop checkout. No model, credentials or external reporting required.</p>
+        <ol>
+          <li><strong>Learn</strong>Keep the demo and Local planner. Select Draft checks.</li>
+          <li><strong>Review</strong>Find the $13.75 cart check, then choose delivery.</li>
+          <li><strong>Verify</strong>Keep JSON, run the campaign and inspect the results.</li>
+        </ol>
+        <div class="actions">
+          <button class="light" id="dismiss">Skip introduction</button>
+          <button data-new>Start demo →</button>
+        </div>
+      </article>
+      <div id="stats" class="grid"></div>
+      <div class="row">
+        <h2>Campaigns by latest activity</h2>
+        <button class="light" data-refresh>↻ Refresh</button>
+      </div>
+      <div id="campaigns"></div>
+    </section>
+    <section id="runs" hidden>
+      <div class="row">
+        <h1>Run history</h1>
+        <button class="light" data-refresh>↻ Refresh</button>
+      </div>
+      <p>Latest 50 runs across campaigns and Playwright suites.</p>
+      <div id="history"></div>
+      <h2>Flaky tests</h2>
+      <div id="flakes"></div>
+    </section>
+    <section id="connections" hidden>
+      <h1>Connections</h1>
+      <p>
+        Choose a planner and destination per campaign. Set credentials on the API server and restart to update
+        availability.
+      </p>
+      <div id="services"></div>
+    </section>
+    <section id="builder" hidden>
+      <a href="#workspace">← Workspace</a>
+      <h1>New campaign</h1>
+      <div class="steps">
+        <span>01 &nbsp; Learn</span><span>02 &nbsp; Review</span><span>03 &nbsp; Delivery</span>
+      </div>
+      <form id="setup" class="card">
+        <h2>What should QA Buddy test?</h2>
+        <label
+          >Campaign name<input name="name" maxlength="80" required value="Storefront regression"
+        /></label>
+        <label>Test environment<select name="target"></select></label
+        ><small>Set PACK_TARGETS on the server to add sandbox URLs.</small>
+        <label>Planner<select name="agent"></select></label><small id="privacy"></small>
+        <fieldset>
+          <legend>Learn from</legend>
+          <label><input type="radio" name="source" value="explore" checked /> Explore page</label
+          ><label><input type="radio" name="source" value="docs" /> Documentation</label>
+        </fieldset>
+        <div id="document" hidden>
+          <label
+            >Requirements<textarea
+              name="docs"
+              maxlength="16000"
+              placeholder="Coffee beans&#10;click Add to cart | see $13.75"
+            ></textarea></label
+          ><small>Local treats each line as visible text or a sequence of steps. Use a model for prose.</small
+          ><label>Import text or Markdown<input type="file" accept=".txt,.md" id="file" /></label>
+        </div>
+        <label
+          >Coverage<select name="mode">
+            <option value="both">Standard + adversarial</option>
+            <option value="standard">Standard QA</option>
+            <option value="adversarial">Adversarial QA</option>
+          </select></label
+        >
+        <p>
+          Standard uses desktop clicks. Adversarial uses Enter at 360px and checks for horizontal overflow.
+        </p>
+        <div class="actions"><button>Draft checks →</button></div>
+      </form>
+      <form id="review" class="card" hidden>
+        <h2>Review the scenarios</h2>
+        <details>
+          <summary>Source material</summary>
+          <pre id="evidence"></pre>
+        </details>
+        <label
+          >Scenarios · one per line<textarea id="script" required maxlength="12000" rows="9"></textarea>
+        </label>
+        <small
+          >Join steps with | and finish with see, absent or available. Start a line with edge: to run it only
+          in adversarial coverage. Each scenario starts fresh.</small
+        >
+        <details>
+          <summary>Step examples & limits</summary>
+          <pre>
+available Add to cart
+click Add to cart | see $13.75
+edge: fill Quantity = 0 | click Apply | see Invalid quantity
+reload | absent Loading</pre>
+          Use exact button/link names and input labels. The first matching button or link wins. Up to 16
+          scenarios, 8 steps each.
+        </details>
+        <div class="actions">
+          <button type="button" class="light" data-back="0">Back</button><button>Choose delivery →</button>
+        </div>
+      </form>
+      <form id="delivery" class="card" hidden>
+        <h2>Reporting & repairs</h2>
+        <p id="recap"></p>
+        <label>Report failures to<select name="output"></select></label
+        ><small>JSON is always available. Connected trackers receive one issue per failed round.</small>
+        <label><input type="checkbox" name="loop" /> Retest until fixed</label>
+        <div id="options" hidden>
+          <label
+            >Maximum rounds including initial test<input
+              type="number"
+              name="limit"
+              value="3"
+              min="2"
+              max="10"
+          /></label>
+          <p id="callback"></p>
+          <label><input type="checkbox" name="repair" /> Send failures to repair webhook</label
+          ><small id="repairHint"></small>
+        </div>
+        <div class="actions">
+          <button type="button" class="light" data-back="1">Back</button><button>Run campaign →</button>
+        </div>
+      </form>
+    </section>
+    <section id="detail" hidden></section>
+    <section id="result" hidden></section>
+  </main>
+  <footer>
+    <a href="https://www.jamescloudadvisory.com/"><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James Cloud Advisory</a>
+    <a href="https://www.trestivo.com/"><img src="/trestivo-mark.svg" height="24" alt="" /> Explore Trestivo ↗</a>
+    <a href="/LICENSE" target="_blank" rel="noopener">MIT License · Commercial use permitted ↗</a>
+  </footer>
+  <!-- user guide -->
+  <script type="module" src="/studio.js"></script>
+</html>

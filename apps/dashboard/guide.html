@@ -1,0 +1,92 @@
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="guide-head">
+    <div class="row"><h2 id="guideTitle">QA Buddy user guide</h2><button class="light" id="closeGuide">Close</button></div>
+    <input type="search" aria-label="Search guide" placeholder="Search topics, steps or settings…" id="guideSearch">
+    <small role="status" id="guideCount"></small>
+  </div>
+  <div class="topics">
+    <details open><summary>Getting started · Your first campaign</summary>
+      <p>A campaign is a saved plan. A round is one execution of that plan. Try the included coffee shop first. You need no credentials and the demo sends no issues.</p>
+      <ol>
+        <li>From Workspace choose <strong>New campaign</strong>. Keep the demo URL, Local planner, Explore page and both coverage types.</li>
+        <li>Choose <strong>Draft checks</strong>. Compare the source material with the suggested scenarios. Find the cart check below: the first bag costs $12.50 plus tax.</li>
+        <li>Select <strong>Choose delivery</strong>. Leave JSON selected and retesting off. Choose <strong>Run campaign</strong>.</li>
+        <li>Watch the journal update. Open <strong>Inspect run</strong> to verify both coverage types. Download JSON to keep a copy.</li>
+      </ol>
+      <pre>click Add to cart | see $13.75</pre>
+      <p>Practice a failure: choose Reuse plan, replace the scenarios with the line above but change $13.75 to $99.99. Keep JSON and enable two rounds. After the failure, inspect the evidence and choose Stop loop. A wrong expectation needs a new plan, not a product fix.</p>
+      <button id="replay">Show getting started in Workspace</button>
+    </details>
+    <details><summary>Install, start and back up QA Buddy</summary>
+      <p>From the project directory use Node 22.13 or newer and Docker Compose. For a separate PostgreSQL installation, set DATABASE_URL in .env and skip db:up. Use a dedicated database with table creation access.</p>
+      <pre>npm ci
+npm run install:browsers
+npm run db:up
+npm run dev</pre>
+      <p>Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker compose stop.</p>
+      <p>Back up PostgreSQL with pg_dump and retain local artifact files separately. To migrate legacy SQLite history, stop the old API, start PostgreSQL and run <code>npm run db:import -- data/pack.db</code> once before your first new run. The importer needs an empty runs table.</p>
+    </details>
+    <details><summary>Add a test environment</summary>
+      <p>Copy .env.example to .env in the project directory if you do not already have one. Set PACK_TARGETS to comma-separated URLs your runner can reach. Restart npm run dev and reload the dashboard. Choose the new entry under Test environment.</p>
+      <pre>PACK_TARGETS=http://127.0.0.1:3000/,https://staging.example.test/cart</pre>
+      <p>Use HTTP or HTTPS without credentials, query strings or fragments. Choose a disposable test environment. Each scenario gets a fresh browser session; changes to server data may persist. Tests can click real controls. Use synthetic data and review every action.</p>
+    </details>
+    <details><summary>Learn from documentation or explore a page</summary>
+      <p><strong>Explore page</strong> reads headings, controls and the accessibility tree of the starting page. It does not follow a full user journey. Check that suggested expectations describe correct behavior, especially when the page already contains a bug.</p>
+      <p><strong>Documentation</strong> accepts pasted text or a .txt or .md file up to 16,000 characters. With Local, write one expected text fragment or scenario per line. Use a model for prose. Review Source material alongside the editable draft.</p>
+      <pre>Coffee beans
+available Add to cart
+click Add to cart | see $13.75</pre>
+    </details>
+    <details><summary>Configure a planner or model</summary>
+      <p>Choose Local to keep planning on this computer. Other planners receive the supplied documentation or page snapshot. Avoid secrets. Configure the server in .env, restart it, then check Connections. Configured means settings exist; draft a plan to test the connection.</p>
+      <ul>
+        <li>Savant: set SAVANT_BASE_URL and SAVANT_MODEL. Run npm run key:capture, npm run ai:check, then npm run ai:gateway in another terminal.</li>
+        <li>Ollama: serve the installed OLLAMA_MODEL locally on port 11434.</li>
+        <li>OpenAI: OPENAI_MODEL and OPENAI_API_KEY.</li>
+        <li>Claude: ANTHROPIC_MODEL and ANTHROPIC_API_KEY.</li>
+        <li>Gemini: GEMINI_MODEL and GEMINI_API_KEY.</li>
+        <li>Custom: PACK_MODEL_URL (full chat completions endpoint), PACK_MODEL and optionally PACK_MODEL_KEY.</li>
+      </ul>
+    </details>
+    <details><summary>Write checks · syntax and coverage</summary>
+      <p>Write one scenario per line. Separate steps with | and end with see, absent or available. Use at most 16 scenarios, 8 steps per scenario, 250 characters per step and 12,000 characters overall.</p>
+      <pre>available Add to cart
+click Add to cart | click Add to cart | see Coffee beans x2
+edge: click Add to cart | reload | absent Coffee beans x1</pre>
+      <p>click and available use the first button or link with the exact accessible name. available checks visibility and enabled state. fill uses the exact input label. reload refreshes the page. see and absent check for visible text fragments. For a form with a Quantity field, try:</p>
+      <pre>edge: fill Quantity = 0 | click Apply | see Invalid quantity</pre>
+      <p>Standard uses desktop clicks at 1366px. Adversarial uses Enter at 360px and checks for horizontal overflow at the end. Use edge: only for adversarial scenarios like invalid inputs and interruptions. Both runs ordinary lines twice and edge lines once. Include a normal line for desktop coverage.</p>
+    </details>
+    <details><summary>Read the journal, reports and flaky tests</summary>
+      <p>Read round symbols left to right: … running, × failed, ✓ passed, ! interrupted or unavailable. Open a campaign for the approved plan and newest report first. Inspect run shows the failed step, message, coverage and duration. Reuse plan creates a separate campaign; review its delivery settings again.</p>
+      <p>Run history shows the latest 50 runs, including standalone suites. Run <code>npm test</code> in another terminal with the API running to add the bundled suite. Artifact paths point to files on the runner. A flaky test passed and failed across attempts in the same run. Its percentage is the share of runs with mixed outcomes. A successful later deployment is a separate round.</p>
+    </details>
+    <details><summary>Deliver JSON, GitHub Issues or Jira reports</summary>
+      <p>JSON is saved in every campaign. Download JSON includes the script, rounds, failure details and delivery results. Treat text entered in steps as report data. A selected tracker receives one issue per failed round, including the target URL, identifiers and failed steps.</p>
+      <p><strong>GitHub:</strong> set PACK_GITHUB_REPO to owner/repository and PACK_GITHUB_TOKEN to a token allowed to create issues there.</p>
+      <p><strong>Jira Cloud:</strong> set PACK_JIRA_SITE to the site origin, PACK_JIRA_PROJECT to the project key, PACK_JIRA_EMAIL and PACK_JIRA_TOKEN to the account credentials. PACK_JIRA_TYPE defaults to Bug. Select an issue type that accepts summary and description without additional required fields.</p>
+      <p>Restart the server and check Connections, then select the destination in Delivery. If reporting fails, inspect the round message and check the tracker before filing manually. A delivery error does not cancel a configured repair request.</p>
+    </details>
+    <details><summary>Retest after a fix · manual or webhook</summary>
+      <p>In Delivery enable Retest until fixed. Choose 2–10 rounds including the initial run. A failure with rounds left waits for a signal. Deploy the fix to the same target, then choose Retest now. The original plan runs unchanged. Stop loop ends a waiting campaign. A pass or the final failed round ends it automatically.</p>
+      <p>To request a repair, set PACK_REPAIR_URL and PACK_REPAIR_TOKEN and select Send failures to repair webhook. Your service receives a POST with the campaign, failed round, target, callback, counts and failures. Verify its bearer token, deduplicate by Idempotency-Key, and acknowledge with 2xx. Your worker handles the code change and deployment.</p>
+      <p>For CI resumption set a separate PACK_CALLBACK_TOKEN. Open CI callback in the waiting campaign and use its exact API URL and failed round number after deployment. Example for round 1:</p>
+      <pre>curl -X POST "$CALLBACK_URL" \
+  -H "Authorization: Bearer $PACK_CALLBACK_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"round":1}'</pre>
+      <p>200 accepts the run. For 401 check the token; for 409 check whether the round is stale or already claimed. Retry only when the runner was busy and the round is still waiting. For remote CI, set PACK_CALLBACK_BASE_URL to your HTTPS proxy origin. Forward only POST /api/campaigns/:id/ready to the local API with a loopback Host and Authorization intact. Keep all other routes local.</p>
+    </details>
+    <details><summary>Troubleshoot a connection or failed check</summary>
+      <ul>
+        <li><strong>Check connection:</strong> confirm Docker is running, run npm run db:up and restart npm run dev. Check the API terminal for database or port errors. Only one API can own a database schema.</li>
+        <li><strong>Chromium unavailable:</strong> run npm run install:browsers under the same user as the API.</li>
+        <li><strong>Target unavailable:</strong> open the target from the runner. Check the URL and status. External assets, WebSockets and service workers may be blocked; use a same-origin test environment.</li>
+        <li><strong>Timeout:</strong> inspect the failing step. Check the exact button name or field label, starting state and viewport. Remove Markdown fences from generated plans.</li>
+        <li><strong>Runner busy:</strong> wait for testing and reporting to finish. After a restart, check interrupted campaigns for existing tracker issues before reusing a plan.</li>
+        <li><strong>Awaiting fix:</strong> the runner is waiting for a manual retest or callback. Check the repair receipt and deployment status. It will not retry on a timer.</li>
+      </ul>
+    </details>
+  </div>
+</dialog>

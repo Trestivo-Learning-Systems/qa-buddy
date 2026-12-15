@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="title desc">
+  <title id="title">James Cloud Advisory Confluence mark</title>
+  <desc id="desc">A circular human starting point and a square technology starting point follow two curves into a shared upward path.</desc>
+  <circle cx="17" cy="76" r="7" fill="#e7a35b"/>
+  <rect x="10" y="30" width="14" height="14" rx="1" fill="#163c3a"/>
+  <path d="M31 76c17 0 15-22 26-22" fill="none" stroke="#e7a35b" stroke-width="9" stroke-linecap="round"/>
+  <path d="M31 37c17 0 15 17 26 17" fill="none" stroke="#163c3a" stroke-width="9" stroke-linecap="round"/>
+  <path d="M57 54c13 0 26-19 26-34" fill="none" stroke="#163c3a" stroke-width="9" stroke-linecap="round"/>
+</svg>
