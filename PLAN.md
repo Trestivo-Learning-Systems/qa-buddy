@@ -8,6 +8,8 @@ Use PostgreSQL as the system of record. Keep the existing reporter contract and 
 
 ## Delivered locally
 
+- [Desktop automation](docs/desktop.md): Chromium, Electron, Windows UI Automation, macOS Accessibility, guided capture, OCR, PNG matching, step approvals and a loopback VM runner.
+
 - PostgreSQL 17 Compose service, transactional legacy import, persistent history and campaign state.
 - Responsive workspace, guided drafting and review, connection readiness, per-round diagnostics, JSON export and reusable plans.
 - Initial-page discovery and requirements input, deterministic rules or configurable planners, restricted step language and fresh Chromium contexts.
@@ -21,4 +23,4 @@ Run the [verification commands](README.md#verification) against an isolated data
 
 1. **Broader learning:** version source evidence, compare approved expectations with observed changes, support authenticated fixtures and opt-in multi-page journeys. Measure coverage by requirement and flag untested requirements.
 2. **Triage:** attach screenshots/traces to campaign failures, deduplicate tracker issues by scenario, record deployment revisions and link successful verification back to the issue. Add durable delivery retries with idempotency and receipt reconciliation.
-3. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Native Windows execution remains a separate runner milestone.
+3. **Shared deployment:** add user authentication, project permissions, isolated browser workers, secret references, audit history, migrations and retention. Replace the single runner with leased jobs and paginated history before scaling. Validate native apps on dedicated interactive runners and add more OS-specific fixtures.

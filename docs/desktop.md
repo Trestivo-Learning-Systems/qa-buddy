@@ -1,0 +1,86 @@
+# Desktop automation
+
+Use **Desktop** to inspect and record a workflow. Use **New campaign** to plan from documentation or initial app discovery. Both feed the same PostgreSQL history, issue reporting and [deployment verification loop](../README.md#test-until-fixed).
+
+## First run without a desktop install
+
+Start the [local stack](../README.md#start-locally). Open **Desktop**, choose Web in Chromium and the demo storefront. Open a session. Select Add to cart, then enter `see $13.75` as the next step. Record it and finish the session. Verify that the review editor contains:
+
+```text
+click Add to cart | see $13.75
+```
+
+Choose delivery and run with JSON. The recording performed those actions **live**; the campaign starts a fresh session to replay them. Guided recording records only commands issued in QA Buddy, not arbitrary keyboard or mouse activity. End each scenario with an assertion. Sessions expire after five idle minutes.
+
+## Configure applications
+
+Create `data/apps.json` on the machine running the API, or set PACK_APPS_FILE to a private JSON file. Restart the API and refresh the dashboard. Use only entries appropriate to the host. The browser chooses IDs, not executable paths. The runner must trust the catalog and have access to the files. Keep IDs unique and stable: reusing an ID for another application can redirect an existing plan.
+
+```json
+[
+  {"id":"catalog","label":"Staging catalog","kind":"web","path":"http://127.0.0.1:3000/","templates":{"save":"/absolute/templates/save.png"}},
+  {"id":"editor","label":"Editor QA","kind":"electron","path":"/absolute/path/to/electron","args":["/absolute/path/to/test-app.cjs"]},
+  {"id":"notes","label":"Notes sandbox","kind":"macos","path":"/Applications/NotesSandbox.app"},
+  {"id":"billing","label":"Billing sandbox","kind":"windows","path":"C:\\QA\\Billing\\Billing.exe"}
+]
+```
+
+- **Web:** existing PACK_TARGETS URLs still work. Use a catalog entry for named templates or a remote runner. Web sessions use Chromium and restrict requests to the target origin.
+- **Electron:** supply an absolute path to a Playwright-compatible Electron executable, not a .app directory. On macOS, use the binary inside Contents/MacOS. For a development runtime, pass the app entry point in args. For packaged apps omit args unless needed. QA Buddy operates on the first renderer window. Test with a disposable profile, not a running personal instance.
+- **macOS:** install the Swift command-line tools, then run `sh infra/macos/agent/build.sh` on the Mac. Grant the runner Accessibility access and, for screenshots and visual checks, Screen Recording. Quit the target first. See [macOS permissions and protocol](../infra/macos/README.md).
+- **Windows:** install the .NET 8 SDK on an interactive Windows desktop. Follow the [Windows build and allowlist instructions](../tests/windows/README.md). Publish to artifacts/windows-agent. Set QA_BUDDY_DESKTOP_ALLOWLIST to the test app's folder and QA_BUDDY_DESKTOP_ARTIFACTS to a writable scratch folder before starting QA Buddy. The runner launches the agent; do not leave a separate agent console open.
+
+Override the native helper location with an absolute `agent` path on an app entry, or QA_BUDDY_MACOS_AGENT / QA_BUDDY_WINDOWS_AGENT. Native paths identify the application itself; args are for Electron only. Use a dedicated unlocked test account with synthetic data. Launching a new process does not reset user preferences, files or backend state. A VM snapshot reset is a separate operator or CI action.
+
+### Try the Electron demo
+
+With a separate Electron runtime installed, add this entry to the catalog array. Replace both paths with absolute paths on the runner. The second path points to the sample in this repository.
+
+```json
+{"id":"flight-log","kind":"electron","label":"Flight log (demo)","path":"/absolute/path/to/electron","args":["/absolute/path/to/qa-buddy/tests/desktop/sample.cjs","--show"]}
+```
+
+Restart the API and refresh **Desktop**. Choose **Electron** and **Flight log (demo)**. Open a session, select **Save**, then record `see Saved`. If Tesseract is installed, record `ocr Saved` too. Finish and review the steps, choose JSON delivery and approve each step during replay. The window should start at **Ready** and change to **Saved**. Each launch uses a fresh temporary profile.
+
+## Execution and coverage
+
+| Mode | Behavior |
+| --- | --- |
+| Unattended | Runs without confirmations. Chromium is headless. Native apps and Electron still need a working desktop. |
+| Visible | Opens Chromium with a window or launches the desktop app normally. No step prompts. |
+| Supervised | Open the campaign detail and approve each planned step. Rejecting or leaving a prompt for five minutes stops the run. Approval gates actions, not app launch. Web supervision uses the dashboard and a headless browser. |
+
+Standard uses normal clicks. Adversarial uses keyboard activation for named controls. Chromium and Electron also test narrow rendering and horizontal overflow; native apps keep their existing window size. Use `edge:` for negative cases. Use exact control names from the snapshot, and prefer unique labels. Native assertions inspect the accessibility snapshot; native available checks presence, not full interactability. Reload applies only to web and Electron.
+
+## OCR, images and evidence
+
+Install the Tesseract executable and English language data on the machine running the target, then verify `tesseract --version`. No OCR service is needed. Save a distinctive small PNG crop at the target's screenshot scale and register its absolute path in templates. Match the display scaling and theme. Template matching searches the current screenshot for a close pixel match, with no resizing. A repeated pattern can pick the wrong control; prefer accessibility names.
+
+```text
+ocr Order summary
+image save
+click-image save | ocr Saved
+```
+
+Screenshots cover the app window or browser viewport, not a scrolled page. Failed steps attempt a PNG capture under data/evidence on the API host. The journal and run details link to the image. Trackers and webhooks receive failure text and references, not PNG bytes. Remove old images separately from database backups; screenshots can include sensitive content. Only use trusted local accounts and sandbox data.
+
+## Remote runner or dedicated VM
+
+1. Install the project and runtime dependencies on the target machine. No PostgreSQL service is needed there. Set up an appropriate local catalog as above. For example, the VM might contain just the billing entry.
+2. Generate a long random secret, e.g. `openssl rand -hex 32`. Set PACK_RUNNER_TOKEN on the runner and the same value in PACK_RUNNER_BILLING on the API. Never commit either value. Start `npm run runner` in the logged-in session. The service listens on 127.0.0.1:4180; override PACK_RUNNER_PORT if needed.
+3. On the API host, forward a loopback port through an authenticated tunnel. For example: `ssh -N -L 127.0.0.1:4181:127.0.0.1:4180 qa@windows-vm`. The agent runs in the desktop session, not a service started by SSH.
+4. Add this entry to the **API** catalog. Match the runner's id and kind. If the remote entry has templates, list their names here as an array, not paths.
+
+```json
+[
+  {"id":"billing","label":"Billing QA","kind":"windows","runner":"Windows VM","endpoint":"http://127.0.0.1:4181","tokenEnv":"PACK_RUNNER_BILLING"}
+]
+```
+
+5. Restart the API. Select the labelled VM target in the dashboard. Opening a session verifies the tunnel and credentials. The API sends only the target ID, mode and validated commands. The remote worker resolves paths locally. One session runs at a time; abandoned remote sessions expire after six minutes. Use distinct IDs and ports for other hosts.
+
+**Troubleshooting:** For a missing target, check the catalog on both hosts and restart. For a rejected connection, check the token, port and tunnel. If controls are missing, inspect the live snapshot, check permissions and window focus, or use OCR. If an agent cannot launch, check the executable path, matching operating system and available desktop session. Retry only after confirming the previous session has ended.
+
+## Verification
+
+Run `npm run test:unit` with Chromium installed for synthetic browser and remote-runner checks. To include the disposable Electron example, set QA_BUDDY_TEST_ELECTRON to an installed Electron runtime executable and QA_BUDDY_TEST_OCR=1 for its Tesseract check. The sample uses a hidden window. Electron, Tesseract and the OS-specific helpers are not shipped as binaries in the repository.

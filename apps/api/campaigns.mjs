@@ -3,14 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
-import {
-  execute,
-  learn,
-  validatePlan,
-  providers,
-  settings,
-  targets,
-} from './planner.mjs';
+import { apps, pending, supervise, record, isRecording } from './sessions.mjs';
+import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 
 const env = process.env;
 const ado = boards(env);
@@ -63,7 +57,10 @@ async function report(item, result) {
     `${item.target}\nCampaign ${item.id} / ${result.runId}\n` +
     result.failures.map((test) => `${test.project}: ${test.title}\n${test.error.message}`).join('\n\n');
   if (item.output === 'ADO') {
-    requireValid(ado && ado.destination === item.destination, 'Azure DevOps destination changed. Check Connections.');
+    requireValid(
+      ado && ado.destination === item.destination,
+      'Azure DevOps destination changed. Check Connections.',
+    );
     result.workItem = await ado.create(title, body);
     return `Azure DevOps ${result.workItem.type} #${result.workItem.id}`;
   }
@@ -146,7 +143,7 @@ async function run(item) {
         .catch(console.error);
     }
   } catch (error) {
-    item.status = 'error';
+    item.status = error.stopped ? 'stopped' : 'error';
     item.error = error.message;
     await save(item);
   }
@@ -164,6 +161,8 @@ export async function campaigns(method, path, input, authorization) {
   if (method === 'GET' && path === '/api/studio')
     return {
       providers,
+      apps,
+      pending: pending(),
       targets,
       routes,
       repairReady,
@@ -171,11 +170,23 @@ export async function campaigns(method, path, input, authorization) {
       callbackReady: Boolean(env.PACK_CALLBACK_TOKEN),
       campaigns: await all(),
     };
+  if (method === 'POST' && path === '/api/supervise') return supervise(input);
+  if (method === 'POST' && /^\/api\/record\/(start|step|stop)$/.test(path)) {
+    if (path.endsWith('/start'))
+      requireValid(
+        !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))
+          .rowCount,
+        'Runner busy.',
+        409,
+      );
+    return record(path.split('/').at(-1), input);
+  }
   if (method === 'POST' && path === '/api/learn') return learn(input);
   if (method === 'POST' && path === '/api/learn/validate')
     return {
-      count: validatePlan(input.script, input.mode).filter((s) => input.mode !== 'standard' || !s.edge)
-        .length,
+      count: validatePlan(input.script, input.mode, input.target).filter(
+        (s) => input.mode !== 'standard' || !s.edge,
+      ).length,
     };
   const match = path.match(/^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop))?$/);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
@@ -235,6 +246,7 @@ export async function campaigns(method, path, input, authorization) {
       'Runner busy. Retry after the current run.',
       409,
     );
+    requireValid(!isRecording(), 'Finish your recording before starting a campaign.', 409);
     item.status = 'testing';
     await save(item, client);
     return item;

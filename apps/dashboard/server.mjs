@@ -45,6 +45,7 @@ const server = createServer(async (req, res) => {
         body: ['GET', 'HEAD'].includes(req.method ?? 'GET') ? undefined : await readBody(req),
       });
       res.writeHead(upstream.status, {
+        'cache-control': 'no-store',
         'content-type': upstream.headers.get('content-type') ?? 'application/json',
       });
       res.end(Buffer.from(await upstream.arrayBuffer()));

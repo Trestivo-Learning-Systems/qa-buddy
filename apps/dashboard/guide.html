@@ -89,6 +89,26 @@ PACK_ADO_PAT=replace-with-your-secret</pre>
   -d '{"round":1}'</pre>
       <p>200 accepts the run. For 401 check the token; for 409 check whether the round is stale or already claimed. Retry only when the runner was busy and the round is still waiting. For remote CI, set PACK_CALLBACK_BASE_URL to your HTTPS proxy origin. Forward only POST /api/campaigns/:id/ready to the local API with a loopback Host and Authorization intact. Keep all other routes local.</p>
     </details>
+    <details><summary>Desktop workbench · guided recording and approvals</summary>
+      <p>Choose Desktop, select Web in Chromium and the demo shop, then open a session. Select Add to cart. In Action to record, enter <code>see $13.75</code> and record it. Finish and review. The plan should read:</p>
+      <pre>click Add to cart | see $13.75</pre>
+      <p>These commands act on the test app immediately. Only actions issued here are recorded. Use test data, not secrets. You can edit the plan before replaying it as a campaign. Sessions expire after five idle minutes.</p>
+      <p>Unattended runs without confirmation. Visible opens the browser window. Supervised waits for your approval in the campaign before each step. Abort or leave a prompt for five minutes to stop. Native and Electron apps still require an unlocked test desktop. Adversarial native checks use Enter rather than resizing the window.</p>
+    </details>
+    <details><summary>Configure Windows, macOS, Electron and remote VMs</summary>
+      <p>Add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another file. Use absolute paths and stable IDs. Restart the API and reload this page. Example:</p>
+      <pre>[{"id":"editor","kind":"electron","label":"QA editor","path":"/absolute/path/to/executable"}]</pre>
+      <p>To try the <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md#try-the-electron-demo" target="_blank" rel="noopener noreferrer">Electron demo</a>, register the sample and select Flight log (demo). Open a session, click Save and record <code>see Saved</code>. With Tesseract installed, try <code>ocr Saved</code> to verify the screen text too.</p>
+      <p>For macOS, run <code>sh infra/macos/agent/build.sh</code> and select a .app bundle. Grant Accessibility and, for screenshots, Screen Recording. For Windows, publish the .NET 8 FlaUI agent to artifacts/windows-agent, set QA_BUDDY_DESKTOP_ALLOWLIST to the app directory and QA_BUDDY_DESKTOP_ARTIFACTS to a scratch directory, and select an .exe. Use a dedicated interactive account. Do not target a personal instance.</p>
+      <p>For a VM, configure paths on that VM, set a private PACK_RUNNER_TOKEN and start npm run runner in its desktop session. Use a loopback tunnel and a matching ID, kind and token on the API host. See the <a href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md" target="_blank" rel="noopener noreferrer">setup examples and runner commands ↗</a>.</p>
+    </details>
+    <details><summary>Visual checks · OCR, image matching and evidence</summary>
+      <p>Install Tesseract with English language data on the runner to check visible text in a screenshot. For image matching, add a templates object to the app configuration, for example <code>{"templates":{"save":"/absolute/path/save.png"}}</code>. Use a small distinctive crop at the same display scale. Prefer a named control where possible.</p>
+      <pre>ocr Order summary
+image save
+click-image save | ocr Saved</pre>
+      <p>A failed step attempts to save a screenshot under data/evidence on the API host. Open the round to inspect it. The image may contain sensitive data. Back up or delete these files separately from PostgreSQL.</p>
+    </details>
     <details><summary>Troubleshoot a connection or failed check</summary>
       <ul>
         <li><strong>Check connection:</strong> confirm Docker is running, run npm run db:up and restart npm run dev. Check the API terminal for database or port errors. Only one API can own a database schema.</li>

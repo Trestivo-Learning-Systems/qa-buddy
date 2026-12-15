@@ -72,10 +72,10 @@ try {
 
 if ($InstallDesktopTooling) {
   Write-Host '[6/6] Installing desktop automation tooling'
-  # FlaUI is consumed as a NuGet package by the agent; WinAppDriver is the fallback.
-  choco install -y --no-progress winappdriver
-  New-Item -ItemType Directory -Path 'C:\pack' -Force | Out-Null
-  Set-Content -Path 'C:\pack\README.txt' -Value 'Install the Pack.WindowsAgent build here and expose it on http://127.0.0.1:4723.'
+  $repoRoot = Resolve-Path "$PSScriptRoot\..\.."
+  dotnet publish "$PSScriptRoot\agent\QABuddy.DesktopAgent.csproj" -c Release -r win-x64 --self-contained false -o "$repoRoot\artifacts\windows-agent"
+  if ($LASTEXITCODE -ne 0) { throw 'Windows desktop agent build failed.' }
+  Write-Host 'Configure the approved app and scratch directories per tests/windows/README.md.'
 }
 
 Write-Host ''

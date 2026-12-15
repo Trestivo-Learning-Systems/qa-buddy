@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": "github:Trestivo-Learning-Systems/qa-buddy",
   "type": "module",
-  "description": "JCA QA Buddy: browser test planning, Playwright checks and repair verification",
+  "description": "JCA QA Buddy: browser and desktop test planning, Playwright checks and repair verification",
   "engines": {
     "node": ">=22.13"
   },
@@ -17,10 +17,11 @@
     "start:api": "node --env-file-if-exists=.env apps/api/server.mjs",
     "start:dashboard": "node --env-file-if-exists=.env apps/dashboard/server.mjs",
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "runner": "node --env-file-if-exists=.env apps/runner/server.mjs",
     "test": "playwright test",
     "test:web": "playwright test tests/web",
     "test:studio": "node scripts/studio-check.mjs",
-    "test:unit": "node --test packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs",
+    "test:unit": "node --test apps/runner/engine.test.mjs apps/runner/remote.test.mjs packages/ai-gateway/config.test.mjs apps/api/campaigns.test.mjs",
     "test:all": "npm run test:unit && npm test",
     "key:capture": "node scripts/capture-key.mjs",
     "key:capture:file": "node scripts/capture-key.mjs --store file",
@@ -38,6 +39,7 @@
     "typescript": "^5.7.0"
   },
   "dependencies": {
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "pngjs": "^7.0.0"
   }
 }

@@ -1,0 +1,108 @@
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PNG } from 'pngjs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { matchTemplate } from './visual.mjs';
+import { openSession } from './engine.mjs';
+
+function image(width, height, pixels) {
+  const png = new PNG({ width, height });
+  png.data.set(pixels);
+  return PNG.sync.write(png);
+}
+test('template matching finds a solid template', async (t) => {
+  const red = [255, 0, 0, 255];
+  const clear = [0, 0, 0, 255];
+  const scene = image(4, 3, [
+    ...clear,
+    ...clear,
+    ...clear,
+    ...clear,
+    ...clear,
+    ...red,
+    ...red,
+    ...clear,
+    ...clear,
+    ...red,
+    ...red,
+    ...clear,
+  ]);
+  const template = image(2, 2, [...red, ...red, ...red, ...red]);
+  const dir = await mkdtemp(join(tmpdir(), 'qa-buddy-template-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = dir + '/t.png';
+  await writeFile(file, template);
+  assert.deepEqual(await matchTemplate(scene, file), { score: 1, x: 1, y: 1, width: 2, height: 2 });
+});
+test('openSession rejects unrecognised desktop kinds', async () =>
+  assert.rejects(() => openSession({ kind: 'robot', path: 'x' }), /app.kind/));
+test('web session learns controls without field values and supports mobile keyboard steps', async (t) => {
+  const server = createServer((req, res) =>
+    res.end(
+      `<!doctype html><label>Secret<input type=password value=private></label><button onclick="this.innerText='Saved'">Save</button><p>Ready</p>`,
+    ),
+  ).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const session = await openSession(
+    { kind: 'web', path: `http://127.0.0.1:${server.address().port}/` },
+    { mobile: true },
+  );
+  t.after(() => session.close());
+  const snapshot = await session.snapshot();
+  assert.deepEqual(snapshot.controls, [
+    { name: 'Secret', role: 'input' },
+    { name: 'Save', role: 'button' },
+  ]);
+  assert(!snapshot.text.includes('private'));
+  await session.step('available Save');
+  await session.step('click Save');
+  await session.step('see Saved');
+  await session.checkLayout();
+});
+
+test(
+  'Electron opens the isolated fixture and verifies the saved state',
+  { skip: !process.env.QA_BUDDY_TEST_ELECTRON },
+  async (t) => {
+    const driver = await openSession({
+      kind: 'electron',
+      path: process.env.QA_BUDDY_TEST_ELECTRON,
+      args: [resolve('tests/desktop/sample.cjs')],
+    });
+    t.after(() => driver.close());
+    await driver.step('click Save');
+    await driver.step('see Saved');
+    if (process.env.QA_BUDDY_TEST_OCR) await driver.step('ocr Saved');
+  },
+);
+
+test('a named PNG crop can locate and activate a visual-only control', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'qa-visual-'));
+  const template = join(folder, 'icon.png');
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const server = createServer((req, res) =>
+    res.end(
+      '<button style="position:absolute;top:20px;left:30px;width:30px;height:30px;background:red;border:0" onclick="this.innerText=\'OK\'"></button>',
+    ),
+  ).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const driver = await openSession({
+    kind: 'web',
+    path: 'http://127.0.0.1:' + server.address().port + '/',
+    templates: { icon: template },
+  });
+  t.after(() => driver.close());
+  const screen = PNG.sync.read(await driver.screenshot());
+  const icon = new PNG({ width: 30, height: 30 });
+  PNG.bitblt(screen, icon, 30, 20, 30, 30, 0, 0);
+  await writeFile(template, PNG.sync.write(icon));
+  await driver.step('image icon');
+  await driver.step('click-image icon');
+  await driver.step('see OK');
+});

@@ -7,4 +7,7 @@ data/
 .env.*
 !.env.example
 .DS_Store
+infra/windows/agent/bin/
+infra/windows/agent/obj/
 .playwright-cli/
+artifacts/

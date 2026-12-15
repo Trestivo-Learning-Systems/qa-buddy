@@ -1,36 +1,56 @@
-# Windows lane
+# Windows desktop lane
 
-Native Windows desktop testing cannot run on macOS. This lane is scoped for a
-Windows 11 VM or physical runner (see the design: interactive session required,
-snapshot reset between jobs).
+QA Buddy can test a native Windows application through the local
+`QABuddy.DesktopAgent`. The agent uses FlaUI/UI Automation 3 and only interacts
+with the application process it launches. This is a runner component, not a
+cloud service and not an HTTP listener.
 
-## Agent contract
+## What runs where
 
-A small .NET agent wraps FlaUI (MIT) and exposes it over HTTP:
+| Component | Location |
+| --- | --- |
+| QA Buddy API, dashboard and PostgreSQL | Any supported host |
+| Desktop agent and native application | Unlocked Windows interactive session |
+| Agent JSON input/output | Runner process pipes only |
+| Screenshots | Configured local artifact directory |
 
-```http
-POST /session            { "appPath": "C:\\Program Files\\Contoso\\app.exe" }
-POST /session/{id}/find  { "by": "AutomationId", "value": "SaveButton" }
-POST /session/{id}/click
-POST /session/{id}/type  { "text": "hello" }
-GET  /session/{id}/screenshot
-DELETE /session/{id}
+Run desktop automation on a dedicated Windows 11 VM or physical runner. A
+Windows service runs in Session 0 and cannot reliably see the interactive
+desktop. Start the GitHub Actions runner at user logon, keep the screen
+unlocked, reset the VM snapshot between jobs, and never run desktop workflows
+for untrusted pull requests.
+
+## Build the agent
+
+```powershell
+dotnet publish .\infra\windows\agent\QABuddy.DesktopAgent.csproj `
+  -c Release -r win-x64 --self-contained false -o .\artifacts\windows-agent
 ```
 
-The TypeScript fixture will live in `packages/testkit` and talk to this agent,
-so Windows tests sit beside web tests:
+Before starting it, allowlist the specific product installation folder and an
+artifact directory. Do not set the application allowlist to `C:\`, `Windows`,
+or `Program Files`.
 
-```ts
-test('saves a file', async ({ winApp }) => {
-  await winApp.launch('notepad.exe');
-  await winApp.window('Untitled - Notepad').type('hello');
-});
+```powershell
+$env:QA_BUDDY_DESKTOP_ALLOWLIST = 'C:\Program Files\Contoso'
+$env:QA_BUDDY_DESKTOP_ARTIFACTS = "$PWD\artifacts\desktop-evidence"
+.\artifacts\windows-agent\QABuddy.DesktopAgent.exe
 ```
 
-## Runner prerequisites
+See [the full protocol](../../infra/windows/agent/README.md). A campaign runner
+starts this executable as a child process, submits JSON lines and collects the
+resulting snapshots, screenshots and errors into the normal QA Buddy report.
 
-1. Windows 11 Pro VM (x64 preferred), autologon enabled, screen unlocked.
-2. GitHub Actions runner started interactively at logon - not as a service
-   (services run in Session 0 and cannot see the desktop).
-3. FlaUI agent installed, .NET 8 runtime, Developer Mode enabled.
-4. VM snapshot reset before each job; no secrets on fork PRs.
+## Minimal contract check
+
+After publishing the agent, run the pipe-only check. It does not launch an app
+or touch the desktop.
+
+```powershell
+.\tests\windows\agent-contract.ps1 -AgentPath .\artifacts\windows-agent\QABuddy.DesktopAgent.exe
+```
+
+The next integration step is a disposable demo application installed inside the
+same allowlisted VM. Its test should call `launch`, `snapshot`, `fill`,
+`click`, `screenshot` and `close`; never point QA Buddy at a user workstation
+or an application with production credentials.

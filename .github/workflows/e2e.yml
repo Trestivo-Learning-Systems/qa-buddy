@@ -50,8 +50,13 @@ jobs:
       - name: Reset VM to clean snapshot
         shell: pwsh
         run: ./infra/windows/reset-vm.ps1
-      - name: Run Windows web + desktop tests
-        run: npx playwright test tests/windows
+      - name: Publish Windows UI Automation helper
+        run: dotnet publish infra/windows/agent/QABuddy.DesktopAgent.csproj -c Release -r win-x64 --self-contained false -o artifacts/windows-agent
+      - name: Check Windows agent protocol
+        shell: pwsh
+        run: ./tests/windows/agent-contract.ps1 -AgentPath ./artifacts/windows-agent/QABuddy.DesktopAgent.exe
+      - name: Run Windows browser tests
+        run: npm test
       - uses: actions/upload-artifact@v4
         if: always()
         with:

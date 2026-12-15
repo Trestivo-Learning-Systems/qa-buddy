@@ -12,7 +12,7 @@
         <span><span class="brand-prefix">JCA</span> QA Buddy</span>
       </a>
       <nav>
-        <a href="#workspace">Workspace</a><a href="#runs">Run history</a
+        <a href="#workspace">Workspace</a><a href="#runs">Run history</a><a href="#desktop">Desktop</a
         ><a href="#connections">Connections</a>
         <button id="help" aria-haspopup="dialog">Guide</button>
       </nav>
@@ -69,6 +69,86 @@
       </p>
       <div id="services"></div>
     </section>
+    <section id="desktop" hidden>
+      <div class="desktop-heading">
+        <div>
+          <b>LOCAL AUTOMATION</b>
+          <h1>Desktop workbench</h1>
+          <p>Explore a desktop app, capture safe steps, then review them before a campaign runs.</p>
+        </div>
+        <span class="runner-chip" id="runnerState">Checking runners…</span>
+      </div>
+      <div class="desktop-grid">
+        <article class="card desktop-card">
+          <h2>1. Choose a surface</h2>
+          <fieldset class="surface-picker">
+            <label><input type="radio" name="surface" value="web" checked /> Web in Chromium</label>
+            <label><input type="radio" name="surface" value="electron" /> Electron</label>
+            <label><input type="radio" name="surface" value="macos" /> macOS app</label>
+            <label><input type="radio" name="surface" value="windows" /> Windows app</label>
+          </fieldset>
+          <label id="desktopPathLabel">Application<select id="desktopPath"></select></label>
+          <small id="desktopPathHint">Choose an approved application installed on this runner.</small>
+          <div class="actions">
+            <button data-desktop-action="launch">Open supervised session →</button>
+          </div>
+        </article>
+        <article class="card desktop-card" id="desktopSession">
+          <h2>2. Inspect before acting</h2>
+          <p class="muted">
+            Open a session to read its accessible controls. Nothing is clicked while inspecting. Repeated
+            browser labels appear once and select the first match.
+          </p>
+          <div id="desktopControls" class="control-list">
+            <div class="empty">No active supervised session.</div>
+          </div>
+        </article>
+      </div>
+      <article class="card desktop-card" id="desktopRecorder">
+        <div class="row">
+          <div>
+            <b>STEP RECORDER</b>
+            <h2>Capture a reviewable action</h2>
+          </div>
+          <span class="record-state" id="recordState">Off</span>
+        </div>
+        <p>
+          Recording keeps visible control names and deliberate actions. A recorded click, fill or Enter action
+          runs in the live supervised app immediately. Use synthetic values only. Steps persist in reports.
+          Leaving this screen closes the session.
+        </p>
+        <div class="actions">
+          <button class="light" data-desktop-action="snapshot">Refresh controls</button>
+          <button class="light" data-desktop-action="record">Record next step</button>
+          <button data-desktop-action="stop-record">Finish &amp; review</button>
+        </div>
+        <label
+          >Action to record<input
+            id="desktopAction"
+            placeholder="click Save, fill Search = order 1042, see Saved"
+        /></label>
+        <label
+          >Recorded steps (edit in Review)<textarea
+            id="desktopSteps"
+            readonly
+            rows="5"
+            placeholder="Steps appear here. Edit them in Review."
+          ></textarea>
+        </label>
+        <small
+          >Use this as a draft. Finish in Review with a see, absent, available, OCR or image assertion so the
+          campaign has a checkable outcome.</small
+        >
+      </article>
+      <article class="desktop-safety">
+        <span>◉</span>
+        <p>
+          <strong>Supervised by default.</strong> Desktop runners only automate the app you launch. Native app
+          control requires an unlocked local session and Accessibility permission on macOS or an interactive
+          Windows runner.
+        </p>
+      </article>
+    </section>
     <section id="builder" hidden>
       <a href="#workspace">← Workspace</a>
       <h1>New campaign</h1>
@@ -82,11 +162,20 @@
         /></label>
         <label>Test environment<select name="target"></select></label
         ><small>Set PACK_TARGETS on the server to add sandbox URLs.</small>
+        <label>Application type<select name="kind"></select></label>
+        <label
+          >Execution<select name="execution">
+            <option value="unattended">Unattended</option>
+            <option value="visible">Visible runner</option>
+            <option value="supervised">Supervised · approve each step</option>
+          </select></label
+        ><small id="executionHint">Web checks run unattended by default.</small>
         <label>Planner<select name="agent"></select></label><small id="privacy"></small>
         <fieldset>
           <legend>Learn from</legend>
           <label><input type="radio" name="source" value="explore" checked /> Explore page</label
-          ><label><input type="radio" name="source" value="docs" /> Documentation</label>
+          ><label><input type="radio" name="source" value="docs" /> Documentation</label
+          ><label><input type="radio" name="source" value="record" /> Guided desktop session</label>
         </fieldset>
         <div id="document" hidden>
           <label
@@ -106,7 +195,7 @@
           </select></label
         >
         <p>
-          Standard uses desktop clicks. Adversarial uses Enter at 360px and checks for horizontal overflow.
+          Standard uses clicks. Adversarial uses Enter and checks narrow layouts in Chromium and Electron.
         </p>
         <div class="actions"><button>Draft checks →</button></div>
       </form>
@@ -120,8 +209,8 @@
           >Scenarios · one per line<textarea id="script" required maxlength="12000" rows="9"></textarea>
         </label>
         <small
-          >Join steps with | and finish with see, absent or available. Start a line with edge: to run it only
-          in adversarial coverage. Each scenario starts fresh.</small
+          >Join steps with | and finish with see, absent, available, ocr or image. Start a line with edge: to
+          run it only in adversarial coverage. Each scenario starts fresh.</small
         >
         <details>
           <summary>Step examples & limits</summary>
@@ -144,7 +233,10 @@ reload | absent Loading</pre>
         ><small>JSON is always available. Trackers receive one work item or issue per failed round.</small>
         <label><input type="checkbox" name="loop" /> Retest until fixed</label>
         <div id="options" hidden>
-          <p>After a failure, deploy the fix to the same environment. Resume manually or from CI. Changing a tracker status alone won’t start a retest.</p>
+          <p>
+            After a failure, deploy the fix to the same environment. Resume manually or from CI. Changing a
+            tracker status alone won’t start a retest.
+          </p>
           <label
             >Maximum rounds including initial test<input
               type="number"
@@ -166,8 +258,13 @@ reload | absent Loading</pre>
     <section id="result" hidden></section>
   </main>
   <footer>
-    <a href="https://www.jamescloudadvisory.com/"><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James Cloud Advisory</a>
-    <a href="https://www.trestivo.com/"><img src="/trestivo-mark.svg" height="24" alt="" /> Explore Trestivo ↗</a>
+    <a href="https://www.jamescloudadvisory.com/"
+      ><img src="/brand-mark.svg" height="32" alt="" /> © 2026 Trestivo Learning Systems LLC d/b/a James Cloud
+      Advisory</a
+    >
+    <a href="https://www.trestivo.com/"
+      ><img src="/trestivo-mark.svg" height="24" alt="" /> Explore Trestivo ↗</a
+    >
     <a href="/LICENSE" target="_blank" rel="noopener">MIT License · Commercial use permitted ↗</a>
   </footer>
   <!-- user guide -->

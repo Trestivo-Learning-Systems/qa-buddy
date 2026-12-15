@@ -1,5 +1,7 @@
 # JCA QA Buddy
 
+Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).
+
 By [James Cloud Advisory](https://www.jamescloudadvisory.com/), a DBA of [Trestivo Learning Systems LLC](https://www.trestivo.com/) · [GitHub repository](https://github.com/Trestivo-Learning-Systems/qa-buddy)
 
 Did the fix work? QA Buddy keeps the browser checks you approved and runs them again when a new build is ready. Start with written requirements or let the local planner inspect a page. Review the steps before they run, then follow the results in your **Campaign journal**.
@@ -39,7 +41,7 @@ Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Conn
 
 1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Or paste/import up to 16,000 characters of text or Markdown. Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
 2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, eight steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
-3. **Choose coverage.** Standard uses 1366px desktop clicks. Adversarial uses 360px, activates controls with Enter and checks final horizontal overflow. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice. This is functional testing, not a vulnerability scanner.
+3. **Choose coverage.** Standard uses normal clicks. Adversarial uses Enter for named controls and checks narrow rendering in Chromium and Electron. Native windows retain their size. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice.
 4. **Deliver.** JSON is always stored. Select a tracker separately to create one issue per failed round with target, identifiers, steps and errors. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
 
 ```text
@@ -96,6 +98,7 @@ Run a single local API per database. The dashboard and manual controls assume a 
 | `npm run test:headed` | Watch the browser |
 | `npm run test:ui` | Playwright UI mode |
 | `npm run dev` | Demo app + results API + dashboard |
+| `npm run runner` | Separate loopback worker for a remote host or VM |
 | `npm run key:capture` | Securely store the Savant API key (Keychain) |
 | `npm run key:capture:file` | Store the Savant key in a 0600 file |
 | `npm run ai:check` | Verify Savant endpoint/model/key setup (never prints the key) |
@@ -124,10 +127,13 @@ apps/demo-app      Node HTTP app under test
 apps/api           Results API: ingest (Playwright JSON or JCA QA Buddy payload),
                    runs, tests, attempts, artifacts, flake scores
 apps/dashboard     Triage UI + API proxy (single browser origin)
+apps/runner        Desktop and web sessions, remote agent, OCR and PNG matching
+infra/macos        Swift Accessibility helper
+infra/windows/agent .NET FlaUI helper
 packages/reporter  Playwright reporter -> POST /api/runs
-packages/testkit   Shared fixtures (orderApi; Windows fixture placeholder)
+packages/testkit   Shared order API fixture
 tests/web          Playwright UI + API specs
-tests/windows      Windows desktop lane contract + runner notes
+tests/windows      Windows desktop smoke check and setup
 infra/windows      Runner bootstrap and VM snapshot reset
 ```
 

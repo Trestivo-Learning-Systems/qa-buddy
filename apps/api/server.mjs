@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { campaigns, recover } from './campaigns.mjs';
 await recover();
 import { ingest, listRuns, getRun, flakeScores, testHistory, summary } from './ingest.mjs';
@@ -36,7 +37,18 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     )
       return json(res, 403, { error: 'Use the local dashboard.' });
-    if (/^\/api\/(studio|learn|campaigns)(\/|$)/.test(path)) {
+    const evidence = path.match(/^\/api\/evidence\/([a-f0-9-]{36}\.png)$/);
+    if (req.method === 'GET' && evidence) {
+      const bytes = await readFile('data/evidence/' + evidence[1]).catch(() => null);
+      if (!bytes) return json(res, 404, { error: 'Evidence not found.' });
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(bytes);
+    }
+    if (/^\/api\/(studio|learn|campaigns|record|supervise)(\/|$)/.test(path)) {
       if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json'))
         return json(res, 415, { error: 'JSON required' });
       const input = req.method === 'POST' ? await body(req) : {};

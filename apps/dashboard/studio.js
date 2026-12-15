@@ -26,12 +26,18 @@ const values = () => ({
 let studio;
 let timer;
 let version = 0;
+let recording;
+let recordingTimer;
 
 async function api(path, body) {
   const response = await fetch(
     `/api/${path}`,
     body
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
       : {},
   );
   const result = await response.json();
@@ -45,12 +51,12 @@ function showError(error) {
   $('#error').scrollIntoView();
 }
 
-const trackerName = name => name === 'ADO' ? 'Azure DevOps (ADO)' : name;
+const trackerName = (name) => (name === 'ADO' ? 'Azure DevOps (ADO)' : name);
+const option = (value, label, enabled = true) =>
+  `<option value="${esc(value)}" ${enabled ? '' : 'disabled'}>${esc(label)}${enabled ? '' : ' · setup needed'}</option>`;
 
 function configure() {
-  const option = (value, label, enabled = true) =>
-    `<option value="${esc(value)}" ${enabled ? '' : 'disabled'}>${esc(label)}${enabled ? '' : ' · setup needed'}</option>`;
-  fields.target.innerHTML = studio.targets.map((url) => option(url, url)).join('');
+  configureTargets();
   fields.agent.innerHTML = studio.providers
     .map(({ name, model, enabled }) => option(name, model ? `${name} · ${model}` : name, enabled))
     .join('');
@@ -69,14 +75,204 @@ function configure() {
   controls();
 }
 
+function appCatalog() {
+  const known = studio.apps || [];
+  return known.length
+    ? known
+    : studio.targets.map((target) => ({
+        target,
+        label: target,
+        kind: 'web',
+        runner: 'Local Chromium',
+        templates: [],
+        remote: false,
+      }));
+}
+
+function configureTargets() {
+  const current = fields.target.value;
+  const catalog = appCatalog();
+  const kinds = [...new Set(catalog.map((app) => app.kind))];
+  const previousKind = fields.kind.value;
+  fields.kind.innerHTML = kinds
+    .map((kind) =>
+      option(
+        kind,
+        kind === 'web'
+          ? 'Web application'
+          : kind === 'macos'
+            ? 'macOS application'
+            : kind === 'windows'
+              ? 'Windows application'
+              : 'Electron application',
+      ),
+    )
+    .join('');
+  if (kinds.includes(previousKind)) fields.kind.value = previousKind;
+  const options = catalog.filter((app) => app.kind === fields.kind.value);
+  fields.target.innerHTML = options.map((app) => option(app.target, `${app.label} · ${app.runner}`)).join('');
+  if (options.some((app) => app.target === current)) fields.target.value = current;
+  desktopOptions();
+}
+
+function syncExecution() {
+  const kind = fields.kind.value;
+
+  $('#executionHint').textContent =
+    kind === 'web'
+      ? 'Web checks can run unattended, visible, or step-by-step.'
+      : fields.execution.value === 'supervised'
+        ? 'Each action pauses for your approval in the campaign journal.'
+        : 'Native apps require an unlocked interactive runner. Choose supervised for sensitive flows.';
+}
+
+function desktopOptions() {
+  const surface = document.querySelector('[name=surface]:checked')?.value || 'web';
+  const apps = appCatalog().filter((app) => app.kind === surface);
+  const select = $('#desktopPath');
+  const old = select.value;
+  select.innerHTML = apps.length
+    ? apps
+        .map((app) => option(app.target, `${app.label} · ${app.runner}${app.remote ? ' · remote' : ''}`))
+        .join('')
+    : '<option value="">No approved runner for this surface</option>';
+  if (apps.some((app) => app.target === old)) select.value = old;
+  const selected = apps.find((a) => a.target === select.value);
+  $('#desktopPathHint').textContent = selected
+    ? (selected.remote ? 'Remote session on ' + selected.runner : 'Local session') +
+      (selected.templates.length ? ' · Templates: ' + selected.templates.join(', ') : '')
+    : 'Add this app to data/apps.json and restart. See Guide → Configure Windows, macOS, Electron and remote VMs.';
+  $('[data-desktop-action="launch"]').disabled = !selected || !!recording;
+  document
+    .querySelectorAll('#desktopRecorder button, #desktopAction')
+    .forEach((el) => (el.disabled = !recording));
+  if (!recording) $('#runnerState').textContent = selected ? 'Ready to open' : 'Setup required';
+}
+
 function controls() {
   $('#document').hidden = fields.source.value !== 'docs';
   $('#privacy').textContent =
     fields.agent.value === 'Local'
       ? 'Built-in rules. No model or API key required.'
       : `Drafting sends ${fields.source.value === 'docs' ? 'your requirements' : 'the page accessibility snapshot'} to ${fields.agent.value}.`;
+  if (fields.source.value === 'record')
+    $('#privacy').textContent =
+      'Recording actions run immediately. Review the resulting plan before replaying it.';
   $('#options').hidden = !routing.loop.checked;
   routing.limit.disabled = !routing.loop.checked;
+  syncExecution();
+}
+
+function desktopControl(control) {
+  const name = esc(control.name || 'Unnamed control');
+  const role = esc(control.role || 'control');
+  const action = role === 'input' ? 'fill' : role === 'text' ? 'see' : 'click';
+  return `<button class="control" data-record-step="${action} ${name}" title="${action} ${name}"><span>${name}</span><small>${role}</small></button>`;
+}
+
+function clearRecording() {
+  clearTimeout(recordingTimer);
+  recording = undefined;
+  $('#desktopPreview')?.remove();
+  $('#desktopControls').textContent = 'No active session.';
+  $('#desktopSession .muted').textContent = 'Inspect the application before acting.';
+  $('#desktopSteps').value = '';
+  $('#desktopAction').value = '';
+  $('#recordState').textContent = 'Off';
+  $('#runnerState').classList.remove('online');
+  document.querySelectorAll('[name=surface],#desktopPath').forEach((el) => (el.disabled = false));
+  desktopOptions();
+}
+function abandon() {
+  if (!recording) return;
+  fetch('/api/record/stop', {
+    method: 'POST',
+    keepalive: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: recording.id }),
+  }).catch(() => {});
+  clearRecording();
+}
+window.addEventListener('pagehide', abandon);
+function renderRecording(state) {
+  clearTimeout(recordingTimer);
+  recordingTimer = setTimeout(() => {
+    clearRecording();
+    showError(Error('Recording expired. Open a new session.'));
+  }, 300000);
+  document.querySelectorAll('#desktopRecorder button, #desktopAction').forEach((el) => (el.disabled = false));
+  if (!state) return;
+  recording = state.id ? state : recording;
+  $('#runnerState').textContent = state.id ? '● Supervised session open' : '○ Runner not started';
+  $('#runnerState').classList.toggle('online', Boolean(state.id));
+  $('#recordState').textContent = state.id ? 'Session open' : 'Off';
+  if (Array.isArray(state.controls))
+    $('#desktopControls').innerHTML = state.controls.length
+      ? state.controls
+          .filter(
+            (c, i, all) => all.findIndex((other) => other.name === c.name && other.role === c.role) === i,
+          )
+          .map(desktopControl)
+          .join('')
+      : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
+  if (Array.isArray(state.steps)) $('#desktopSteps').value = state.steps.join('\n');
+  $('#desktopSession .muted').textContent = state.text;
+  const locked = Boolean(state.id);
+  document.querySelectorAll('[name=surface]').forEach((input) => (input.disabled = locked));
+  $('#desktopPath').disabled = locked;
+  document.querySelector('[data-desktop-action="launch"]').disabled = locked;
+  const image =
+    state.image && (state.image.startsWith?.('data:') ? state.image : `data:image/png;base64,${state.image}`);
+  let preview = $('#desktopPreview');
+  if (!image) preview?.remove();
+  if (image) {
+    if (!preview) {
+      preview = document.createElement('img');
+      preview.id = 'desktopPreview';
+      preview.alt = 'Current supervised application window';
+      $('#desktopSession').append(preview);
+    }
+    preview.src = image;
+  }
+}
+
+async function startDesktop() {
+  const target = $('#desktopPath').value;
+  if (!target) throw new Error('Choose an approved application first.');
+  const app = appCatalog().find((candidate) => candidate.target === target);
+  if (!app) throw new Error('That application is no longer approved for this runner.');
+  fields.kind.value = app.kind;
+  configureTargets();
+  fields.target.value = target;
+  const state = await api('record/start', { target });
+  if (location.hash !== '#desktop') {
+    await api('record/stop', { id: state.id });
+    return;
+  }
+  renderRecording(state);
+}
+
+async function recordDesktopStep(step) {
+  if (!recording?.id) throw new Error('Open a supervised session first.');
+  const state = await api('record/step', { id: recording.id, step });
+  if (recording?.id === state.id) renderRecording(state);
+}
+
+async function finishDesktop() {
+  if (!recording?.id) throw new Error('Open a supervised session first.');
+  const plan = await api('record/stop', { id: recording.id });
+  clearRecording();
+  delivery.reset();
+
+  $('#recordState').textContent = 'Ready to review';
+  fields.source.value = 'record';
+  fields.agent.value = 'Local';
+  fields.execution.value = 'supervised';
+  controls();
+  $('#script').value = plan.script;
+  $('#evidence').textContent = plan.evidence || 'Guided desktop session';
+  location.hash = 'builder';
+  step(1);
 }
 
 function step(index) {
@@ -86,17 +282,21 @@ function step(index) {
     .querySelectorAll('.steps span')
     .forEach((span, position) => span.classList.toggle('active', position === index));
   window.scrollTo(0, 0);
-  $('form:not([hidden]) :is(input,textarea,select)').focus({ preventScroll: true });
+  $('form:not([hidden]) :is(input,textarea,select)').focus({
+    preventScroll: true,
+  });
 }
 
 function roundTrail(item) {
-  const marks = item.results.map(result => {
+  const marks = item.results.map((result) => {
     const outcome = result.failed ? 'failed' : 'passed';
     const label = `Round ${result.round}: ${result.passed} passed, ${result.failed} failed`;
     return `<span class="mark ${outcome}" role="img" aria-label="${label}" title="${label}">${result.failed ? '×' : '✓'}</span>`;
   });
   if (item.results.length < item.round) {
-    marks.push(`<span class="mark" role="img" aria-label="Round ${item.round}: ${esc(item.status)}">${item.status === 'error' ? '!' : '…'}</span>`);
+    marks.push(
+      `<span class="mark" role="img" aria-label="Round ${item.round}: ${esc(item.status)}">${item.status === 'error' ? '!' : '…'}</span>`,
+    );
   }
   return `<span class="trail">${marks.join('')}<span>Round ${item.round} of ${item.limit}</span></span>`;
 }
@@ -105,13 +305,20 @@ const guide = $('#guide');
 const search = $('#guideSearch');
 const topics = [...guide.querySelectorAll('details')];
 let intro = true;
-try { intro = localStorage.getItem('jca:intro') !== 'done'; } catch {}
+try {
+  intro = localStorage.getItem('jca:intro') !== 'done';
+} catch {}
 function setIntro(show) {
   intro = show;
   $('#welcome').hidden = !show;
-  try { localStorage.setItem('jca:intro', show ? 'show' : 'done'); } catch {}
+  try {
+    localStorage.setItem('jca:intro', show ? 'show' : 'done');
+  } catch {}
 }
-$('#dismiss').onclick = () => { setIntro(false); render(); };
+$('#dismiss').onclick = () => {
+  setIntro(false);
+  render();
+};
 $('#help').onclick = () => {
   guide.showModal();
   search.focus();
@@ -121,18 +328,20 @@ $('#replay').onclick = () => {
   guide.close();
   setIntro(true);
   location.hash = 'workspace';
-  $('#welcome').scrollIntoView({block:'center'});
+  $('#welcome').scrollIntoView({ block: 'center' });
 };
 function filterGuide() {
   const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let count = 0;
   for (const topic of topics) {
     const content = topic.textContent.toLowerCase();
-    topic.hidden = !words.every(word => content.includes(word));
+    topic.hidden = !words.every((word) => content.includes(word));
     topic.open = words.length ? !topic.hidden : topic === topics[0];
     if (!topic.hidden) count++;
   }
-  $('#guideCount').textContent = count ? count + (count === 1 ? ' topic' : ' topics') : 'No matching topics. Try “planner”, “JSON” or “retest”.';
+  $('#guideCount').textContent = count
+    ? count + (count === 1 ? ' topic' : ' topics')
+    : 'No matching topics. Try “planner”, “JSON” or “retest”.';
   guide.scrollTop = 0;
 }
 search.oninput = filterGuide;
@@ -181,12 +390,26 @@ function connections() {
     '<h2>Reporting & repair</h2>' +
     list([
       ...Object.entries(studio.routes).map(([name, destination]) =>
-        row(trackerName(name), destination || (name === 'ADO' ? 'PACK_ADO_ORG + PACK_ADO_PROJECT + PACK_ADO_PAT' : `See PACK_${name.toUpperCase()}_* in .env.example`), destination),
+        row(
+          trackerName(name),
+          destination ||
+            (name === 'ADO'
+              ? 'PACK_ADO_ORG + PACK_ADO_PROJECT + PACK_ADO_PAT'
+              : `See PACK_${name.toUpperCase()}_* in .env.example`),
+          destination,
+        ),
       ),
       row('Repair webhook', 'PACK_REPAIR_URL + PACK_REPAIR_TOKEN', studio.repairReady),
       row('Ready callback', 'PACK_CALLBACK_TOKEN', studio.callbackReady),
     ]) +
-    '<p>Configuration indicates settings only. Connectivity is checked during use.</p>';
+    '<h2>Automation runners</h2>' +
+    list(
+      appCatalog().map((app) =>
+        row(app.label, `${app.kind} · ${app.runner}${app.remote ? ' · remote' : ''}`, true),
+      ),
+      'No approved applications configured yet.',
+    ) +
+    '<p>Configuration indicates settings only. Connectivity is checked when a session or campaign starts.</p>';
 }
 
 function deliveryReceipt(result) {
@@ -199,7 +422,7 @@ function deliveryReceipt(result) {
 
 function detail(item) {
   if (!item) throw new Error('Campaign not found. Return to Workspace.');
-  const fingerprint = JSON.stringify([item, studio.callbackReady]);
+  const fingerprint = JSON.stringify([item, studio.callbackReady, studio.pending]);
   if (detail.last === fingerprint) return;
   detail.last = fingerprint;
   $('#detail').innerHTML =
@@ -207,6 +430,7 @@ function detail(item) {
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${roundTrail(item)}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
+    ${studio.pending?.campaign === item.id ? `<div class="supervise"><div><b>SUPERVISION REQUIRED</b><strong>${esc(studio.pending.step || 'Approve the next desktop action')}</strong><small>${esc(studio.pending.lane)} · Confirm this step before it runs.</small></div><div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>` : ''}
     ${
       item.status === 'waiting'
         ? `<div class="card"><h2>Verify the next build</h2>After deploying the fix, rerun this exact plan.
@@ -223,17 +447,31 @@ function detail(item) {
         (
           result,
         ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
-      <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>`).join('')}</article>`,
+      <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>${artifactLinks(test.artifacts)}`).join('')}</article>`,
       )
       .join('')}
     <button class="light" data-copy>Reuse plan</button>`;
+}
+
+function artifactLinks(artifacts = []) {
+  return artifacts
+    .filter(
+      (file) => typeof file.path === 'string' && /^\/api\/evidence\/[a-f0-9-]{36}\.png$/.test(file.path),
+    )
+    .map(
+      (file) =>
+        `<a class="evidence-link" href="${esc(file.path)}" target="_blank" rel="noopener noreferrer">View ${esc(file.name || 'evidence')} ↗</a>`,
+    )
+    .join('');
 }
 
 async function render() {
   clearTimeout(timer);
   const request = ++version;
   const [route, id, parent] = location.hash.slice(1).split('/');
-  const view = ['builder', 'connections', 'runs', 'detail', 'result'].includes(route) ? route : 'workspace';
+  const view = ['builder', 'connections', 'desktop', 'runs', 'detail', 'result'].includes(route)
+    ? route
+    : 'workspace';
   $('#error').hidden = true;
   document.querySelectorAll('main section').forEach((section) => (section.hidden = section.id !== view));
   document
@@ -248,6 +486,7 @@ async function render() {
     $('#health').textContent = '● Runner online';
     if (view === 'workspace') workspace(summary);
     if (view === 'connections') connections();
+    if (view === 'desktop' && !recording) desktopOptions();
     if (view === 'detail') detail(studio.campaigns.find((item) => item.id === id));
     if (view === 'runs') {
       const [runs, flakes] = await Promise.all([api('runs?limit=50'), api('flakes')]);
@@ -273,7 +512,7 @@ async function render() {
         list(
           tests.map(
             (test) =>
-              `<div class="entry"><div class="grow">${esc(test.title)}<small>${esc(test.project)} · ${esc(test.location)} · ${test.retries} retries · ${test.duration_ms} ms</small>${test.error_message ? `<pre>${esc(test.error_message)}</pre>` : ''}</div>${badge(test.status)}</div>`,
+              `<div class="entry"><div class="grow">${esc(test.title)}<small>${esc(test.project)} · ${esc(test.location)} · ${test.retries} retries · ${test.duration_ms} ms</small>${test.error_message ? `<pre>${esc(test.error_message)}</pre>` : ''}${artifactLinks(artifacts.filter((file) => file.test_key === test.test_key))}</div>${badge(test.status)}</div>`,
           ),
           'No checks',
         ) +
@@ -288,14 +527,22 @@ async function render() {
           ['testing', 'reporting', 'waiting'].includes(item.status),
       )
     )
-      timer = setTimeout(render, 3000);
+      timer = setTimeout(render, view === 'detail' ? 1000 : 3000);
   } catch (error) {
     $('#health').textContent = 'Check connection';
     showError(error);
   }
 }
 
+$('#desktopPath').onchange = desktopOptions;
 setup.onchange = delivery.onchange = controls;
+fields.kind.addEventListener('change', () => {
+  configureTargets();
+  controls();
+});
+document
+  .querySelectorAll('[name=surface]')
+  .forEach((input) => input.addEventListener('change', desktopOptions));
 $('#file').onchange = async (event) => {
   const file = event.target.files[0];
   if (file) fields.docs.value = await file.text();
@@ -308,6 +555,13 @@ document.addEventListener('submit', async (event) => {
   button.textContent = 'Working…';
   try {
     if (event.target === setup) {
+      if (fields.source.value === 'record') {
+        document.querySelector('[name=surface][value="' + fields.kind.value + '"]').checked = true;
+        desktopOptions();
+        $('#desktopPath').value = fields.target.value;
+        location.hash = 'desktop';
+        return;
+      }
       const input = values();
       const plan = await api('learn', input);
       if (JSON.stringify(input) !== JSON.stringify(values())) throw new Error('Setup changed. Draft again.');
@@ -316,7 +570,11 @@ document.addEventListener('submit', async (event) => {
       step(1);
     } else if (event.target === $('#review')) {
       const input = values();
-      const { count } = await api('learn/validate', { script: $('#script').value, mode: input.mode });
+      const { count } = await api('learn/validate', {
+        script: $('#script').value,
+        mode: input.mode,
+        target: input.target,
+      });
       $('#recap').textContent =
         `${input.name} · ${input.target} · ${input.mode} · ${count} scenario${count === 1 ? '' : 's'}`;
       step(2);
@@ -344,6 +602,7 @@ document.addEventListener('click', async (event) => {
   const button = event.target.closest('button');
   if (!button) return;
   const data = button.dataset;
+  if (data.desktopAction || data.recordStep) $('#error').hidden = true;
   const item = studio?.campaigns.find((entry) => location.hash === `#detail/${entry.id}`);
   if ('refresh' in data) return render();
   if ('back' in data) return step(Number(data.back));
@@ -352,6 +611,11 @@ document.addEventListener('click', async (event) => {
     delivery.reset();
     configure();
     if (item) {
+      const selected = appCatalog().find((a) => a.target === item.target);
+      if (!selected) return showError(Error('This target is no longer configured.'));
+      fields.kind.value = selected.kind;
+      configureTargets();
+      fields.execution.value = item.execution || 'unattended';
       for (const key of ['name', 'target', 'mode', 'agent', 'source']) fields[key].value = item[key];
       $('#script').value = item.script;
       $('#evidence').textContent = 'Reused from ' + item.name;
@@ -359,6 +623,52 @@ document.addEventListener('click', async (event) => {
     }
     location.hash = 'builder';
     step(item ? 1 : 0);
+  }
+  if (data.desktopAction) {
+    button.disabled = true;
+    try {
+      if (data.desktopAction === 'launch') await startDesktop();
+      if (data.desktopAction === 'snapshot') await recordDesktopStep('snapshot');
+      if (data.desktopAction === 'record') {
+        const step = $('#desktopAction').value.trim();
+        if (!step) throw new Error('Describe the visible step to record, or select a discovered control.');
+        await recordDesktopStep(step);
+        $('#desktopAction').value = '';
+      }
+      if (data.desktopAction === 'stop-record') await finishDesktop();
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = data.desktopAction === 'launch' ? !!recording : !recording;
+    }
+    return;
+  }
+  if (data.recordStep) {
+    try {
+      if (data.recordStep.startsWith('fill ')) {
+        $('#desktopAction').value = data.recordStep + ' = ';
+        $('#desktopAction').focus();
+        return;
+      }
+      await recordDesktopStep(data.recordStep);
+    } catch (error) {
+      showError(error);
+    }
+    return;
+  }
+  if (data.supervise && studio?.pending) {
+    button.disabled = true;
+    try {
+      await api('supervise', {
+        token: studio.pending.token,
+        approve: data.supervise === 'approve',
+      });
+      await render();
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+    return;
   }
   if (data.action && item) {
     button.disabled = true;
@@ -373,6 +683,7 @@ document.addEventListener('click', async (event) => {
   }
 });
 window.onhashchange = () => {
+  if (location.hash !== '#desktop') abandon();
   window.scrollTo(0, 0);
   render();
 };
