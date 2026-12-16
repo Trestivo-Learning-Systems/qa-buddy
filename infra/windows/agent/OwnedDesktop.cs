@@ -116,11 +116,46 @@ sealed class OwnedDesktop : IDisposable
     public static bool Active(Candidate candidate) =>
         candidate.Handle != IntPtr.Zero && GetForegroundWindow() == candidate.Handle;
 
+    // Only request focus on the sole replacement of a window we just activated.
+    // Windows may decline. Do not synthesize input or relax the foreground check.
+    public void RequestFocus(Candidate candidate)
+    {
+        var current = Candidates();
+        if (current.Length == 1 && current[0] == candidate && !Active(candidate))
+            SetForegroundWindow(candidate.Handle);
+    }
+
+    // A WinForms Invoke provider can block until ShowDialog returns. Bound
+    // the synchronous call on real button HWNDs. Never replay a sent click.
+    public bool TryInvokeButton(Candidate owner, IntPtr button)
+    {
+        if (button == IntPtr.Zero) return false;
+        var name = new StringBuilder(256);
+        if (GetClassName(button, name, name.Capacity) == 0 ||
+            !name.ToString().StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase))
+            return false;
+        Verify(owner);
+        GetWindowThreadProcessId(button, out var pid);
+        if (pid != Pid || !IsChild(owner.Handle, button) || !IsWindowEnabled(button) || !IsWindowVisible(button))
+            throw new Refusal("Button ownership or state changed. Take a fresh snapshot.");
+        const uint BM_CLICK = 0x00F5;
+        const uint SMTO_BLOCK = 1, SMTO_ABORTIFHUNG = 2;
+        if (SendMessageTimeout(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG, 800, out _) != IntPtr.Zero) return true;
+
+        // A blocking dialog disables its owner. A timeout alone proves nothing.
+        var next = Candidates();
+        if (next.Length == 1 && next[0] != owner && Active(next[0]) &&
+            GetProp(owner.Handle, property) == owner.Cookie && !IsWindowEnabled(owner.Handle) && GetWindow(next[0].Handle, 4 /* GW_OWNER */) == owner.Handle)
+            return true;
+        throw new UnknownActivation();
+    }
+
     public void Verify(Candidate candidate)
     {
         CheckProcess();
         if (!Active(candidate) || !Eligible(candidate.Handle) || GetProp(candidate.Handle, property) != candidate.Cookie)
-            throw new Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
+            throw new WindowChanged();
     }
 
     public void Print(Candidate candidate, string path)
@@ -184,6 +219,12 @@ sealed class OwnedDesktop : IDisposable
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder name, int size);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out UIntPtr result);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr h, string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(IntPtr h, string name, IntPtr value);
@@ -199,4 +240,6 @@ sealed class OwnedDesktop : IDisposable
     [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
 }
 
-sealed class Refusal(string reason) : Exception(reason);
+class Refusal(string reason) : Exception(reason);
+sealed class WindowChanged() : Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
+sealed class UnknownActivation() : Refusal("Button activation outcome unknown. Inspect the result before retrying.");

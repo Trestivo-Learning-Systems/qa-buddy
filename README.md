@@ -296,6 +296,8 @@ For Windows clients that start with a dialog, use **Knowledge → Inspect openin
 
 For a remote Windows application, use **Connections → Downloads → Download Windows runner**. The portable x64 ZIP includes Node.js, the runner and a self-contained FlaUI agent. Check [the SHA-256](docs/components.md#check-the-archive), extract it on an unlocked Windows test desktop and open README.txt. No SDK, GitHub Actions registration or administrator installation is required on the test desktop. Follow [the pairing steps](docs/pairing.md) to generate a code and verify over outbound HTTPS or a tunnel. For a [self-signed test server](docs/central.md#self-signed-lab-certificate), **Open Dashboard** and **Start Runner** each offer a temporary exception after fingerprint confirmation. Windows uses **Start Runner.cmd** and Apple silicon Macs use **Start Runner.command**.
 
+If a Windows app opens Microsoft sign-in in the default browser, choose **Wait for Microsoft browser sign-in** in **Start Runner.cmd** and pair the `windows-sso` profile. The ZIP includes an optional browser extension for one cached test-account selection in Edge, Chrome or Firefox. [Set up MSAL sign-in and verify the returned native window](docs/authentication.md#windows-msal-sign-in). Passwords, consent and MFA remain manual.
+
 For Apple silicon, build on a Mac with the Swift toolchain using `npm run package:macos`, then run `npm run test:macos-package`. For Windows, run `npm run package:windows` with the .NET 10 SDK and project dependencies installed. Run `npm run test:windows-package` to check the resulting archive. See [Windows packaging and verification](tests/windows/README.md) and [remote connections](docs/desktop.md#remote-runner-or-dedicated-vm).
 
 

@@ -35,7 +35,7 @@ const safeChildEnv = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
-        !/(?:^ELECTRON_RUN_AS_NODE|^NODE_OPTIONS|^PACK_|API[_-]?KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|AWS_|AZURE_|OPENAI_|ANTHROPIC_|GEMINI_)/i.test(
+        !/(?:^ELECTRON_RUN_AS_NODE|^NODE_OPTIONS|^PACK_|^QA_BUDDY_WINDOWS_|API[_-]?KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|AWS_|AZURE_|OPENAI_|ANTHROPIC_|GEMINI_)/i.test(
           key,
         ),
     ),
@@ -78,28 +78,29 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response) ||
-              (response.controls && response.backend !== this.backend))
+              ((response.controls || next.op === 'identity') && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
         }
         this.pending.shift();
         clearTimeout(next.timer);
-        if (response.ok) next.resolve(response);
-        else
-          next.reject(
-            Error(
-              this.windows
-                ? this.describe(response.error, next, response.cleanup)
-                : response.error || 'Native agent failed',
-            ),
-          );
+        if (response.ok) {
+          this.lastSuccess = next.op + ' #' + next.id;
+          next.resolve(response);
+        } else {
+          const error = Error(this.windows
+            ? this.describe(response.error, next, response.cleanup, response.focusRequired)
+            : response.error || 'Native agent failed');
+          if (this.windows && response.focusRequired === true) error.focusRequired = true;
+          next.reject(error);
+        }
       }
     });
     this.child.once('error', () => this.fail('Native agent could not start'));
     this.child.once('close', () => this.fail('Native agent exited'));
   }
-  describe(reason, request, cleanup) {
+  describe(reason, request, cleanup, focusRequired) {
     const status = ['active', 'closed', 'none', 'unverified'].includes(cleanup) ? cleanup : 'unverified';
     return (
       reason +
@@ -111,7 +112,9 @@ export class JsonLineAgent {
       (request?.id ?? this.sequence) +
       ' · ' +
       (Date.now() - (request?.start ?? Date.now())) +
-      ' ms · candidates ' +
+      ' ms · last successful operation ' + (this.lastSuccess || 'none') +
+      (focusRequired ? ' · focus required' : '') +
+      ' · candidates ' +
       (this.candidates ?? 'unknown') +
       ' · cleanup ' +
       status +
@@ -153,6 +156,8 @@ export class JsonLineAgent {
 
 function validWindowsResponse(op, response) {
   if (op === 'close') return ['closed', 'none'].includes(response.cleanup);
+  if (op === 'identity') return typeof response.matched === 'boolean' && response.candidates === 1 &&
+      typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (response.pending === true)
     return (
       ['launch', 'discover'].includes(op) &&
@@ -548,16 +553,76 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   };
 }
 
+// A native identity provider may temporarily own the foreground. Never send
+// actions to it or accept a marker until the original process has focus again.
+export async function waitForWindowsIdentity(snapshot, verify, timeoutMs) {
+  const deadline = performance.now() + timeoutMs;
+  let previous;
+  let readFailures = 0;
+  while (performance.now() < deadline) {
+    try {
+      const view = await snapshot();
+      if (view.candidates !== 1 || !view.windowToken)
+        throw Error('Expected one owned Windows sign-in window.');
+      await verify(view);
+      if (performance.now() >= deadline) break;
+      if (previous === view.windowToken) return;
+      previous = view.windowToken;
+    } catch (error) {
+      // A splash HWND can disappear between enumeration and a UIA read.
+      // Discard that result. A new snapshot must pass the agent's original
+      // process, session, foreground and window-cookie checks from scratch.
+      const transient = error.focusRequired ||
+        /^(Active window changed\. )?Focus the approved window/.test(error.message) ||
+        error.message.startsWith('Window ownership changed. Take a fresh snapshot.');
+      // Some providers fail to read the accessibility tree while the native
+      // window is being rebuilt. Retry only the read, never a submitted step.
+      const rebuilding = error.message.startsWith('Windows automation failed. Check the interactive session and refresh.');
+      if (rebuilding && ++readFailures > 3) throw error;
+      if (!(error instanceof AuthenticationRequired) && !transient && !rebuilding) throw error;
+      previous = undefined;
+    }
+    await new Promise((done) => setTimeout(done, Math.min(350, Math.max(0, deadline - performance.now()))));
+  }
+  throw new AuthenticationRequired('Windows sign-in timed out. Return to the launched app and verify the profile marker.');
+}
+
 async function nativeSession(app, { mobile, profile, discovery }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args, app);
   const poll = app.kind === 'windows' && discovery === true && !profile;
   let probe;
+  const identity = app.kind === 'windows' && profile && app.profiles?.find((p) =>
+    p.id === profile && p.method === 'existing' && p.verifyText?.trim());
+  const wait = identity && process.env.QA_BUDDY_WINDOWS_HANDOFF_MS;
+  let coverage = 'No stable native window observed';
+  const identify = async (pinned) => {
+    const view = await agent.call({
+      op: 'identity', marker: identity.verifyText, expired: identity.expiredText, pinned,
+    });
+    coverage = (view.partial ? 'Partial accessibility coverage' : 'Native window inspected') +
+      (view.truncated ? ' including controls beyond the first 200' : '');
+    return view;
+  };
+  const requireMatch = (view) => {
+    if (view.matched !== true) throw new AuthenticationRequired();
+  };
   try {
-    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend, poll });
-    if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
+    if (wait && (!/^\d+$/.test(wait) || Number(wait) < 1000 || Number(wait) > 180000))
+      throw Error('QA_BUDDY_WINDOWS_HANDOFF_MS must be 1000–180000 milliseconds.');
+    // With a handoff the browser can take focus before native discovery even starts.
+    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend, poll: poll || !!wait });
+    if (wait) {
+      console.info('Windows sign-in · Complete the browser prompt, then focus the launched app. Waiting for the native identity marker.');
+      await waitForWindowsIdentity(() => identify(false), requireMatch, Number(wait));
+      console.info('Windows sign-in · Verified the native identity twice.');
+    } else if (identity) requireMatch(await identify(true));
+    else if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
-    await agent.close().catch(() => {});
+    const closed = await agent.close().catch(() => null);
+    if (wait && error.authRequired)
+      console.warn('Windows sign-in stopped. ' + coverage +
+        '. Check native focus and the exact visible UI Automation label. Cleanup ' + (closed?.cleanup || 'unverified') + '.');
     throw error;
   }
   async function capture(work) {
@@ -590,12 +655,9 @@ async function nativeSession(app, { mobile, profile, discovery }) {
           },
         }
       : {}),
-    verifyIdentity: async () =>
-      verifyNativeAuthentication(
-        await agent.call({ op: app.kind === 'windows' ? 'inspect' : 'snapshot' }),
-        app,
-        profile,
-      ),
+    verifyIdentity: async (refresh = false) => identity
+      ? requireMatch(await identify(!refresh))
+      : verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile),
     async snapshot(pinned = false) {
       const response = await agent.call({ op: pinned && app.kind === 'windows' ? 'inspect' : 'snapshot' });
       if (app.kind === 'windows') {
@@ -725,7 +787,20 @@ export async function openSession(
     ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
     : nativeSession(app, { mobile, profile, discovery }));
   if (!profile) return driver;
-  const guarded = async (action) => {
+  const guarded = async (action, refresh = false, transition = false) => {
+    if (app.kind === 'windows') {
+      await driver.verifyIdentity(refresh);
+      const result = await action();
+      try {
+        await driver.verifyIdentity(transition);
+      } catch (error) {
+        // The helper already acknowledged this step. Keep it in a paused
+        // recording so the operator can inspect the result without replay.
+        if (transition && error.focusRequired) error.stepApplied = true;
+        throw error;
+      }
+      return result;
+    }
     await driver.verifyIdentity();
     try {
       return await action();
@@ -734,7 +809,7 @@ export async function openSession(
     }
   };
   return {
-    snapshot: () => guarded(() => driver.snapshot()),
+    snapshot: (pinned = false) => guarded(() => driver.snapshot(app.kind === 'windows'), !pinned),
     ...(driver.inspectDecision
       ? {
           inspectDecision: async (step) => {
@@ -743,7 +818,7 @@ export async function openSession(
           },
         }
       : {}),
-    step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
+    step: (raw, recovery) => guarded(() => driver.step(raw, recovery), false, true),
     checkLayout: () => guarded(() => driver.checkLayout?.()),
     quality: (options) => guarded(() => driver.quality?.(options)),
     visual: async () => {

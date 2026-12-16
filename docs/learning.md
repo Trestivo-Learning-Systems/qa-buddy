@@ -22,6 +22,8 @@ Use a disposable guest session and synthetic data. Choose **Inspect opening wind
 
 ### Windows opening windows and review
 
+A blocking WinForms dialog can outlast a button call. QA Buddy checks for an owned foreground dialog and never automatically resends an uncertain click. If Desktop pauses after a window change, focus the approved app and choose **Refresh controls**. Review the completed steps against the actual window. Interrupted recordings lose their map and preview, so start a fresh guest recording to publish a complete path. For a client that opens an external identity provider, see [Windows MSAL sign-in](authentication.md#windows-msal-sign-in).
+
 Use the complete updated runner with the matching dashboard and API. The approved executable must start a new instance on the unlocked interactive desktop. Keep it in front. Discovery waits for stable, enabled content and can start with a blocking dialog. If several windows qualify, focus the intended window on the runner and choose its active number in QA Buddy. Titles and screenshots are omitted from this prompt. **Stop discovery** cancels the opening and reports cleanup. If cleanup is unverified, check the disposable desktop before retrying. Never close an unrelated window.
 
 **Inspect opening window** issues no test action. A successful inspection closes the client and opens a five-minute preview. Check IDs, action labels, partial coverage and any change from the previous inventory. Choose **Share reviewed map** or **Discard**. A manager can remove a published observation from current coverage under **Windows inventories → Revoke inventory**. The audit history remains. Decision defaults are a separate control under **Decision memory**.

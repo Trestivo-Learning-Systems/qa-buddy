@@ -248,7 +248,8 @@ async function remote(app, options) {
   const request = async (payload) => {
     requireValid(!app.connectionReady || app.connectionReady(), 'Managed SSH tunnel is offline. Verify this runner in Connections.', 503);
     const response = await runnerRequest(app, token, { path: '/session', input: payload },
-      options.verify ? 210000 : 60000).catch((error) => {
+      payload.op === 'open' && app.kind === 'windows' && options.profile
+        ? 240000 : options.verify ? 210000 : 60000).catch((error) => {
       if (error.status) throw error;
       throw Error('Runner unavailable. Check the tunnel and runner service.');
     });
@@ -256,6 +257,11 @@ async function remote(app, options) {
     if (result.challenge) options.onChallenge?.(promptKind(result.challenge));
     if (result.authRequired)
       throw authError(options.profile, result.challenge && promptKind(result.challenge));
+    if (!response.ok && app.kind === 'windows' && result.focusRequired === true)
+      throw Object.assign(Error(result.error || 'Focus the approved window.'), {
+        focusRequired: true,
+        stepApplied: payload.op === 'step' && result.stepApplied === true,
+      });
     requireValid(response.ok, result.error || 'Runner command failed.', response.status);
     return result;
   };
@@ -562,6 +568,8 @@ export async function record(action, input) {
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
+    if (recording.paused && action !== 'stop' && !(action === 'step' && input.step === 'snapshot'))
+      throw Error('Focus the approved window and use Refresh controls before another action.');
     if (action === 'interpret') {
       requireValid(
         input.consent === true &&
@@ -619,7 +627,12 @@ export async function record(action, input) {
       );
       if (recording.map && lookup(target).kind === 'windows')
         recording.map.verify(await driver.snapshot(true));
-      await driver.step(step);
+      try {
+        await driver.step(step);
+      } catch (error) {
+        if (error.focusRequired && error.stepApplied) steps.push(step);
+        throw error;
+      }
       steps.push(step);
     }
     try {
@@ -633,6 +646,7 @@ export async function record(action, input) {
         snapshot,
         action === 'step' && input.step !== 'snapshot' ? input.step : undefined,
       );
+      recording.paused = false;
       recording.text = text.slice(0, 16000);
       const image =
         recording.profile || (windows && recording.learningRequested)
@@ -658,10 +672,20 @@ export async function record(action, input) {
         screens: recording.map?.result.screens.length,
       };
     } catch (err) {
-      await end();
+      if (!err.focusRequired || action === 'start') await end();
       throw err;
     }
   } catch (error) {
+    if (error.focusRequired && recording && recording.id === input.id && action === 'step') {
+      recording.paused = true;
+      recording.map = recording.preview = null;
+      recording.text = '';
+      return {
+        id: recording.id, steps: recording.steps, controls: [], image: null, paused: true, learning: false,
+        text: 'Focus the launched window on the Windows desktop, then use Refresh controls. No click will be repeated. ' +
+          'Last completed step ' + recording.steps.length + '. This recording will not publish a map. ' + error.message,
+      };
+    }
     if (recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
       recording.map = null;
       error.message += ' Learning stopped. This session will not publish a map.';

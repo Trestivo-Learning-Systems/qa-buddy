@@ -3,11 +3,13 @@
 const { readFileSync } = require('node:fs');
 let mode,
   backend,
-  screen = 'a';
+  screen = 'a',
+  identityReads = 0,
+  paused = false;
 require('node:readline')
   .createInterface({ input: process.stdin })
   .on('line', (line) => {
-    const { requestId, op, path, poll, choice, name, backend: provider } = JSON.parse(line);
+    const { requestId, op, path, poll, choice, name, backend: provider, marker } = JSON.parse(line);
     if (op === 'launch') {
       mode = readFileSync(path, 'utf8');
       backend = provider;
@@ -15,7 +17,30 @@ require('node:readline')
     const reply = { op, requestId, ok: true, candidates: 1, backend, elapsedMs: 501 };
     if (op === 'close') reply.cleanup = mode === 'unclean' ? 'unverified' : 'closed';
     else if (op === 'launch' && poll) reply.pending = true;
-    else if (op === 'discover' && mode === 'slow') reply.pending = true;
+    else if (op === 'identity') {
+      identityReads++;
+      if (identityReads === 1) {
+        Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
+      } else if (mode === 'handoff' && screen === 'b' && !paused) {
+        paused = true;
+        Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
+      } else {
+        Object.assign(reply, {
+          // Returning to screen A after Cancel simulates a different account.
+          matched:
+            mode === 'handoff' &&
+            marker === 'Verified operator' &&
+            identityReads >= 3 &&
+            !(paused && screen === 'a'),
+          windowToken: identityReads >= 3 ? '2' : '1',
+          truncated: true,
+          partial: true,
+        });
+      }
+    } else if (op === 'snapshot' && mode === 'focus' && screen === 'b' && !paused) {
+      paused = true;
+      Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
+    } else if (op === 'discover' && mode === 'slow') reply.pending = true;
     else if (op === 'discover' && mode === 'ambiguous' && !choice) {
       reply.pending = true;
       reply.choices = [

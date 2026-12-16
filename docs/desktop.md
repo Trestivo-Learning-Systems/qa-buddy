@@ -80,6 +80,8 @@ Windows learning omits automatic screenshots, and Windows failures omit shared P
 
 **Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked. See [dialog discovery, Stop and review](learning.md#windows-opening-windows-and-review).
 
+When a Windows client launches the system browser, use [Windows MSAL sign-in](authentication.md#windows-msal-sign-in). Update the dashboard, API and full Windows runner together. After a dialog closes, Desktop may ask you to focus the native window and **Refresh controls**. Check what changed before repeating any action.
+
 For [outbound HTTPS](pairing.md#outbound-https-on-a-team-server), the runner initiates the connection to the central dashboard and requires no incoming desktop port. A source runner can also use this mode with one approved application.
 
 **Source-based setup for a loopback tunnel and custom catalogs**

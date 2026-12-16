@@ -179,7 +179,9 @@ function desktopProfileControls(target) {
   const active = profiles.find((profile) => profile.id === desktop.value);
   $('#desktopProfileHint').textContent = active?.mfa
     ? '2FA required. Verify this identity in Connections before opening a session. Replay pauses for verification.'
-    : 'Choose a protected profile only when the target needs a sign-in.';
+    : active?.id === 'windows-sso'
+      ? 'Arm the optional QA Buddy extension before opening. Complete sign-in on the Windows runner, then focus the native app.'
+      : 'Choose a protected profile only when the target needs a sign-in.';
 }
 
 function selectedProfiles() {
@@ -381,8 +383,15 @@ function renderRecording(state) {
           )
           .map(desktopControl)
           .join('')
-      : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
+      : state.paused
+        ? '<div class="empty">Refresh controls after returning to the approved window.</div>'
+        : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
   if (Array.isArray(state.steps)) $('#desktopSteps').value = state.steps.join('\n');
+  if (state.paused) {
+    $('#recordState').textContent = 'Paused · Refresh controls to resume';
+    $('#desktopAction').disabled = true;
+    $('[data-desktop-action="record"]').disabled = true;
+  }
   $('#desktopSession .muted').textContent = (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
   const locked = Boolean(state.id);
   document.querySelectorAll('[name=surface]').forEach((input) => (input.disabled = locked));
@@ -414,9 +423,16 @@ async function startDesktop() {
   const profile = $('#desktopProfile').value;
   const learnPath = !$('#learnOptions').hidden && $('#learnPath').checked;
   const input = { target, learnPath, sandbox: learnPath, profiles: profile ? [profile] : [] };
-  const state = app.kind === 'windows' && !profile
-    ? await (await import('./intelligence.js')).openWindows(api, 'record/start', input, $('#desktopPath').closest('article'))
-    : await api('record/start', input);
+  const waiting = app.kind === 'windows' && profile;
+  if (waiting) $('#runnerState').textContent = 'Waiting for sign-in · Complete any browser prompt and return to the native window.';
+  let state;
+  try {
+    state = app.kind === 'windows' && !profile
+      ? await (await import('./intelligence.js')).openWindows(api, 'record/start', input, $('#desktopPath').closest('article'))
+      : await api('record/start', input);
+  } finally {
+    if (waiting) $('#runnerState').textContent = 'Ready to open';
+  }
   if (location.hash !== '#desktop') {
     await api('record/stop', { id: state.id });
     return;
@@ -716,7 +732,9 @@ function connections() {
       const key = `${profile.target}/${profile.id}`;
       const status = authStatus.get(key);
       const hint =
-        profile.method === 'interactive'
+        profile.id === 'windows-sso' && profile.method === 'existing'
+          ? 'Arm the optional browser extension for one test sign-in. Return focus to the native Windows app after verification.'
+          : profile.method === 'interactive'
           ? 'Complete the sign-in and any MFA in the runner window.'
           : 'Verification runs on the approved runner.';
       return `<div class="entry auth-entry ${profile.mfa ? 'requires-mfa' : ''}"><div class="grow"><strong>${esc(profile.label || profile.id)}</strong><small>${esc(profile.application)} · ${esc(profile.method || 'runner profile')} · ID ${esc(profile.id)}${profile.mfa ? ' · 2FA required' : ''}</small><small class="auth-hint">${profile.mfa ? 'A person must complete the second factor in the runner window. QA Buddy never requests the code.' : hint}</small><span class="auth-status ${esc(status?.kind || '')}" data-auth-status="${esc(key)}" role="status" aria-live="polite">${esc(status?.message || '')}</span></div><span class="badge">Private</span><button class="light" data-auth="verify" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">${profile.mfa ? 'Complete 2FA' : 'Verify sign-in'}</button>${['interactive', 'password'].includes(profile.method) && !profile.mfaLocked ? `<button class="light" data-auth="mfa"  data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}" data-mfa="${profile.mfa ? 'false' : 'true'}">${profile.mfa ? 'Mark as no 2FA' : 'Mark 2FA required'}</button>` : ''}${profile.method === 'interactive' || profile.mfa ? `<button class="light" data-auth="forget" data-target="${esc(profile.target)}" data-profile="${esc(profile.id)}">Forget session</button>` : ''}</div>`;
@@ -1541,7 +1559,8 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       showError(error);
     } finally {
-      button.disabled = data.desktopAction === 'launch' ? !!recording : !recording;
+      button.disabled = data.desktopAction === 'launch' ? !!recording : !recording ||
+        (data.desktopAction === 'record' && !!recording.paused);
     }
     return;
   }

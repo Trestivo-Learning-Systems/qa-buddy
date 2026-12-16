@@ -121,6 +121,7 @@ async function start() {
   });
   const prompt = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
   let path, backend, id, token;
+  let marker = process.env.QA_BUDDY_WINDOWS_SIGNED_IN_MARKER?.trim();
   try {
     id = (await prompt.question('Application ID [windows-qa]: ')).trim() || 'windows-qa';
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(id)) throw Error('Invalid application ID.');
@@ -145,6 +146,36 @@ async function start() {
       throw Error('Choose a local EXE in a dedicated product directory.');
     backend = (await prompt.question('Automation backend [uia3] or uia2: ')).trim().toLowerCase() || 'uia3';
     if (!['uia3', 'uia2'].includes(backend)) throw Error('Choose uia2 or uia3.');
+    if (
+      !marker &&
+      !process.env.PACK_RUNNER_TOKEN &&
+      !process.env.PACK_RUNNER_PAIR_CODE &&
+      /^y(es)?$/i.test((await prompt.question('Wait for Microsoft browser sign-in? [y/N] ')).trim())
+    ) {
+      marker = (await prompt.question('Exact native identity label after sign-in (no secrets): ')).trim();
+      if (!marker) throw Error('Use a unique visible label of 1–200 characters.');
+    }
+    if (marker) {
+      if (marker.length > 200) throw Error('Use a unique visible label of 1–200 characters.');
+      process.env.QA_BUDDY_WINDOWS_HANDOFF_MS ||= '150000';
+      const wait = Number(process.env.QA_BUDDY_WINDOWS_HANDOFF_MS);
+      if (
+        !/^\d+$/.test(process.env.QA_BUDDY_WINDOWS_HANDOFF_MS) ||
+        !Number.isInteger(wait) ||
+        wait < 1000 ||
+        wait > 180000
+      )
+        throw Error('Use a sign-in wait of 1000–180000 ms.');
+      console.log('Pair with the windows-sso profile. Allow ' + wait / 1000 + ' seconds for sign-in.');
+      console.log('Optional one-time account picker in the system browser:');
+      console.log('Edge or Chrome · Load unpacked from ' + join(dirname(agent), 'signin', 'chromium'));
+      console.log(
+        'Firefox · Load the temporary add-on ' + join(dirname(agent), 'signin', 'firefox', 'manifest.json'),
+      );
+      console.log(
+        'Open the QA Buddy extension in the test browser and arm it before the test. See README.txt.',
+      );
+    }
     await configureRunner(prompt);
     token = await runnerToken(prompt, id, path, () => {
       muted = true;
@@ -156,7 +187,10 @@ async function start() {
   const folder = await mkdtemp(join(tmpdir(), 'qa-buddy-'));
   try {
     const catalog = join(folder, 'apps.json');
-    await writeFile(catalog, JSON.stringify([{ id, kind: 'windows', path, backend }]));
+    const profiles = marker ? [{ id: 'windows-sso', method: 'existing', verifyText: marker }] : [];
+    await writeFile(catalog, JSON.stringify([{ id, kind: 'windows', path, backend, profiles }]), {
+      mode: 0o600,
+    });
     Object.assign(process.env, {
       PACK_APPS_FILE: catalog,
       PACK_RUNNER_TOKEN: token,

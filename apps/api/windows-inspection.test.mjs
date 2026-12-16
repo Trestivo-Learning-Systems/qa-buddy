@@ -59,7 +59,19 @@ test(
       const endpoint = 'http://127.0.0.1:' + port;
       const { code } = await pairing('/api/pairing/start', { id, kind: 'windows', endpoint });
       const file = join(folder, id + '.json');
-      await writeFile(file, JSON.stringify([{ id, kind: 'windows', agent, path, backend }]));
+      await writeFile(
+        file,
+        JSON.stringify([
+          {
+            id,
+            kind: 'windows',
+            agent,
+            path,
+            backend,
+            profiles: [{ id: 'sso', method: 'existing', verifyText: 'Verified operator' }],
+          },
+        ]),
+      );
       const runner = spawn(process.execPath, [join(root, 'apps/runner/server.mjs')], {
         env: {
           ...process.env,
@@ -70,6 +82,7 @@ test(
           PACK_RUNNER_PAIR_CODE: code,
           QA_BUDDY_DESKTOP_ALLOWLIST: resolve(path, '..'),
           QA_BUDDY_FIXTURE_MODE: 'modal',
+          QA_BUDDY_WINDOWS_HANDOFF_MS: '3500',
         },
         stdio: ['ignore', 'pipe', 'inherit'],
       });
@@ -136,9 +149,34 @@ test(
         assert.equal((await send('report')).scan.sessions, 1);
         const partial = await inspect('partial');
         assert.match(JSON.stringify(partial.map.boundaries), /Partial coverage/);
-        await writeFile(path, 'noisy');
         const start = () =>
           record('start', { target, sandbox: true, learnPath: true, discoveryId: randomUUID() });
+        await writeFile(path, 'handoff');
+        const signedIn = await record('start', { target, profiles: ['sso'] });
+        assert.equal(signedIn.image, null);
+        assert.doesNotMatch(JSON.stringify(signedIn), /Verified operator/);
+        const transition = await record('step', { id: signedIn.id, step: 'click @id:Open' });
+        assert(transition.paused);
+        assert.deepEqual(transition.steps, ['click @id:Open']);
+        const restored = await record('step', { id: signedIn.id, step: 'snapshot' });
+        assert.equal(restored.controls[0].selector, '@id:Cancel');
+        assert.equal(restored.image, null);
+        await assert.rejects(
+          record('step', { id: signedIn.id, step: 'click @id:Cancel' }),
+          (error) => error.authRequired === true && !error.message.includes('Verified operator'),
+        );
+        await assert.rejects(record('step', { id: signedIn.id, step: 'snapshot' }), /Recording expired/);
+        await writeFile(path, 'focus');
+        const focus = await start();
+        const paused = await record('step', { id: focus.id, step: 'click @id:Open' });
+        assert(paused.paused && !paused.learning);
+        assert.match(paused.text, /Last completed step 1/);
+        await assert.rejects(record('step', { id: focus.id, step: 'click @id:Open' }), /Refresh controls/);
+        const refreshed = await record('step', { id: focus.id, step: 'snapshot' });
+        assert.deepEqual(refreshed.steps, ['click @id:Open']);
+        assert.equal(refreshed.controls[0].selector, '@id:Cancel');
+        await record('stop', { id: focus.id });
+        await writeFile(path, 'noisy');
         const first = await start();
         assert.equal(first.image, null);
         for (const command of ['Open', 'Cancel'])

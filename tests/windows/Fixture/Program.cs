@@ -17,6 +17,17 @@ internal static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        if (Mode == "provider")
+        {
+            // Separate, same-title process with a deliberately misleading marker.
+            using var browser = new Form { Text = Title };
+            browser.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
+            using var timer = new System.Windows.Forms.Timer { Interval = 1700 };
+            timer.Tick += (_, _) => browser.Close();
+            browser.Shown += (_, _) => { browser.Activate(); timer.Start(); };
+            Application.Run(browser);
+            return;
+        }
         Console.WriteLine("A synthetic startup diagnostic");
         Console.Error.WriteLine("A synthetic stderr diagnostic");
         var pidFile = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_PID");
@@ -28,7 +39,10 @@ internal static class Program
         var status = new Label { Name = "Status", Text = Mode == "decoy" ? "decoy" : "Ready", AutoSize = true };
         var primary = new Button { Name = "Primary", Text = "Open" };
         var details = new Button { Name = "Details", Text = "Details" };
-        primary.Click += (_, _) => status.Text = "Matched " + search.Text;
+        primary.Click += (_, _) => {
+            if (Mode == "uncertain") Thread.Sleep(1800);
+            status.Text = "Matched " + search.Text;
+        };
         details.Click += (_, _) => ShowDialog(form);
         panel.Controls.AddRange(new Control[] {
             search,
@@ -40,6 +54,37 @@ internal static class Program
             status
         });
         CountActions(form);
+        if (Mode == "crowded")
+        {
+            // Put the identity beyond the 200-control display inventory.
+            form.Width = 730;
+            form.Height = 590;
+            panel.Width = 160;
+            panel.Dock = DockStyle.Left;
+            panel.Controls.Remove(status);
+            for (int index = 0; index < 215; index++)
+                form.Controls.Add(new Label {
+                    Name = "Cell" + index, Text = "Cell", Width = 46, Height = 20,
+                    Left = 165 + (index % 10) * 50, Top = 5 + (index / 10) * 22
+                });
+            status.Text = "Verified operator";
+            status.Location = new Point(165, 500);
+            form.Controls.Add(status);
+        }
+        if (Mode is "handoff" or "wrong-account")
+        {
+            form.Shown += async (_, _) => {
+                await Task.Delay(1500);
+                form.Hide();
+                var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+                start.Environment["QA_BUDDY_FIXTURE_MODE"] = "provider";
+                using var provider = System.Diagnostics.Process.Start(start)!;
+                await provider.WaitForExitAsync();
+                status.Text = Mode == "handoff" ? "Verified operator" : "Verified operator (wrong account)";
+                form.Show();
+                form.Activate();
+            };
+        }
         if (Mode == "modal" || Mode == "slow")
         {
             using var splash = new Form { Text = Title, Name = "Splash", FormBorderStyle = FormBorderStyle.None };

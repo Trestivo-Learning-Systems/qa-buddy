@@ -7,7 +7,7 @@ cloud service and not an HTTP listener.
 
 ## Portable download
 
-For a native Windows target, open **Connections → Downloads → Download Windows runner**. The ZIP is a portable x64 package. It includes a private Node.js runtime, a single-file .NET 10 FlaUI agent, runner modules, licenses, README.txt and Start Runner.cmd. Standard UI Automation needs no additional software on the VM. Optional OCR needs Tesseract on PATH. Browser and Electron workflows use the separate source-based runner.
+For a native Windows target, open **Connections → Downloads → Download Windows runner**. The ZIP is a portable x64 package. It includes a private Node.js runtime, a single-file .NET 10 FlaUI agent, runner modules, licenses, README.txt and Start Runner.cmd. Standard UI Automation needs no additional software on the VM. The optional [Microsoft account picker](../../docs/authentication.md#windows-msal-sign-in) is packaged under `signin` for Edge, Chrome and Firefox. Optional OCR needs Tesseract on PATH. Browser and Electron workflows use the separate source-based runner.
 
 1. Verify the ZIP with `Get-FileHash .\qa-buddy-windows-x64.zip` against the trusted build checksum. Extract it into a new private folder on the interactive Windows desktop. The local build is unsigned. The checksum detects changes to the archive but does not authenticate the publisher.
 2. Follow [one-time pairing](../../docs/pairing.md). For a team server choose **Outbound HTTPS**, enter its address in the runner and pair with the one-time code. For a local connection open an authenticated tunnel on the API host. Under **Connections → Remote runners**, select **Windows app**, enter the app ID and tunnel endpoint and generate a code. On the Windows desktop, open **Start Runner.cmd**, supply the same app ID, full test EXE path, UI Automation backend and pairing code. Choose **Verify and connect** within ten minutes. Use a standard account and a dedicated product directory because the EXE’s parent folder becomes the allowlist. [Manual token and catalog configuration](../../docs/desktop.md#remote-runner-or-dedicated-vm) is also available.
@@ -93,3 +93,32 @@ Confirm the test ran without a skip. Repeat with the extracted portable agent. O
 For the real client start with an empty project, synthetic data and no credentials entered. Compare two direct inspections and two **Knowledge → Inspect opening window** attempts per backend on the same package. Repeat with a WPF control application, another instance and an unrelated same-title window. Verify that only the expected marker appears, counters stay unchanged, the disposable process closes and a second attempt succeeds. Confirm that Stop works during launch. Switch focus, lock the desktop, disconnect RDP, replace a window and try a launcher handoff in separate trials. Verify that input and capture stop until a fresh authorized view is available. In Desktop record a harmless open and Cancel. Review before sharing, relaunch with a changed caption, remove a stable ID and revoke the learned choice.
 
 Record the package hash, backend, mode, operation and sequence, expected and observed window role, elapsed time, candidate count, action count, cleanup, map status and retry. Keep raw protocol, screenshots, titles, user data and credentials out of the report.
+
+### Windows dialog and external sign-in regression
+
+On the unlocked Windows desktop, from the repository root, run the following
+against the extracted candidate. Use the matching source revision for the
+runner modules. Use a dedicated fixture folder and no production account.
+
+```powershell
+dotnet publish tests/windows/Fixture/Fixture.csproj -c Release -r win-x64 --self-contained false -o artifacts/windows-fixture
+$env:QA_BUDDY_WINDOWS_AGENT = (Resolve-Path 'artifacts/windows-agent/QABuddy.DesktopAgent.exe').Path
+node tests/windows/runner-transitions.mjs artifacts/windows-fixture/Fixture.exe
+node --test apps/runner/windows-handoff.test.mjs apps/runner/native-protocol.test.mjs
+```
+
+The test uses QA Buddy's driver for seven scenarios on each of UIA3 and UIA2. Check startup Cancel, Details opening a blocking modal, unknown activation with a single recorded click, simulated provider return, a wrong-account label with a matching prefix, a label beyond the displayed 200 controls and ambiguous windows. The separate provider has the same title and a misleading identity label. It receives no runner input. The crowded case requires the native check to pass even when the inventory omits the label.
+
+### Default browser extension
+
+With Playwright Chromium installed, run `node tests/windows/signin-check.mjs` against the source. To check a freshly extracted Windows ZIP, pass its `signin/chromium` folder as the first argument. Pass `msedge` as the second argument to test an installed Edge build that permits loading test extensions. The test opens an isolated profile and intercepts synthetic authorization pages. It checks a single account choice, wrong origins, tenant, client ID, callback, prompt, login hint, PKCE, duplicate and unrecognized tiles, challenges, expiry, replay and disarm. The package test compares both browser builds to the source. The Windows CI lane runs the Chromium check from the extracted package.
+
+### Live Windows acceptance
+
+Use [Windows MSAL sign-in](../../docs/authentication.md#windows-msal-sign-in) with a dedicated test tenant and a non-secret native identity label. Update the server, dashboard, runner ZIP and extension together. Repeat for each allowed default browser on an unlocked desktop.
+
+1. Verify that the dedicated profile opens. Arm once, start **Verify sign-in** with `windows-sso` and observe one cached account choice. Complete any interactive challenges. Return focus to the launched app and verify two stable readings. Repeat from Desktop and a harmless campaign, arming separately as needed.
+2. Leave the extension disarmed and repeat manually. With the wrong account or no visible exact marker, verification must fail. Try a different process, ambiguous windows and a return to a replacement window in the original process. Only the last case with the right identity can succeed. A partial inventory may indicate inaccessible or embedded content.
+3. Record a guest path. Switch focus during a dialog transition. Confirm that Desktop pauses, clears old controls and cannot publish that map. Return focus and choose **Refresh controls**. Check the actual outcome before another action. Confirm that no click was repeated.
+
+Report only the build hash, browser and version, backend, result, coverage, timings and cleanup. Keep sign-in URLs, identity labels, credentials and screenshots out of the report.

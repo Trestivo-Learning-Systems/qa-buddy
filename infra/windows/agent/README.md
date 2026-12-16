@@ -46,7 +46,11 @@ A direct launch waits up to 12 seconds for a stable usable window. The runner pr
 
 `snapshot` establishes a fresh view of an eligible foreground window. `inspect` checks the pinned view without changing the selected handle. Responses include backend, elapsed time, candidate count, cleanup status, structural identity, session-local window token and up to 200 visible controls. Password controls and foreign subtrees are excluded. Prefer unique AutomationIds. Partial coverage marks inaccessible or custom areas. Do not infer embedded application state from the host shell.
 
-`click` uses Invoke, SelectionItem, Toggle or ExpandCollapse. `fill` requires a non-password Value pattern. `point` requires one enabled accessible button in the window at the given coordinates. `screenshot` uses window rendering without a desktop fallback. Global mouse clicks and simulated Return are unsupported. Restore foreground focus on the active, unlocked desktop and request a fresh snapshot after any mismatch.
+`identity` checks a runner-local exact label against visible controls before the 200-control display limit. It returns match and coverage flags plus window metadata. It requires a single eligible foreground window and validates its cookie again after enumeration. A pinned check must match the previous view. Browser handoffs require two matching reads of the same window. See [Windows MSAL sign-in](../../../docs/authentication.md#windows-msal-sign-in).
+
+For an enabled WinForms button with a verified child handle, the helper bounds the button message to 800 ms. After timeout it accepts only a verified active modal owned by the disabled original window. An uncertain result invalidates the pin. Inspect the new view before any further input. On a focus mismatch the caller can refresh after returning to the approved app.
+
+For other supported controls, `click` uses Invoke, SelectionItem, Toggle or ExpandCollapse. `fill` requires a non-password Value pattern. `point` requires one enabled accessible button in the window at the given coordinates. `screenshot` uses window rendering without a desktop fallback. Global mouse clicks and simulated Return are unsupported. Restore foreground focus on the active, unlocked desktop and request a fresh snapshot after any mismatch.
 
 The agent rejects unknown commands, non-absolute executable paths, paths outside
 `QA_BUDDY_DESKTOP_ALLOWLIST`, duplicate names, and screenshot paths outside

@@ -3,7 +3,8 @@ QA Buddy | Windows x64 desktop runner
 Use a dedicated, signed-in, unlocked Windows test desktop. Extract the entire
 ZIP into a new private, local folder. Run Start Runner.cmd as a standard user.
 The package includes Node.js and the self-contained .NET UI Automation agent.
-No GitHub Actions registration, SDK, browser or database is needed.
+No GitHub Actions registration, SDK or database is needed. Browser sign-in
+uses the default browser on this Windows desktop.
 
 Opening a Windows application
 
@@ -15,6 +16,47 @@ Stop discovery ends the launch attempt. Check the cleanup result before retrying
 The helper closes the instance it launched, including any unsaved changes in
 that instance. It will not follow a launcher into another process. A toolbar
 or shell alone does not verify the contents of an embedded application.
+
+Optional Microsoft sign-in in the Windows default browser
+
+1. Use a dedicated Windows account and browser profile with a cached test
+   account. In Start Runner.cmd answer Y to the sign-in question. Enter an
+   exact, non-secret native label unique to this signed-in identity, such as
+   QA clerk 32. Keep it visible throughout the test. Pair with the server.
+   If an existing connection lacks windows-sso, disconnect and pair again.
+2. Optional account selection in the profile Windows opens for HTTP links
+   - Edge or Chrome: open edge://extensions or chrome://extensions, enable
+     Developer mode and choose Load unpacked. Select signin\chromium.
+   - Firefox 140+: in about:debugging#/runtime/this-firefox choose Load
+     Temporary Add-on and select signin\firefox\manifest.json. Allow site
+     access for login.microsoftonline.com. Reload after a browser restart.
+   Use the files from this verified ZIP. Follow browser policy. If add-ons
+   are blocked, complete the entire sign-in by hand.
+3. Before each launch open QA Buddy Windows sign-in in the browser toolbar.
+   Enter the authority tenant as used by the app (GUID, domain, common,
+   organizations or consumers), Entra client ID and exact cached test email.
+   Choose Arm next sign-in. Keep other sign-in tabs closed. The next matching
+   request in this browser profile can use the approval once within 3 minutes.
+   The extension cannot check which Windows process opened the tab.
+4. Choose windows-sso for Verify sign-in, Desktop or a campaign. Start sign-in
+   in the native client if asked. Keep the browser in front for selection.
+   Complete passwords, MFA, consent and unrecognized pages yourself. Return
+   to the launched native app. Disarm to clear the browser settings, including
+   after silent sign-in. Verification and each test can launch separate apps.
+
+Only a recognized Microsoft v2 code request with PKCE and a local desktop
+callback can select one matching account. No browser action proves sign-in.
+QA Buddy checks the native label twice in the same foreground window,
+including visible UI Automation labels beyond the 200 displayed controls.
+It cannot follow a new process or verify a label drawn only as pixels.
+If Desktop pauses, focus the approved window and choose Refresh controls.
+Inspect any uncertain button result before trying again.
+
+For unattended runner setup provide QA_BUDDY_WINDOWS_SIGNED_IN_MARKER before
+launch. QA_BUDDY_WINDOWS_HANDOFF_MS sets the wait in milliseconds (default
+150000, range 1000-180000). Repeat the label on restart. To disable the wait,
+clear both settings, restart, answer N and use a guest session. Update the
+registration when changing available profiles.
 
 Team server over outbound HTTPS
 

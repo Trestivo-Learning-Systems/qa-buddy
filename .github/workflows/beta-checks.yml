@@ -22,6 +22,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Check the Microsoft account picker on synthetic pages
+        run: node tests/windows/signin-check.mjs
       - run: npm run db:up
       - name: Exercise an isolated local installation
         run: |

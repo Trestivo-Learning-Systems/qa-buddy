@@ -88,6 +88,7 @@ sealed class DesktopAgent : IDisposable
                         throw new Refusal("Multiple eligible windows. Use supervised discovery to choose the active window.");
                 }
             case "discover": return Discover(command.Choice);
+            case "identity": return Identity(command);
             case "snapshot": return Snapshot(false);
             case "inspect": return Snapshot(true);
             case "click": return Activate(FindNamed(command.Name));
@@ -115,10 +116,10 @@ sealed class DesktopAgent : IDisposable
     {
         var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
         if (error is not Refusal) pin = null;
-        if (op is "screenshot" or "point") pin = null;
+        if (op is "screenshot" or "point" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
-        return new(false, Error: reason);
+        return new(false, Error: reason, FocusRequired: error is WindowChanged);
     }
 
     private Response Discover(int? choice)
@@ -155,7 +156,7 @@ sealed class DesktopAgent : IDisposable
         stage = "waiting for usable controls beyond a toolbar or inaccessible region";
         Response view;
         try { view = Read(active); }
-        catch (Exception error) when (error is not Refusal)
+        catch (Exception error) when (error is not Refusal || error is WindowChanged)
         {
             stable = null;
             return new(true, Pending: true);
@@ -194,6 +195,34 @@ sealed class DesktopAgent : IDisposable
         catch { pin = null; throw; }
     }
 
+    private Response Identity(Command command)
+    {
+        if (string.IsNullOrWhiteSpace(command.Marker) || command.Marker.Length > 200)
+            throw new Refusal("A local Windows profile marker is required.");
+        Candidate? expected = command.Pinned ? CheckPin() : null;
+        pin = null;
+        var windows = App.Candidates();
+        if (windows.Length > 1) throw new Refusal("Multiple eligible windows during sign-in.");
+        if (windows.Length == 0 || !OwnedDesktop.Active(windows[0])) throw new WindowChanged();
+        var current = windows[0];
+        if (expected != null && expected != current) throw new WindowChanged();
+        var window = Resolve(current);
+        partial = false;
+        var visible = Visible(window).ToArray();
+        var matched = IdentityCheck.Matches(visible.Select(c => (c.Type.ToString(), c.Name)),
+            command.Marker, command.Expired);
+        var next = App.Candidates();
+        if (next.Length != 1 || next[0] != current) throw new WindowChanged();
+        App.Verify(current);
+        if (matched)
+        {
+            pin = current;
+            opening = false;
+        }
+        return new(true, Matched: matched, WindowToken: current.Cookie.ToString(),
+            Partial: partial, Truncated: visible.Length > 200);
+    }
+
     private Response Snapshot(bool pinned)
     {
         try
@@ -206,7 +235,7 @@ sealed class DesktopAgent : IDisposable
                 throw new Refusal("Multiple eligible windows. Restart discovery and choose a window.");
             var active = candidates.FirstOrDefault(OwnedDesktop.Active);
             if (active == default || (candidates.Length > 1 && active != chosen))
-                throw new Refusal("Focus the approved window and take a fresh snapshot.");
+                throw new WindowChanged();
             var view = Read(active);
             pin = active;
             return view;
@@ -298,9 +327,44 @@ sealed class DesktopAgent : IDisposable
         else if (element.Patterns.Toggle.IsSupported) activate = element.Patterns.Toggle.Pattern.Toggle;
         else if (element.Patterns.ExpandCollapse.IsSupported) activate = element.Patterns.ExpandCollapse.Pattern.Expand;
         else throw new Refusal("No supported activation pattern. Inspect the control.");
-        CheckPin();
-        activate();
+        var button = element.ControlType == ControlType.Button && element.Patterns.Invoke.IsSupported
+            ? element.Properties.NativeWindowHandle.ValueOrDefault : IntPtr.Zero;
+        var owner = CheckPin();
+        if (App.TryInvokeButton(owner, button))
+        {
+            // Closing a dialog briefly exposes both windows, or neither.
+            // No input and no new pin until a fresh snapshot verifies ownership.
+            if (chosen == null) SettleButton(owner);
+            else pin = null;
+        }
+        else activate();
         return new(true);
+    }
+
+    private void SettleButton(Candidate owner)
+    {
+        var until = Elapsed + 1500;
+        Candidate? last = null;
+        bool requested = false;
+        while (Elapsed < until)
+        {
+            Thread.Sleep(75);
+            var windows = App.Candidates();
+            if (windows.Length != 1) { last = null; continue; }
+            var current = windows[0];
+            if (current != owner) pin = null;
+            if (current == last)
+            {
+                if (OwnedDesktop.Active(current)) return;
+                if (current != owner && !requested)
+                {
+                    requested = true;
+                    App.RequestFocus(current);
+                }
+            }
+            last = current;
+        }
+        pin = null;
     }
 
     private Response Point(int? x, int? y)
@@ -372,10 +436,12 @@ sealed class DesktopAgent : IDisposable
 }
 
 sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend,
-    int? RequestId = null, bool Poll = false, int? Choice = null);
+    int? RequestId = null, bool Poll = false, int? Choice = null,
+    string? Marker = null, string? Expired = null, bool Pinned = false);
 sealed record Choice(int Number, bool Active);
 sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth);
 sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
-    Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null);
+    Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
+    bool? Matched = null, bool FocusRequired = false);

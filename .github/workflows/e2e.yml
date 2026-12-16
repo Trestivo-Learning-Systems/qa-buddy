@@ -89,6 +89,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Portable runner preflight failed' }
           ./tests/windows/learning.ps1 -AgentPath "$dir/QABuddy.DesktopAgent.exe"
           ./tests/windows/discovery.ps1 -AgentPath "$dir/QABuddy.DesktopAgent.exe"
+          $env:QA_BUDDY_WINDOWS_AGENT = "$dir/QABuddy.DesktopAgent.exe"
+          node tests/windows/runner-transitions.mjs artifacts/windows-fixture/Fixture.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Windows transition tests failed' }
+          node tests/windows/signin-check.mjs "$dir/signin/chromium"
       - name: Run Windows browser tests
         run: npm test
       - uses: actions/upload-artifact@v4

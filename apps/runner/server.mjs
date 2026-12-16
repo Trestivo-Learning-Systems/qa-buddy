@@ -151,6 +151,8 @@ async function execute({ path, id, input }) {
       data: {
         error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
         authRequired: err.authRequired === true,
+        focusRequired: err.focusRequired === true,
+        stepApplied: err.stepApplied === true,
         challenge: err.challenge,
       },
     };

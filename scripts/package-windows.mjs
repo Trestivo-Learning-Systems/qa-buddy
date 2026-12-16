@@ -14,7 +14,7 @@ const out = 'artifacts/downloads';
 await mkdir(out, { recursive: true });
 const dir = await mkdtemp(join(out, '.build-'));
 try {
-  for (const name of ['Program.cs', 'OwnedDesktop.cs', 'QABuddy.DesktopAgent.csproj'])
+  for (const name of ['Program.cs', 'OwnedDesktop.cs', 'IdentityCheck.cs', 'QABuddy.DesktopAgent.csproj'])
     await copyFile(join('infra/windows/agent', name), join(dir, name));
   execFileSync(
     'dotnet',
@@ -108,6 +108,27 @@ try {
     'visual',
   ])
     await include('apps/runner/' + name + '.mjs');
+  const extension = JSON.parse(await readFile('infra/windows/signin/manifest.json', 'utf8'));
+  for (const browser of ['chromium', 'firefox']) {
+    const base = 'signin/' + browser + '/';
+    const manifest =
+      browser === 'chromium'
+        ? extension
+        : {
+            ...extension,
+            background: { scripts: ['background.js'] },
+            browser_specific_settings: {
+              gecko: {
+                id: 'windows-signin@qa-buddy.trestivo.com',
+                strict_min_version: '140.0',
+                data_collection_permissions: { required: ['none'] },
+              },
+            },
+          };
+    await add(base + 'manifest.json', Buffer.from(JSON.stringify(manifest, null, 2)));
+    for (const name of ['background.js', 'picker.js', 'popup.html', 'popup.js'])
+      await include('infra/windows/signin/' + name, base + name);
+  }
   for (const name of ['README.txt', 'launcher.mjs']) await include('infra/windows/portable/' + name, name);
   for (const name of ['Start Runner.cmd', 'Open Dashboard.cmd']) {
     const cmd = await readFile('infra/windows/portable/' + name, 'utf8');

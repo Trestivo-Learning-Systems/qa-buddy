@@ -65,6 +65,10 @@ async function read(req) {
 function snapshot(ready) {
   return {
     backend: 'uia2',
+    windowToken: ready ? '2' : '1',
+    windowIdentity: (ready ? 'b' : 'a').repeat(64),
+    candidates: 1,
+    elapsedMs: 500,
     text: ready ? 'Ready' : 'Orders',
     controls: (ready ? ['Back'] : ['Pickup', 'Delivery']).map((name) => ({
       name,
@@ -101,7 +105,9 @@ try {
         if (input.step === 'click Pickup') ready = true;
         else if (input.step !== 'see Ready' || !ready) res.statusCode = 400;
       }
-      if (input.op === 'snapshot') result = snapshot(ready);
+      if (input.op === 'discover') result = { pending: false, backend: 'uia2', candidates: 1, elapsedMs: 500 };
+      if (input.op === 'close') result = { cleanup: 'closed' };
+      if (input.op === 'snapshot' || input.op === 'inspect') result = snapshot(ready);
       if (input.op === 'screenshot')
         result = {
           image:
@@ -182,19 +188,31 @@ try {
   await page.waitForSelector('#intelTarget:not(:disabled) option[value="app:east"]', { state: 'attached' });
   await page.selectOption('#intelTarget', target);
   await page.click('#mapDesktop');
-  await page.check('#learnPath');
+  // Preview interpretation is available in guest sessions without map recording.
+  await page.uncheck('#learnPath');
   await page.click('[data-desktop-action=launch]');
   await page.click('#visionPanel summary');
   await page.click('#visionAsk');
   await page.waitForSelector('#visionDraft');
   assert.match(await page.innerText('#visionAnswer'), /Direct image/);
+  await page.click('[data-desktop-action=stop-record]');
+  await page.waitForURL('**/#builder');
+  await page.goto(dashboard + '/#intelligence');
+  await page.selectOption('#intelTarget', target);
+  await page.click('#mapDesktop');
+  await page.check('#learnPath');
+  await page.click('[data-desktop-action=launch]');
   await page.click('#routePanel summary');
+  assert(await page.isHidden('#visionPanel'));
+  assert.equal(await page.locator('#desktopPreview').count(), 0);
   await page.fill('#routeGoal', 'Ready');
   await page.fill('#routeLabels', 'Pickup\nDelivery');
   await page.check('#routeVision');
   await page.click('#runRoute');
   await page.getByText(/Goal text found/).waitFor();
   await page.click('[data-desktop-action=stop-record]');
+  const review = page.getByRole('dialog', { name: 'Review Windows inventory' });
+  await review.getByText('Share reviewed map').click();
   await page.waitForSelector('#learnReceipt');
   assert.equal(await page.inputValue('#script'), 'click Pickup');
   await page.click('#outcomeTools summary');

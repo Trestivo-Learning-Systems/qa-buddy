@@ -20,7 +20,7 @@ try {
     const name = entry.filename;
     assert.match(
       name,
-      /^(?:node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|Open Dashboard\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|outbound|dashboard-client|team-client|catalog|engine|steps|step-syntax|auth|visual|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
+      /^(?:signin\/(?:chromium|firefox)\/(?:manifest\.json|background\.js|picker\.js|popup\.html|popup\.js)|node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|Open Dashboard\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|outbound|dashboard-client|team-client|catalog|engine|steps|step-syntax|auth|visual|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
     );
     assert(!name.includes('..'));
     const data = await entry.getData(new Uint8ArrayWriter(), { checkSignature: true });
@@ -42,6 +42,18 @@ try {
     'README.txt',
   ])
     assert(entries.some((e) => e.filename === name));
+  for (const browser of ['chromium', 'firefox']) {
+    const dir = join(root, 'signin', browser);
+    const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.manifest_version, 3);
+    assert.deepEqual(manifest.permissions, ['storage']);
+    assert.deepEqual(manifest.content_scripts[0].matches, [
+      'https://login.microsoftonline.com/*/oauth2/v2.0/authorize*',
+    ]);
+    assert.equal(manifest.background.service_worker || manifest.background.scripts[0], 'background.js');
+    for (const name of ['background.js', 'picker.js', 'popup.html', 'popup.js'])
+      assert.deepEqual(await readFile(join(dir, name)), await readFile(join('infra/windows/signin', name)));
+  }
   const token = randomBytes(32).toString('hex');
   const pairCode = randomBytes(16).toString('hex').toUpperCase();
   const catalog = join(root, 'test.json');
