@@ -10,12 +10,13 @@ input,button { box-sizing: border-box; padding: 8px; border: 1px solid #789d9b; 
 input { width:100%; background:white; font-weight:400; }
 button { color:white; background:#12626b; cursor:pointer; }
 #cancel { background:white; color:#17312f; }
-#status { font-weight:600; }
+#status { font-weight:600; overflow-wrap:anywhere; }
 </style>
 <h1>QA Buddy Windows sign-in</h1>
 <p>Use a dedicated test browser. Allow one foreground Microsoft account picker for the next three minutes. Start the Windows test after arming.</p>
 <form autocomplete="off">
-<label>Authority tenant<input name="tenant" placeholder="Tenant ID, domain or organizations" required maxlength="180"></label>
+<label>Tenant or CIAM authority<input name="tenant" placeholder="organizations or contoso.ciamlogin.com" required maxlength="180" spellcheck="false" aria-describedby="authority-help"></label>
+<p id="authority-help">For External ID, use your tenant’s <b>contoso.ciamlogin.com</b> host. If the path uses a tenant ID, include it after the host. Leave out <code>/oauth2/</code> and everything after it.</p>
 <label>Application (client) ID<input name="client" placeholder="Entra application GUID" required maxlength="36"></label>
 <label>Cached test account<input name="account" type="email" placeholder="tester@example.test" required maxlength="254"></label>
 <button>Arm next sign-in</button>

@@ -1,13 +1,16 @@
 {
   "manifest_version": 3,
   "name": "QA Buddy • Windows sign-in",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Select a specific cached test account once for an approved Microsoft sign-in.",
   "permissions": ["storage"],
   "action": { "default_popup": "popup.html", "default_title": "QA Buddy Windows sign-in" },
   "background": { "service_worker": "background.js" },
   "content_scripts": [{
-    "matches": ["https://login.microsoftonline.com/*/oauth2/v2.0/authorize*"],
+    "matches": [
+      "https://login.microsoftonline.com/*/oauth2/v2.0/authorize*",
+      "https://*.ciamlogin.com/*/oauth2/v2.0/authorize*"
+    ],
     "js": ["picker.js"],
     "run_at": "document_idle"
   }]

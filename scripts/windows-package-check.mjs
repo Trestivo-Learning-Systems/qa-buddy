@@ -49,6 +49,7 @@ try {
     assert.deepEqual(manifest.permissions, ['storage']);
     assert.deepEqual(manifest.content_scripts[0].matches, [
       'https://login.microsoftonline.com/*/oauth2/v2.0/authorize*',
+      'https://*.ciamlogin.com/*/oauth2/v2.0/authorize*',
     ]);
     assert.equal(manifest.background.service_worker || manifest.background.scripts[0], 'background.js');
     for (const name of ['background.js', 'picker.js', 'popup.html', 'popup.js'])

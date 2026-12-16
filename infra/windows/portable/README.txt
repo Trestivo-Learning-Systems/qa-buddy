@@ -29,12 +29,20 @@ Optional Microsoft sign-in in the Windows default browser
      Developer mode and choose Load unpacked. Select signin\chromium.
    - Firefox 140+: in about:debugging#/runtime/this-firefox choose Load
      Temporary Add-on and select signin\firefox\manifest.json. Allow site
-     access for login.microsoftonline.com. Reload after a browser restart.
+     access for the Microsoft sign-in host used by your app. Reload after
+     a browser restart. When upgrading, reload the extension from the new
+     folder and check that its version is 1.1.0 or later.
    Use the files from this verified ZIP. Follow browser policy. If add-ons
    are blocked, complete the entire sign-in by hand.
 3. Before each launch open QA Buddy Windows sign-in in the browser toolbar.
-   Enter the authority tenant as used by the app (GUID, domain, common,
-   organizations or consumers), Entra client ID and exact cached test email.
+   Enter the Entra client ID, exact cached test email and the authority.
+   - Workforce users enter the tenant GUID, domain, common, organizations
+     or consumers for login.microsoftonline.com.
+   - External ID users enter the tenant host such as contoso.ciamlogin.com
+     for the contoso.onmicrosoft.com path. If the path contains a tenant
+     ID, enter https://contoso.ciamlogin.com/<tenant-id> with the actual ID.
+     Use only the part before /oauth2/. Omit sign-in queries and fragments.
+     The bare ciamlogin.com domain cannot identify the approved tenant.
    Choose Arm next sign-in. Keep other sign-in tabs closed. The next matching
    request in this browser profile can use the approval once within 3 minutes.
    The extension cannot check which Windows process opened the tab.

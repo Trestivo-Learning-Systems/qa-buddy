@@ -56,13 +56,18 @@ try {
     await fake.waitForTimeout(550);
     assert.deepEqual(await fake.evaluate(() => window.clicked), expected);
   }
-  async function arm() {
+  async function arm(tenant = 'organizations', valid = true) {
     await popup.bringToFront();
     await popup.fill('[name=client]', client);
-    await popup.fill('[name=tenant]', 'organizations');
+    await popup.fill('[name=tenant]', tenant);
     await popup.fill('[name=account]', account);
+    // Wait for this submission, even when the previous message was identical.
+    await popup.locator('#status').evaluate((element) => (element.textContent = ''));
     await popup.getByText('Arm next sign-in').click();
-    await popup.locator('#status').filter({ hasText: 'Armed once' }).waitFor({ timeout: 3000 });
+    await popup
+      .locator('#status')
+      .filter({ hasText: valid ? 'Armed once' : 'Disarmed' })
+      .waitFor({ timeout: 3000 });
   }
   await check(url, tile(account));
   await arm();
@@ -95,9 +100,51 @@ try {
   await popup.click('#cancel');
   await popup.locator('#status').filter({ hasText: 'Disarmed' }).waitFor();
   await check(url, tile(account));
+  const host = 'contoso.ciamlogin.com';
+  const domain = 'contoso.onmicrosoft.com';
+  const tenantId = '11111111-2222-3333-4444-555555555555';
+  const external = url.replace('login.microsoftonline.com/organizations', host + '/' + domain);
+  const byId = external.replace(domain, tenantId);
+  await arm(domain);
+  await check(external, tile(account));
+  await arm('https://Contoso.ciamlogin.com/');
+  assert((await popup.innerText('#status')).includes(host + '/' + domain));
+  await check(external.replace(host, 'login.microsoftonline.com'), tile(account));
+  await check(external.replace(host, 'another.ciamlogin.com'), tile(account));
+  await check(external.replace(host, 'sub.' + host), tile(account));
+  await check(external.replace(host, host + '.example.test'), tile(account));
+  await check(external.replace(host, host + ':8443'), tile(account));
+  await check(external.replace(domain, 'another.onmicrosoft.com'), tile(account));
+  await check(byId, tile(account));
+  await check(external.replace(client, tenantId), tile(account));
+  await check(external.replace('S256', 'plain'), tile(account));
+  await check(external, tile(account) + '<input type="password">');
+  await check(external, tile(account), [account]);
+  await check(external, tile(account));
+  await arm(host + '/' + tenantId);
+  await check(byId.replace(tenantId, client), tile(account));
+  await check(external, tile(account));
+  await check(byId, tile(account), [account]);
+  await arm('https://' + host + '/' + domain);
+  await check(external, tile(account), [account]);
+  await arm(host);
+  for (const invalid of [
+    'ciamlogin.com',
+    'http://' + host,
+    'https://' + host + ':8443',
+    'sub.' + host,
+    host + '.example.test',
+    host + '/another.onmicrosoft.com',
+    host + '/common',
+    host + '/?client_id=' + client,
+    'https://user@' + host,
+    'https://example.test/' + tenantId,
+  ])
+    await arm(invalid, false);
+  await check(external, tile(account));
   console.log(
     channel,
-    'extension passed one-time selection, scope, duplicate, challenge, replay, expiry and disarm checks.',
+    'extension passed workforce and CIAM authority, one-time selection, scope, challenge, replay, expiry and disarm checks.',
   );
 } finally {
   await context?.close();

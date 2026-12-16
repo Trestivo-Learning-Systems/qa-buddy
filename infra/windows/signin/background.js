@@ -7,25 +7,42 @@ const normalize = (s) =>
   String(s || '')
     .trim()
     .toLowerCase();
-function valid({ tenant, client, account }) {
-  return (
-    guid.test(client) &&
-    tenant.length <= 180 &&
-    (guid.test(tenant) || /^(?:organizations|common|consumers|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/.test(tenant)) &&
-    account.length <= 254 &&
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account)
-  );
+// The manifest can only scope CIAM by suffix. Bind the approval to one
+// exact HTTPS authority and tenant path for both check and consume.
+function authority(value) {
+  if (!value || value.length > 180) return;
+  const ciam =
+    /^(?:https:\/\/)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.ciamlogin\.com(?::443)?(?:\/([a-z0-9.-]+))?\/?$/.exec(
+      value,
+    );
+  if (ciam) {
+    const [, name, path] = ciam;
+    const domain = name + '.onmicrosoft.com';
+    const tenant = path || (guid.test(name) ? name : domain);
+    if (tenant !== domain && tenant !== name && !guid.test(tenant)) return;
+    if (guid.test(name) && tenant !== name) return;
+    return 'https://' + name + '.ciamlogin.com/' + tenant;
+  }
+  // A missing or malformed CIAM subdomain must never become a workforce tenant.
+  if (value.includes('ciamlogin.com')) return;
+  if (guid.test(value) || /^(?:organizations|common|consumers|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/.test(value))
+    return 'https://login.microsoftonline.com/' + value;
+}
+
+function validAccount({ client, account }) {
+  return guid.test(client) && account.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account);
 }
 
 function authorized(sender, settings) {
   if (sender.frameId !== 0 || !sender.tab?.active || sender.tab.incognito) return false;
   const url = new URL(sender.url);
+  const approved = authority(settings.tenant);
   if (
-    url.origin !== 'https://login.microsoftonline.com' ||
+    !approved ||
     url.username ||
     url.password ||
     url.hash ||
-    url.pathname.toLowerCase() !== '/' + settings.tenant + '/oauth2/v2.0/authorize'
+    url.origin + url.pathname.toLowerCase() !== approved + '/oauth2/v2.0/authorize'
   )
     return false;
   const get = (key) => {
@@ -64,9 +81,15 @@ async function handle(request, sender) {
         account: normalize(request.account),
       };
       await store.remove('grant');
-      if (!valid(settings)) return { status: 'Disarmed. Check the tenant, client ID and test account.' };
+      const approved = authority(settings.tenant);
+      if (!approved)
+        return {
+          status:
+            'Disarmed. Enter a tenant or a CIAM authority such as https://contoso.ciamlogin.com/ with an optional tenant ID. Omit query parameters.',
+        };
+      if (!validAccount(settings)) return { status: 'Disarmed. Check the client ID and test account.' };
       await store.set({ grant: { settings, id: crypto.randomUUID(), until: now + 180000 } });
-      return { status: 'Armed once. Start the test now.' };
+      return { status: 'Armed once for ' + approved + '. Start the test now.' };
     }
     if (request.action === 'status')
       return {
