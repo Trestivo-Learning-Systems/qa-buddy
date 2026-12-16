@@ -1,0 +1,183 @@
+#teamStrip {
+  background: #12324a;
+  color: #f5f1e8;
+  font-size: 13px;
+}
+#teamStrip > div,
+#teamStrip label,
+.hub-head,
+.hub-tabs,
+.hub-item,
+#teamConsole form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#teamStrip > div {
+  width: min(1100px, 92%);
+  margin: auto;
+  padding: 8px 0;
+}
+#teamStrip label {
+  color: inherit;
+  margin: 0;
+  max-width: 100%;
+}
+#teamStrip span {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+#teamStrip button,
+#teamStrip select,
+#teamConsole button {
+  padding: 7px 12px;
+  font-size: 13px;
+  margin: 0;
+  min-width: 0;
+}
+#teamStrip select {
+  max-width: min(250px, 70vw);
+  width: auto;
+  color: #12324a;
+  background: #fff;
+}
+#teamStrip button {
+  background: #ffffff14;
+  color: white;
+  border: 1px solid #ffffff4a;
+}
+#teamStrip button:hover {
+  background: #ffffff35;
+}
+#teamConsole {
+  width: min(870px, 94vw);
+  max-height: 90dvh;
+  border: 0;
+  border-radius: 18px;
+  padding: clamp(16px, 3vw, 34px);
+  color: #17312f;
+  background: #f9f7f1;
+  box-shadow: 0 18px 80px #0f344531;
+}
+#teamConsole::backdrop {
+  background: #102c3e84;
+}
+#teamConsole .hub-head,
+.hub-item {
+  justify-content: space-between;
+}
+#teamConsole .hub-head h2 {
+  margin: 0;
+  font-size: 26px;
+}
+#teamConsole .hub-tabs {
+  margin: 16px 0;
+}
+#teamConsole .hub-tabs button:last-child {
+  margin-left: auto;
+}
+#teamConsole [aria-current] {
+  background: var(--green);
+  color: white;
+}
+#teamConsole section {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 14px 0;
+  padding: 16px;
+}
+#teamConsole h3 {
+  margin: 0 0 10px;
+}
+#teamConsole p {
+  font-size: 14px;
+  color: #445b58;
+}
+#teamConsole [role='status'] {
+  color: #145668;
+  font-weight: 600;
+}
+#teamConsole form {
+  align-items: end;
+  margin: 12px 0 0;
+}
+#teamConsole form label {
+  flex: 1 1 145px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+#teamConsole input,
+#teamConsole select {
+  max-width: 100%;
+  width: 100%;
+  font-size: 14px;
+}
+#teamConsole .hub-item {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+#teamConsole .hub-item form {
+  margin: 0;
+}
+#teamConsole .hub-item > * {
+  max-width: 100%;
+  min-width: 0;
+}
+#teamConsole pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#teamConsole summary {
+  cursor: pointer;
+}
+@media print {
+  #teamStrip {
+    display: none;
+  }
+}
+#teamConsole .network-value {
+  overflow-wrap: anywhere;
+}
+#teamConsole .network-list {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  padding: 0;
+  border: 0;
+  gap: 8px;
+}
+#teamConsole .network-list legend {
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+#teamConsole .network-list label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  cursor: pointer;
+}
+#teamConsole .network-list label:has(:checked) {
+  background: #edf7f2;
+  border-color: var(--green);
+}
+#teamConsole .network-list input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--green);
+}
+#teamConsole .network-list small {
+  display: block;
+  margin-top: 3px;
+}

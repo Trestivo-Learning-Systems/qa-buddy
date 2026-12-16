@@ -74,7 +74,9 @@ export async function resolveAction(page, exact, name, fill, recovery) {
     const fingerprint = matches.length === 1 ? await identity(matches[0]) : null;
     if (expected && fingerprint !== expected)
       throw Error('Saved control identity changed or became ambiguous. Review this step.');
-    if (!fingerprint) return fill ? exact : exact.first();
+    if (!fill && matches.length > 1)
+      throw Error(`Ambiguous action. Found ${matches.length} visible controls with this name. Use a unique accessible name.`);
+    if (!fingerprint) return fill ? exact : matches[0];
     recovery.observed = fingerprint;
     return matches[0];
   }

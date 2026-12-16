@@ -1,3 +1,4 @@
+import { preferences } from './scope.js';
 export function mountSetup(root, { api, esc, startDemo }) {
   const key = 'qa-buddy-setup-collapsed';
   async function refresh(force = false) {
@@ -11,7 +12,7 @@ export function mountSetup(root, { api, esc, startDemo }) {
             `<li><span aria-label="${check.ok ? 'Ready' : 'Needs attention'}">${check.ok ? '●' : '○'}</span> <strong>${esc(check.label)}</strong><small>${esc(check.detail)}${check.ok ? '' : ' · ' + esc(check.fix)}</small>${check.id === 'browser' && !check.ok ? '<button class="light" type="button" data-setup-chromium>Install Chromium</button>' : ''}</li>`,
         )
         .join('');
-      const preference = localStorage.getItem(key);
+      const preference = preferences.getItem(key);
       const collapsed = preference ? preference === 'closed' : status.ready;
       root.innerHTML = `<article class="card setup-wizard ${collapsed ? 'collapsed' : ''}">
         <b>SETUP · 3 OF 3</b>
@@ -39,7 +40,7 @@ export function mountSetup(root, { api, esc, startDemo }) {
         }
       });
       root.querySelector('[data-setup-dismiss]').onclick = () => {
-        localStorage.setItem(key, collapsed ? 'open' : 'closed');
+        preferences.setItem(key, collapsed ? 'open' : 'closed');
         refresh();
       };
     } catch (error) {

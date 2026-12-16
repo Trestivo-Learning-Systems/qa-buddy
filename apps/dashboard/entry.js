@@ -159,7 +159,10 @@ function render(mode = 'login') {
 }
 try {
   const account = await request();
-  if (account.mode === 'team' || account.signedIn) await unlock(account.mode === 'team');
+  if (account.mode === 'central') {
+    const { startTeam } = await import('./central.js');
+    await startTeam(account, { root, request, error, unlock });
+  } else if (account.mode === 'team' || account.signedIn) await unlock(account.mode === 'team');
   else render(account.changeRequired ? 'activate' : account.firstRun ? 'starter' : 'login');
 } catch {
   root.innerHTML =

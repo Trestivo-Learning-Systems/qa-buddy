@@ -1,3 +1,4 @@
+import { apiBase, preferences } from './scope.js';
 import { mountMigration } from './migration.js';
 import { navigate } from './navigation.js';
 import { mountAdvisor } from './advisor.js';
@@ -74,7 +75,7 @@ function challengeInstruction(challenge = {}) {
 
 async function api(path, body) {
   const response = await fetch(
-    `/api/${path}`,
+    `${apiBase}/${path}`,
     body
       ? {
           method: 'POST',
@@ -341,7 +342,7 @@ function clearRecording() {
 }
 function abandon() {
   if (!recording) return;
-  fetch('/api/record/stop', {
+  fetch(apiBase+'/record/stop', {
     method: 'POST',
     keepalive: true,
     headers: { 'content-type': 'application/json' },
@@ -501,13 +502,13 @@ function roundTrail(item) {
 const guide = $('#guide');
 let intro = true;
 try {
-  intro = localStorage.getItem('jca:intro') !== 'done';
+  intro = preferences.getItem('jca:intro') !== 'done';
 } catch {}
 function setIntro(show) {
   intro = show;
   $('#welcome').hidden = !show;
   try {
-    localStorage.setItem('jca:intro', show ? 'show' : 'done');
+    preferences.setItem('jca:intro', show ? 'show' : 'done');
   } catch {}
 }
 $('#dismiss').onclick = () => {
@@ -568,7 +569,7 @@ function journal() {
 }
 
 let connectionPane;
-const manager = () => studio.member?.role === 'manager';
+const manager = () => studio.member?.role === 'manager' && studio.member.admin !== false;
 
 async function showConnectionPane(requested) {
   const allowed = manager() ? ['components', 'pairing', 'maintenance'] : ['components'];
@@ -772,7 +773,7 @@ function detail(item) {
           : ''
     }
     <details><summary>Approved plan</summary><pre>${esc(item.script)}</pre></details>
-    <div class="row"><h2>Round reports</h2><a download="jca-qa-buddy-${item.id}.json" href="/api/campaigns/${item.id}">↓ Download JSON</a></div>
+    <div class="row"><h2>Round reports</h2><a download="jca-qa-buddy-${item.id}.json" href="${apiBase}/campaigns/${item.id}">↓ Download JSON</a></div>
     ${item.results
       .slice()
       .reverse()
@@ -787,7 +788,7 @@ function detail(item) {
           const visual = test.quality?.visual;
           if (!visual?.candidateId) return '';
           const link = 'campaigns/' + item.id + '/visual/' + result.round + '/' + i;
-          return `<details class="visual-review"><summary>Visual · ${esc(test.project)} · ${esc(test.title)} · ${esc(visual.state || 'Review')}${visual.difference != null ? ' · ' + Number(visual.difference).toFixed(2) + '% changed' : ''}</summary><img loading="lazy" src="/api/${link}" alt="Guest capture for visual comparison" style="width:100%"><p>Approving replaces the reference image for this check under the same conditions. Run it again to compare.</p>${['matched', 'approved'].includes(visual.state) ? '' : `<button class="light" data-approve-image="${link}">Approve as baseline</button>`}</details>`;
+          return `<details class="visual-review"><summary>Visual · ${esc(test.project)} · ${esc(test.title)} · ${esc(visual.state || 'Review')}${visual.difference != null ? ' · ' + Number(visual.difference).toFixed(2) + '% changed' : ''}</summary><img loading="lazy" src="${apiBase}/${link}" alt="Guest capture for visual comparison" style="width:100%"><p>Approving replaces the reference image for this check under the same conditions. Run it again to compare.</p>${['matched', 'approved'].includes(visual.state) ? '' : `<button class="light" data-approve-image="${link}">Approve as baseline</button>`}</details>`;
         })
         .join('')}
       <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>${artifactLinks(test.artifacts)}`).join('')}</article>`,
@@ -986,7 +987,7 @@ function autosave() {
       $('#saveStatus').textContent = 'Draft not saved. Use an authentication profile for credentials.';
       return;
     }
-    localStorage.setItem(draftKey, JSON.stringify(reviewData()));
+    preferences.setItem(draftKey, JSON.stringify(reviewData()));
     $('#saveStatus').textContent = 'Draft saved in this browser';
   } catch {
     $('#saveStatus').textContent = 'Browser storage unavailable. Save to the library.';
@@ -1077,7 +1078,7 @@ async function loadLibrary() {
   display();
   $('#restoreDraft').replaceChildren();
   try {
-    const draft = JSON.parse(localStorage.getItem(draftKey));
+    const draft = JSON.parse(preferences.getItem(draftKey));
     if (draft) {
       const button = document.createElement('button');
       button.textContent = 'Restore draft · ' + draft.name;
@@ -1086,7 +1087,7 @@ async function loadLibrary() {
       discard.textContent = 'Discard draft';
       discard.className = 'light';
       discard.onclick = () => {
-        localStorage.removeItem(draftKey);
+        preferences.removeItem(draftKey);
         $('#restoreDraft').replaceChildren();
       };
       $('#restoreDraft').append(button, discard);

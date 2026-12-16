@@ -21,8 +21,16 @@ const nameOf = (value) =>
   String(value || '')
     .replace(/\s+/g, ' ')
     .trim();
-const exact = (controls, name, roles) =>
-  controls.find((control) => roles.includes(control.role) && control.name === name);
+function requireUnique(count) {
+  if (count > 1)
+    throw new Error(`Ambiguous action. Found ${count} visible controls with this name. Use a unique accessible name.`);
+}
+
+function exact(controls, name, roles) {
+  const matches = controls.filter((control) => roles.includes(control.role) && control.name === name);
+  requireUnique(matches.length);
+  return matches[0];
+}
 const safeChildEnv = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
@@ -334,7 +342,17 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     windowIdentity: createHash('sha256').update(page.url().split(/[?#]/)[0]).digest('hex'),
   });
   const control = (name) =>
-    page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true }));
+    page
+      .getByRole('button', { name, exact: true })
+      .or(page.getByRole('link', { name, exact: true }))
+      .filter({ visible: true });
+  const uniqueControl = async (matches) => {
+    await matches.first().waitFor();
+    const controls = await matches.elementHandles();
+    requireUnique(controls.length);
+    if (!controls.length) throw Error('Control changed during lookup.');
+    return controls[0];
+  };
   return {
     verifyIdentity: () =>
       isElectron ? verifyElectronAuthentication(page, app, profile) : authentication.verify(page),
@@ -384,7 +402,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       const { action, value } = parseStep(raw);
       if (action === 'click') {
         const exact = control(value);
-        const target = recovery ? await resolveAction(page, exact, value, false, recovery) : exact.first();
+        const target = recovery ? await resolveAction(page, exact, value, false, recovery) : await uniqueControl(exact);
         if (mobile) {
           await target.focus();
           return target.press('Enter');
@@ -429,8 +447,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       if (action === 'absent')
         return page.getByText(value).filter({ visible: true }).first().waitFor({ state: 'hidden' });
       if (action === 'available') {
-        const target = control(value).first();
-        await target.waitFor();
+        const target = await uniqueControl(control(value));
         if (!(await target.isEnabled())) throw new Error(`${value} is unavailable`);
         return;
       }

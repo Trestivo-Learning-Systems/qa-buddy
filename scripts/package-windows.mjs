@@ -95,6 +95,9 @@ try {
   await include('apps/api/http.mjs');
   for (const name of [
     'server',
+    'outbound',
+    'team-client',
+    'dashboard-client',
     'catalog',
     'engine',
     'steps',
@@ -106,8 +109,10 @@ try {
   ])
     await include('apps/runner/' + name + '.mjs');
   for (const name of ['README.txt', 'launcher.mjs']) await include('infra/windows/portable/' + name, name);
-  const cmd = await readFile('infra/windows/portable/Start Runner.cmd', 'utf8');
-  await add('Start Runner.cmd', Buffer.from(cmd.replace(/\r?\n/g, '\r\n')));
+  for (const name of ['Start Runner.cmd', 'Open Dashboard.cmd']) {
+    const cmd = await readFile('infra/windows/portable/' + name, 'utf8');
+    await add(name, Buffer.from(cmd.replace(/\r?\n/g, '\r\n')));
+  }
   for (const name of ['LICENSE', 'package.json']) await include('node_modules/pngjs/' + name);
   for (const name of [
     'bitmapper',

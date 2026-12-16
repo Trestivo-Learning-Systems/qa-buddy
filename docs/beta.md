@@ -1,6 +1,13 @@
-# Self-hosted beta · 0.2.0-beta.2
+# Self-hosted beta · 0.2.0-beta.3
 
-QA Buddy defaults to one local owner and one active campaign at a time. [Team roles and parallel runners](learning.md#shared-knowledge-and-optional-management) are optional. Keep the dashboard and API on loopback. Use separate [test identities](authentication.md) for the applications you test.
+QA Buddy defaults to one local owner and one active campaign at a time. [Team roles and parallel runners](learning.md#shared-knowledge-and-optional-management) are optional. Keep standalone services on loopback. Follow the [team server guide](central.md) for an HTTPS dashboard with separate project libraries and permissions. Use separate [test identities](authentication.md) for the applications you test.
+
+## Changes to check when upgrading
+
+- Existing libraries and history open in **Default Project** when you enable central mode. Review [account and role mapping](central.md#existing-identities) before inviting users.
+- To use [outbound HTTPS](pairing.md#outbound-https-on-a-team-server), refresh the portable packages on the server and desktop. Existing SSH connections continue to work.
+- Browser steps using `click` or `available` stop if two visible buttons or links have the same accessible name. Review affected scripts and give the intended control a unique name.
+- OpenAI planning and advice use a shared completion limit of 1,500 tokens, including reasoning. Adjust `OPENAI_MAX_COMPLETION_TOKENS` if plans are cut short. Leave `OPENAI_REASONING_EFFORT` unset unless the configured model supports the chosen value.
 
 ## Install or upgrade
 

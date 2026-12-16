@@ -1,3 +1,4 @@
+import { outbound, relay, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { createConnection, createServer } from 'node:net';
 import { spawn } from 'node:child_process';
@@ -107,6 +108,7 @@ function tunnel(value) {
   return { host, remotePort, ...(localPort === undefined ? {} : { localPort }) };
 }
 function pendingAddress(record) {
+  if (record.endpoint === outbound) return outbound + record.id;
   return record.endpoint || `ssh:${record.tunnel.host}:${record.tunnel.remotePort}`;
 }
 async function reservePort(port) {
@@ -275,11 +277,14 @@ export async function restorePairings() {
             remotePort: started.tunnel.remotePort,
           });
         }
+        if (item.endpoint === outbound) await relay('restore', { token: item.token });
         registerPairedRunner({
           ...item,
           connectionReady: item.tunnel ? managedGuard('app:' + item.id) : undefined,
         });
       } catch {
+        if (item.endpoint === outbound && supportsOutbound)
+          await relay('remove', { token: item.token }).catch(() => {});
         stopTunnel('app:' + item.id);
         tunnelIntent.delete('app:' + item.id);
         // A configuration change must not overwrite a still-encrypted pairing record.
@@ -313,12 +318,8 @@ async function pair(entry) {
   return data.token;
 }
 async function verify(app) {
-  const response = await fetch(new URL('/status', app.endpoint), {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-    headers: { authorization: 'Bearer ' + app.token, 'x-qa-app-id': app.id },
-  }).catch(() => {
+  const response = await runnerRequest(app, app.token, { path: '/status', id: app.id }).catch((error) => {
+    if (error.status) throw error;
     requireValid(false, 'Runner unavailable. Check the tunnel.', 503);
   });
   const data = await response.json().catch(() => ({}));
@@ -365,13 +366,14 @@ export async function pairing(path, input = {}) {
   requireValid(!restoreFailure, restoreFailure, 503);
   if (path === '/api/pairing')
     return {
+      outbound: supportsOutbound,
       managedHosts: [...tunnelHosts()],
       runners: [...pairedRunners(), ...unavailable.values()].map(({ id, label, kind, runner }) => ({
         target: 'app:' + id,
         label,
         kind,
         runner: unavailable.has('app:' + id)
-          ? 'Unavailable · check the configured SSH alias or application ID'
+          ? 'Unavailable · check server mode, SSH alias or application ID'
           : tunnelIntent.has('app:' + id)
             ? 'Managed SSH · ' + (managedGuard('app:' + id)() ? 'connected' : 'offline')
             : runner,
@@ -381,11 +383,13 @@ export async function pairing(path, input = {}) {
     requireValid(key(), 'Set a valid PACK_AUTH_STATE_KEY before pairing runners.', 503);
     const id = String(input.id || '').trim();
     const managedTunnel = tunnel(input.tunnel);
+    const connect = input.outbound === true;
+    if (connect) requireValid(supportsOutbound && !managedTunnel && !input.endpoint, 'Use outbound HTTPS on a team server without a tunnel endpoint.');
     const record = {
       id,
       label: String(input.label || id).trim(),
       kind: input.kind,
-      endpoint: managedTunnel ? undefined : endpoint(input.endpoint),
+      endpoint: connect ? outbound : managedTunnel ? undefined : endpoint(input.endpoint),
       tunnel: managedTunnel,
       code: code(),
       expires: Date.now() + 600000,
@@ -397,7 +401,7 @@ export async function pairing(path, input = {}) {
       'Choose a supported application type.',
     );
     requireValid(
-      managedTunnel || input.endpoint,
+      connect || managedTunnel || input.endpoint,
       'Provide a loopback tunnel endpoint or choose a managed SSH host.',
     );
     requireValid(
@@ -405,7 +409,11 @@ export async function pairing(path, input = {}) {
       'This application ID is already registered.',
       409,
     );
-    for (const [key, item] of pending) if (item.id === id || item.expires <= Date.now()) pending.delete(key);
+    for (const [key, item] of pending) {
+      if (item.id !== id && item.expires > Date.now()) continue;
+      pending.delete(key);
+      if (item.endpoint === outbound) await relay('cancel', { code: key });
+    }
     requireValid(pending.size < 100, 'Too many active pairing requests.', 429);
     requireValid(
       [...pending.values()].filter(
@@ -414,6 +422,7 @@ export async function pairing(path, input = {}) {
       'Too many active codes for this runner. Wait for expiration.',
       429,
     );
+    if (connect) await relay('prepare', { code: record.code, id, kind: record.kind });
     pending.set(record.code, record);
     return {
       code: record.code,
@@ -425,14 +434,14 @@ export async function pairing(path, input = {}) {
     return changeRegistry(async () => {
       const record = pending.get(String(input.code || '').trim());
       requireValid(record && record.expires > Date.now(), 'Pairing code expired. Start again.', 410);
-      let tunnelState;
+      let tunnelState, token;
       try {
         if (record.tunnel) {
           const started = await startTunnel('pending:' + record.code, record.tunnel);
           record.endpoint = started.endpoint;
           tunnelState = started.tunnel;
         }
-        const token = await pair(record);
+        token = record.endpoint === outbound ? await relay('claim', { code: record.code }) : await pair(record);
         if (tunnelState)
           requireValid(managedGuard('pending:' + record.code)(), 'Managed SSH tunnel stopped.', 503);
         const readiness = await verify({ ...record, token });
@@ -443,6 +452,7 @@ export async function pairing(path, input = {}) {
         );
         const runner = registerPairedRunner({
           ...record,
+          ...(record.endpoint === outbound ? { runner: 'Outbound HTTPS' } : {}),
           token,
           connectionReady: tunnelState ? managedGuard('app:' + record.id) : undefined,
           profiles: readiness.profiles,
@@ -467,9 +477,9 @@ export async function pairing(path, input = {}) {
         pending.delete(record.code);
         return { runner };
       } catch (error) {
+        if (record.endpoint === outbound && token) await relay('remove', { token });
         stopTunnel('pending:' + record.code);
-        // After any delivered exchange the runner may have consumed this code. A refused
-        // loopback connection is the one safe exception: nothing received it.
+        // Retry only when no exchange occurred (loopback refusal or outbound client not connected).
         if (!error.retryable) pending.delete(record.code);
         throw error;
       }
@@ -527,9 +537,55 @@ export async function pairing(path, input = {}) {
         if (previousTunnel) tunnelIntent.set(target, previousTunnel);
         throw error;
       }
+      if (previous.endpoint === outbound) await relay('remove', { token: previous.token });
       stopTunnel(target);
       return { ok: true };
     });
   }
   requireValid(false, 'Unknown pairing action.', 404);
+}
+
+// Central workers exchange assignments through the parent's private IPC channel only.
+// Never put a pairing credential in an HTTP response or the central database.
+export async function projectRunner(target, record) {
+  await restorePairings();
+  requireValid(!restoreFailure, restoreFailure, 503);
+  if (!record) {
+    const existing = pairedRunner(target);
+    requireValid(existing, 'Choose a connected runner.', 404);
+    return { ...existing, tunnel: tunnelIntent.get(target) };
+  }
+  return changeRegistry(async () => {
+    requireValid(
+      target === 'app:' + record.id && !targets.includes(target) && !unavailable.has(target),
+      'Runner already assigned.',
+      409,
+    );
+    let registered = false;
+    try {
+      if (record.tunnel) {
+        const managed = await startTunnel(target, tunnel(record.tunnel));
+        record.endpoint = managed.endpoint;
+        tunnelIntent.set(target, record.tunnel);
+      }
+      if (record.endpoint === outbound) await relay('restore', { token: record.token });
+      const result = await verify(record);
+      requireValid(result.configured, 'Runner application unavailable.', 409);
+      registerPairedRunner({
+        ...record,
+        profiles: result.profiles,
+        templates: result.templates,
+        connectionReady: record.tunnel ? managedGuard(target) : undefined,
+      });
+      registered = true;
+      await save();
+      return { assigned: true };
+    } catch (error) {
+      if (registered) unregisterPairedRunner(target);
+      if (record.endpoint === outbound) await relay('remove', { token: record.token });
+      tunnelIntent.delete(target);
+      stopTunnel(target);
+      throw error;
+    }
+  });
 }

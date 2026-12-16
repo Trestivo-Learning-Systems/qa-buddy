@@ -20,7 +20,7 @@ try {
     const name = entry.filename;
     assert.match(
       name,
-      /^(?:node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|catalog|engine|steps|step-syntax|auth|visual|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
+      /^(?:node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|Open Dashboard\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|outbound|dashboard-client|team-client|catalog|engine|steps|step-syntax|auth|visual|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
     );
     assert(!name.includes('..'));
     const data = await entry.getData(new Uint8ArrayWriter(), { checkSignature: true });
@@ -34,6 +34,10 @@ try {
     'node.exe',
     'QABuddy.DesktopAgent.exe',
     'Start Runner.cmd',
+    'Open Dashboard.cmd',
+    'apps/runner/dashboard-client.mjs',
+    'apps/runner/team-client.mjs',
+    'apps/runner/outbound.mjs',
     'launcher.mjs',
     'README.txt',
   ])

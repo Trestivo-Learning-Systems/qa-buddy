@@ -1,5 +1,9 @@
 import { pipeline } from 'node:stream/promises';
 import { createServer } from 'node:http';
+import { listenHTTPS } from '../central/addresses.mjs';
+const hub = process.argv.includes('--central')
+  ? await (await import('../central/hub.mjs')).central(process.env)
+  : null;
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -16,22 +20,37 @@ const modules = new Map([
   ['/pdf.worker.min.mjs', '../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs'],
 ]);
 
-async function readBody(req) {
+async function readBody(req, limit = 50 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 50*1024*1024) throw Object.assign(Error('Payload too large'), {status:413});
+    if (size > limit) throw Object.assign(Error('Payload too large'), { status: 413 });
     chunks.push(chunk);
   }
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
-
+async function serve(req, res) {
   try {
-    if (
+    const url = new URL(req.url ?? '/', hub?.origin || `http://${req.headers.host}`);
+    if (hub) {
+      if (
+        url.origin !== hub.origin ||
+        req.headers.host !== url.host ||
+        (req.headers.origin && req.headers.origin !== hub.origin)
+      ) {
+        res.writeHead(403);
+        return res.end();
+      }
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('referrer-policy', 'no-referrer');
+      res.setHeader(
+        'content-security-policy',
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:",
+      );
+      if (url.pathname.startsWith('/api/')) return hub.handle(req, res, url, readBody);
+    } else if (
       !['127.0.0.1', 'localhost'].includes(url.hostname) ||
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     ) {
@@ -70,6 +89,9 @@ const server = createServer(async (req, res) => {
     if (
       [
         '/entry.js',
+        '/central.js',
+        '/central.css',
+        '/scope.js',
         '/studio.js',
         '/operations.css',
         '/components.js',
@@ -111,11 +133,13 @@ const server = createServer(async (req, res) => {
     }
     // Single ingress: the browser only talks to the dashboard origin.
     if (url.pathname.startsWith('/api/')) {
-      const cookie = (req.headers.cookie || '').split(/;\s*/).find(v => v.startsWith('qa_owner_'+new URL(API_URL).port+'='));
+      const cookie = (req.headers.cookie || '')
+        .split(/;\s*/)
+        .find((v) => v.startsWith('qa_owner_' + new URL(API_URL).port + '='));
       const upstream = await fetch(`${API_URL}${url.pathname}${url.search}`, {
         method: req.method,
         headers: {
-          ...(cookie ? {cookie} : {}),
+          ...(cookie ? { cookie } : {}),
           'content-type': req.headers['content-type'] ?? 'text/plain',
           ...(req.headers.authorization?.startsWith('Basic ')
             ? { authorization: req.headers.authorization }
@@ -124,10 +148,14 @@ const server = createServer(async (req, res) => {
         body: ['GET', 'HEAD'].includes(req.method ?? 'GET') ? undefined : await readBody(req),
       });
       if (url.pathname.startsWith('/api/account/') && upstream.headers.has('set-cookie'))
-        res.setHeader('set-cookie',upstream.headers.get('set-cookie'));
+        res.setHeader('set-cookie', upstream.headers.get('set-cookie'));
       if (upstream.headers.has('www-authenticate'))
         res.setHeader('www-authenticate', upstream.headers.get('www-authenticate'));
-      if (['/api/downloads/windows.zip', '/api/downloads/macos.zip'].includes(url.pathname) && upstream.ok && upstream.body) {
+      if (
+        ['/api/downloads/windows.zip', '/api/downloads/macos.zip'].includes(url.pathname) &&
+        upstream.ok &&
+        upstream.body
+      ) {
         for (const name of ['content-disposition', 'content-length', 'x-content-type-options'])
           if (upstream.headers.has(name)) res.setHeader(name, upstream.headers.get(name));
         res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/zip' });
@@ -165,8 +193,17 @@ const server = createServer(async (req, res) => {
     res.writeHead(err.status || 502, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: `Upstream unavailable: ${err.message}` }));
   }
-});
-
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[dashboard] listening on http://127.0.0.1:${PORT} (api: ${API_URL})`);
-});
+}
+if (hub) {
+  await listenHTTPS(hub, serve);
+  // Advertise readiness only after every configured HTTPS socket is listening.
+  createServer((req, res) => {
+    res.writeHead(req.url === '/api/health' ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: req.url === '/api/health' }));
+  }).listen(PORT, '127.0.0.1', () => {
+    console.log('[dashboard] Central server ready at ' + hub.origin + ' on ' + hub.hosts.join(', '));
+  });
+} else
+  createServer(serve).listen(PORT, '127.0.0.1', () => {
+    console.log(`[dashboard] listening on http://127.0.0.1:${PORT} (api: ${API_URL})`);
+  });

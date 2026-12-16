@@ -12,6 +12,8 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const privatePaths = [
   '.env',
   'data/apps.json',
+  'data/central-bind.json',
+  'data/central-tls',
   'data/paired-runners.enc',
   'data/auth-state',
   'data/fixtures',
@@ -19,6 +21,7 @@ const privatePaths = [
   'data/visuals',
   'data/knowledge',
   'data/briefings',
+  'data/projects',
 ];
 const releaseRoots = new Set([
   '.env.example',

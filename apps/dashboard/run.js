@@ -1,3 +1,4 @@
+import { apiBase, preferences } from './scope.js';
 import { clean, runExportButtons } from './exports.js';
 
 const text = (value) => String(value ?? '');
@@ -57,7 +58,7 @@ function artifactLink(artifact) {
   if (!/^\/api\/evidence\/[a-f0-9-]{36}\.png$/i.test(artifact.path))
     return element('code', 'run-muted', artifact.name + ' · ' + artifact.path);
   const link = element('a', 'run-evidence', artifact.name || 'View evidence');
-  link.href = artifact.path;
+  link.href = apiBase+artifact.path.slice(4);
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
@@ -367,13 +368,13 @@ export function renderRun(root, data, parent) {
   const pin = element('button', 'light', 'Pin as baseline');
   let saved;
   try {
-    saved = localStorage.getItem(scope);
+    saved = preferences.getItem(scope);
   } catch {}
   if (saved === run.id) pin.textContent = 'Unpin baseline';
   pin.onclick = () => {
     try {
-      if (saved === run.id) localStorage.removeItem(scope);
-      else localStorage.setItem(scope, run.id);
+      if (saved === run.id) preferences.removeItem(scope);
+      else preferences.setItem(scope, run.id);
       renderRun(root, { ...raw, baseline: raw.autoBaseline ?? raw.baseline, pinned: false }, parent);
     } catch {
       pin.textContent = 'Storage unavailable';
@@ -391,7 +392,7 @@ export function renderRun(root, data, parent) {
       compare.disabled = true;
       try {
         const response = await fetch(
-          '/api/runs/' + encodeURIComponent(run.id) + '?baseline=' + encodeURIComponent(saved),
+          apiBase+'/runs/' + encodeURIComponent(run.id) + '?baseline=' + encodeURIComponent(saved),
         );
         const detail = await response.json();
         if (!response.ok || !detail.baseline) throw Error('Choose an earlier run with matching checks.');

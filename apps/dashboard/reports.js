@@ -1,3 +1,4 @@
+import { apiBase, preferences } from './scope.js';
 import { comparisonText, exportButtons, spreadsheet } from './exports.js';
 
 const escape = (value) =>
@@ -23,7 +24,7 @@ const label = (value) =>
 
 const saved = (() => {
   try {
-    return JSON.parse(localStorage.getItem('qa-buddy-report-filter') || '{}');
+    return JSON.parse(preferences.getItem('qa-buddy-report-filter') || '{}');
   } catch {
     return {};
   }
@@ -123,7 +124,7 @@ async function downloadAllRuns() {
     const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
     query.set('limit', '5000');
     if (cursor) query.set('cursor', cursor);
-    const response = await fetch(`/api/reports?${query}`);
+    const response = await fetch(`${apiBase}/reports?${query}`);
     const page = await response.json();
     if (!response.ok) throw Error(page.error || 'Unable to prepare the complete CSV.');
     all.push(...page.runs);
@@ -295,7 +296,7 @@ function render(root, data) {
     state.days = form.days.value;
     state.target = form.elements.namedItem('target').value;
     state.project = form.project.value;
-    localStorage.setItem('qa-buddy-report-filter', JSON.stringify(state));
+    preferences.setItem('qa-buddy-report-filter', JSON.stringify(state));
     load(root);
   });
   root.querySelector('[data-report-print]').addEventListener('click', () => window.print());
@@ -322,7 +323,7 @@ async function load(root) {
   root.innerHTML = '<div class="report-loading">Loading report…</div>';
   try {
     const query = new URLSearchParams(Object.entries(state).filter(([, value]) => value));
-    const response = await fetch(`/api/reports?${query}`);
+    const response = await fetch(`${apiBase}/reports?${query}`);
     const data = await response.json();
     if (!response.ok) throw Error(data.error || 'Reports are unavailable.');
 

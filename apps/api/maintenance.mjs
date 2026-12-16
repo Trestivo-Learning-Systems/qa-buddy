@@ -639,7 +639,12 @@ export function createMaintenance({ pool, transaction, env = process.env, root =
     } catch {
       /* packaged installations omit Git */
     }
-    const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const packageJson = JSON.parse(
+      await readFile(
+        env.QA_WORKER_SECRET ? new URL('../../package.json', import.meta.url) : join(root, 'package.json'),
+        'utf8',
+      ),
+    );
     const release = await stat(join(root, 'artifacts', 'downloads', 'qa-buddy-windows-x64.zip'))
       .then((v) => v.mtime.toISOString())
       .catch(() => null);

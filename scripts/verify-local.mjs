@@ -16,6 +16,7 @@ const env = {
 for (const args of [
   ['run', 'test:all'],
   ['run', 'test:self', '--', '--regression'],
+  ['run', 'test:central'],
 ]) {
   const task = spawnSync('npm', args, { env, stdio: 'inherit' });
   if (task.status !== 0) process.exit(task.status || 1);

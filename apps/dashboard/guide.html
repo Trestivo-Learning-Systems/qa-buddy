@@ -89,20 +89,50 @@
         Keep the original database password and <code>PACK_AUTH_STATE_KEY</code> when upgrading.
       </p>
     </details>
+    <details data-topic="central" data-group="Start" data-steps="Enable HTTPS / Assign roles / Share and schedule">
+      <summary>Team server, projects and shared tests</summary>
+      <p>On the server, complete local setup and back up the installation. Stop QA Buddy and run
+        <code>npm run setup:central</code>. Choose one or more server addresses. Supply a trusted certificate and key or generate a 30-day self-signed certificate for a lab. Start QA Buddy again.
+        The original library and history are in <strong>Default Project</strong>.</p>
+      <p>Open <strong>Administration → Network</strong> to see the certificate fingerprint or select
+        server addresses. Restart QA Buddy after saving. All clients use the same team HTTPS address.
+        If the server is unreachable, run <code>npm run setup:central -- --addresses</code> on the host.</p>
+      <p>For a self-signed server open <strong>Open Dashboard</strong> from the portable download or run
+        <code>npm run client</code>. Compare the full fingerprint with the server administrator before accepting
+        a temporary exception. Close the test browser after use. Repeat this check separately in Start Runner.</p>
+      <ol>
+        <li>As server administrator, open <strong>Administration</strong>. Create a project, add users
+          and groups, then choose <strong>Access</strong> to grant viewer, tester or manager roles.
+          A user needs a direct or group grant before opening a project.</li>
+        <li>Choose a project in the top bar. Save drafts before switching. Under
+          <strong>Connections → Remote runners</strong>, pair an application with this project.
+          To assign it to another project, select <strong>Administration → Runners</strong>.</li>
+        <li>Open <strong>Run queue</strong> to schedule a saved unattended revision. Leave the time
+          empty for the next available slot. Refresh to open the resulting campaign.</li>
+        <li>In <strong>Shared tests</strong>, managers can share a revision with another project.
+          Review the script and test data for private values first. Recipients choose their own
+          application and save a separate copy in their library.</li>
+      </ol>
+      <p>Managers can review project <strong>Activity</strong>. Server administrators can review all
+        projects under <strong>Server activity</strong>. For full backups, preserve every database
+        schema, project folder and private server setting together.</p>
+    </details>
     <details data-topic="pairing" data-group="Start" data-steps="Download runner / Generate code / Verify and connect">
       <summary>Download, pair and disconnect a remote runner</summary>
       <ol>
         <li>In <strong>Connections → Downloads</strong>, choose Windows x64 or Apple silicon macOS.
           Compare the archive’s SHA-256 with the displayed value, then extract the full folder
           on a dedicated, unlocked test desktop.</li>
-        <li>For an approved SSH alias in <code>PACK_RUNNER_SSH_HOSTS</code>, choose <strong>Managed SSH
-          tunnel</strong> and select the alias. Otherwise open an authenticated tunnel on the API host
+        <li>On a team server, choose <strong>Outbound HTTPS from runner</strong>. The desktop calls the server
+          and needs no incoming port. For an approved SSH alias in <code>PACK_RUNNER_SSH_HOSTS</code>, choose <strong>Managed SSH
+          tunnel</strong> and select the alias. For a manual tunnel, forward a port on the API host
           to port 4180 on the desktop’s loopback interface. Keep the runner open while testing.</li>
-        <li>As a manager, open <strong>Connections → Remote runners</strong>. Enter a label, unique application
+        <li>As a server administrator or standalone manager, open <strong>Connections → Remote runners</strong>. Enter a label, unique application
           ID and application type. For an existing tunnel enter an API-host endpoint such as <code>http://127.0.0.1:4181</code>.
           Choose <strong>Generate pairing code</strong>.</li>
         <li>On the desktop, open <strong>Start Runner.cmd</strong> or <strong>Start Runner.command</strong>.
-          Enter the same application ID, the approved application path and the one-time code.
+          Enter the same application ID and approved application path. Enter the team HTTPS address for outbound mode
+          or leave it blank for a tunnel. Paste the code at the hidden prompt.
           Select <strong>Verify and connect</strong> in QA Buddy within ten minutes.</li>
       </ol>
       <p>
@@ -339,8 +369,9 @@ available Add to cart
 click Add to cart | click Add to cart | see Coffee beans x2
 edge: click Add to cart | reload | absent Coffee beans x1</pre>
       <p>
-        click and available use the first button or link with the exact accessible name. available checks
-        visibility and enabled state. fill uses the exact input label. reload refreshes the page. see and
+        click and available require exactly one visible button or link with the exact accessible name.
+        If two match, give the intended control a unique accessible name before replay. available also checks
+        that the control is enabled. fill uses the exact input label. reload refreshes the page. see and
         absent check for visible text fragments. For a form with a Quantity field, try:
       </p>
       <pre>edge: fill Quantity = 0 | click Apply | see Invalid quantity</pre>
@@ -644,7 +675,7 @@ click-image save | ocr Saved</pre>
       <summary>Windows · FlaUI and legacy thick clients</summary>
       <p>For a remote desktop, download the portable Windows x64 ZIP in Connections under Downloads.
         Verify the checksum, extract the entire archive and follow README.txt. Start Runner.cmd launches the
-        bundled agent in your interactive session. Keep the test desktop unlocked and use an authenticated
+        bundled agent in your interactive session. Keep the test desktop unlocked and use outbound HTTPS or an authenticated
         tunnel. If building from source instead, publish the agent and allow the test app directory. In the runner catalog set kind to windows. Start with UIA3. For older WinForms clients try <code>"backend":"uia2"</code> in the local app entry and restart the runner.</p>
       <p>Choose Knowledge, select the Windows target, confirm a disposable guest environment and inspect the opening window. Choose Record a path to capture transitions. In Desktop enable Learn this path, open a session, inspect controls and navigate using the listed actions. Finish &amp; review publishes the map. Add your expected result before replay.</p>
       <p>Use the displayed AutomationId for duplicate names, for example <code>click @id:OrdersTab</code>. For an owner-drawn grid, check OCR or a named image. Stop when a control cannot be identified. A popup must belong to the launched process. Password controls are excluded.</p>

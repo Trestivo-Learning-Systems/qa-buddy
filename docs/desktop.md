@@ -80,7 +80,9 @@ Screenshots cover the app window or browser viewport, not a scrolled page. Faile
 
 **Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked.
 
-**Source-based setup for other platforms or custom catalogs**
+For [outbound HTTPS](pairing.md#outbound-https-on-a-team-server), the runner initiates the connection to the central dashboard and requires no incoming desktop port. A source runner can also use this mode with one approved application.
+
+**Source-based setup for a loopback tunnel and custom catalogs**
 
 1. Install the project and runtime dependencies on the target machine. No PostgreSQL service is needed there. Set up an appropriate local catalog as above. For example, the VM might contain just the billing entry.
 2. Generate a long random secret, e.g. `openssl rand -hex 32`. Set PACK_RUNNER_TOKEN on the runner and the same value in PACK_RUNNER_BILLING on the API. Never commit either value. Start `npm run runner` in the logged-in session. The service listens on 127.0.0.1:4180; override PACK_RUNNER_PORT if needed.

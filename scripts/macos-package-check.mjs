@@ -25,6 +25,10 @@ try {
     'node/bin/node',
     'qa-buddy-macos-agent',
     'Start Runner.command',
+    'Open Dashboard.command',
+    'apps/runner/dashboard-client.mjs',
+    'apps/runner/team-client.mjs',
+    'apps/runner/outbound.mjs',
     'launcher.mjs',
     'apps/runner/server.mjs',
   ];

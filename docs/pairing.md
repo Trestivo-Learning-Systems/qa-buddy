@@ -1,8 +1,19 @@
 # Pair a remote runner
 
-A local owner or team manager can register a remote application under **Connections → Remote runners**. Pairing uses a one-time code and an authenticated tunnel. The portable runner creates the connection without a manual catalog entry or a shared dashboard password.
+In **Connections → Remote runners**, the local owner or standalone manager can pair a desktop over a tunnel. On the team server a server administrator can also pair over outbound HTTPS. Pairing uses one application ID, one approved application and a one-time code valid for ten minutes.
 
-## Connect a desktop
+## Outbound HTTPS on a team server
+
+1. On the team server, choose the project and open **Connections → Remote runners**. Select **Outbound HTTPS from runner**, give it a label and choose the application ID and type. Choose **Generate pairing code**. The form shows the team HTTPS address.
+2. On a dedicated unlocked test desktop, extract the latest [verified package](components.md). Open **Start Runner.cmd** or **Start Runner.command**. Enter the same ID, approved app path and team HTTPS address. Use normal certificate verification unless you are [testing a self-signed server](central.md#self-signed-lab-certificate). Choose pairing and enter the code at the hidden prompt.
+3. Wait for the runner to report that it has started, then choose **Verify and connect**. The desktop opens the outgoing HTTPS connection and polls the team server for work. It needs no inbound listener or tunnel. Leave it open while testing. After a server restart, the client retries as projects come online.
+4. Reuse the saved connection on later starts with the same desktop user, app ID, path and server. Test certificate approval is requested each time. In **Administration → Runners**, an administrator can assign the runner to another project. Disconnect it separately in every project that should lose access.
+
+For a source runner, set `PACK_RUNNER_SERVER` to the team HTTPS origin, configure exactly one local application, and generate a private `PACK_RUNNER_TOKEN` with `openssl rand -hex 32`. Provide the pairing code in `PACK_RUNNER_PAIR_CODE` on the first start only. Keep the token private and stable. For testing only, set `PACK_RUNNER_TEST_FINGERPRINT` in the client process to the full colon-separated SHA-256 fingerprint confirmed by the administrator. Run `npm run runner` in the desktop session. Remove that temporary setting after the test.
+
+## Connect a desktop over a tunnel
+
+Leave the team address blank on the desktop to use this mode.
 
 1. On the QA Buddy host, open **Connections → Downloads**. [Verify and extract the package](components.md) on the dedicated test desktop. Keep it signed in and unlocked.
 2. If [managed SSH](#managed-ssh-tunnel-optional) is configured, select that option and skip the manual tunnel command. Otherwise, on the **API host**, start an authenticated tunnel to the runner's loopback port 4180. For example, with SSH access already configured, replace the user and host in the command below. Leave the tunnel open.
@@ -40,9 +51,9 @@ Set up the host alias, key access and known-host entry outside QA Buddy. If SSH 
 ## Reconnect, troubleshoot or disconnect
 
 - **Next session**. Reopen the runner with the same user, app ID and path. A managed tunnel reconnects with its saved alias and port after API restart. A manual tunnel must be reopened by its operator. Select **Verify** before starting a campaign.
-- **Cannot connect**. Check that the runner process is open, the tunnel terminates on API-host loopback, and the port and application ID match. For an expired code, generate a fresh one and restart pairing on the desktop.
+- **Cannot connect**. Check that the runner is open and the application ID matches. For HTTPS check the team URL and certificate. For a tunnel check its API-host loopback port. For an expired code, generate a fresh one and restart pairing on the desktop.
 - **Permission warning**. Check the [platform requirements](components.md) on the test desktop, then select **Verify** again. The Workspace readiness check covers the local machine.
-- **End a session**. Finish the test, stop the runner with Ctrl+C and close the tunnel. The registration remains available for later use.
+- **End a session**. Finish the test, stop the runner with Ctrl+C and close any tunnel. The registration remains available for later use.
 - **Remove a registration**. Finish active sessions and select **Disconnect**. This removes the API's registration and secret. A saved credential remains on the runner. Stop the runner and decline reuse when pairing again to create a new token.
 
 ## Storage and source runners

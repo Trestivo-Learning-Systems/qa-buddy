@@ -201,6 +201,31 @@ async function openPage(browser, target, mobile = false) {
   return page;
 }
 
+function openAIOptions() {
+  const limit = env.OPENAI_MAX_COMPLETION_TOKENS?.trim() || '1500';
+  const effort = env.OPENAI_REASONING_EFFORT?.trim();
+  requireValid(
+    /^[1-9][0-9]*$/.test(limit) && Number.isSafeInteger(Number(limit)),
+    'Set OPENAI_MAX_COMPLETION_TOKENS to a positive integer.',
+  );
+  requireValid(
+    !effort || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort),
+    'Check OPENAI_REASONING_EFFORT against the configured model.',
+  );
+  return { max_completion_tokens: Number(limit), ...(effort ? { reasoning_effort: effort } : {}) };
+}
+
+// Only return fixed guidance. Provider messages can include submitted values.
+function openAIError(error) {
+  if (error?.param === 'max_completion_tokens' || error?.param === 'max_tokens')
+    return 'OpenAI rejected the token limit. Check OPENAI_MAX_COMPLETION_TOKENS and the model limit.';
+  if (error?.param === 'reasoning_effort')
+    return 'OpenAI rejected OPENAI_REASONING_EFFORT. Remove it or choose a value supported by this model.';
+  if (error?.param === 'model') return 'Check OPENAI_MODEL and model access.';
+  if (['unsupported_parameter', 'unsupported_value'].includes(error?.code))
+    return 'OpenAI rejected a request setting. Check the model and supported parameters.';
+}
+
 export async function askProvider(agent, content) {
   requireValid(
     agent !== 'Local' && providers.some((p) => p.enabled && p.name === agent),
@@ -214,7 +239,17 @@ export async function askProvider(agent, content) {
         ? { authorization: `Bearer ${key}` }
         : {};
   const result = await (
-    await send(url, { model, messages: [{ role: 'user', content }], max_tokens: 1500 }, headers)
+    await send(
+      url,
+      {
+        model,
+        messages: [{ role: 'user', content }],
+        ...(agent === 'OpenAI' ? openAIOptions() : { max_tokens: 1500 }),
+      },
+      headers,
+      'POST',
+      agent === 'OpenAI' ? openAIError : undefined,
+    )
   ).json();
   return agent === 'Claude'
     ? result.content?.find((block) => block.type === 'text')?.text

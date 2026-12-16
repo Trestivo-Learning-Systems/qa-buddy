@@ -23,7 +23,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\qa-buddy-windows-x64.zip
 shasum -a 256 qa-buddy-macos-arm64.zip
 ```
 
-Compare the full hash with the SHA-256 displayed in **Downloads** on the trusted host. If it differs, stop and obtain a verified copy. Extract the whole ZIP into a private directory. Follow [Pair a remote runner](pairing.md) before launching. Keep the runner and authenticated tunnel open throughout testing.
+Compare the full hash with the SHA-256 displayed in **Downloads** on the trusted host. If it differs, stop and obtain a verified copy. Extract the whole ZIP into a private directory. Follow [Pair a remote runner](pairing.md) before launching. Keep the runner open throughout testing. On a team server use outbound HTTPS, or keep the existing tunnel open if you chose that mode. Each archive includes **Open Dashboard** for visiting the server separately. For a [self-signed lab certificate](central.md#self-signed-lab-certificate), use the temporary exception on each client and compare the fingerprint.
 
 **Browsers and OCR** shows local component status. Managers can install Chromium there. To add Firefox and WebKit, run `npm run install:matrix` on the browser runner. OCR assertions require Tesseract on that runner's PATH. Desktop packages omit browsers and Tesseract. See [source runner setup](desktop.md#remote-runner-or-dedicated-vm) for web and Electron targets.
 

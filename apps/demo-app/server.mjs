@@ -20,7 +20,7 @@ function page() {
         <h2>${item.name}</h2>
         <p>${item.description}</p>
         <p class="price" data-testid="price-${item.id}">${formatMoney(item.priceCents)}</p>
-        <button type="button" data-add="${item.id}">Add to cart</button>
+        <button type="button" data-add="${item.id}">Add to cart${item.id === 'coffee' ? '' : ' · ' + item.name}</button>
       </article>`,
     )
     .join('');

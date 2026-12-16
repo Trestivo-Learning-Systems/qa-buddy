@@ -10,6 +10,29 @@ Extract the whole ZIP into a private folder. It includes Node.js, the runner
 and a native Accessibility helper. Native app checks need no SDK or database.
 Quit the approved test application before opening a session.
 
+Team server over outbound HTTPS
+
+1. In the project, a server administrator opens Connections > Remote runners.
+   Select Outbound HTTPS from runner, enter the application ID and type, and
+   generate a one-time pairing code. Use the displayed team HTTPS address.
+2. Open Start Runner.command. Enter the same ID, path to the approved test app
+   and team address. Follow the certificate instructions below, then paste
+   the pairing code. Keep the runner open. No inbound desktop port is needed.
+3. Return to QA Buddy and select Verify and connect within ten minutes. Use
+   Verify to review desktop permissions. On restart, enter the team address
+   again and reuse the saved connection for this app and server.
+
+Open Dashboard.command opens the team website separately. Both programs check
+server certificates by default. For a self-signed lab server only, choose the
+temporary exception and compare the full SHA-256 fingerprint with the one
+provided by the server administrator. Decline if it differs. The dashboard
+exception uses a temporary Chrome or Edge profile. Close it after testing.
+Trust settings on the machine stay unchanged.
+
+Existing loopback or SSH connection
+
+Leave the team HTTPS address blank when starting the runner in this mode.
+
 1. On the API host, open an authenticated tunnel to the Mac. For an existing
    SSH connection, replace the user and host in this example.
 

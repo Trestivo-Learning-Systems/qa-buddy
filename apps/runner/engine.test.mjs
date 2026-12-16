@@ -166,3 +166,54 @@ test('API steps require explicit opt-in', async (t) => {
   t.after(() => driver.close());
   await assert.rejects(() => driver.step('api GET /health'), /Enable read-only API assertions/);
 });
+
+test('duplicate visible actions fail before activation, hidden duplicates are ignored', async (t) => {
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html><button onclick="this.innerText='Wrong'">Read guide</button>
+      <a href="#other">Read guide</a><button hidden>Unique</button>
+      <button onclick="this.innerText='Done'">Unique</button>`),
+  ).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  for (const mobile of [false, true]) {
+    const session = await openSession({ kind: 'web', path: `http://127.0.0.1:${server.address().port}/` }, { mobile });
+    try {
+      for (const step of ['click', 'available'])
+        await assert.rejects(session.step(step + ' Read guide'), /ambiguous.*2 visible/i);
+      assert.doesNotMatch((await session.snapshot()).text, /Wrong/);
+      await session.step('click Unique');
+      await session.step('see Done');
+    } finally {
+      await session.close();
+    }
+  }
+});
+
+test('recording and replay stop before a duplicate is activated, even if the saved ID still exists', async (t) => {
+  let duplicate = false;
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html>
+      <button ${duplicate ? '' : 'hidden'} onclick="this.innerText='Wrong'">Read guide</button>
+      <button id="intended" onclick="this.innerText='Right'">Read guide</button>`),
+  ).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const app = { kind: 'web', path: `http://127.0.0.1:${server.address().port}/` };
+  for (const mobile of [false, true]) {
+    duplicate = false;
+    const session = await openSession(app, { mobile });
+    try {
+      const first = {};
+      await session.step('click Read guide', first);
+      assert.ok(first.observed);
+      await session.step('see Right');
+      duplicate = true;
+      await session.step('reload');
+      await assert.rejects(session.step('click Read guide', {}), /ambiguous/i);
+      await assert.rejects(session.step('click Read guide', { expected: first.observed }), /ambiguous/i);
+      assert.doesNotMatch((await session.snapshot()).text, /Wrong|Right/);
+    } finally {
+      await session.close();
+    }
+  }
+});

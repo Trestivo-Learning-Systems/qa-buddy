@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/navigation.css" />
   <link rel="stylesheet" href="/migration.css" />
   <link rel="stylesheet" href="/operations.css" />
+  <link rel="stylesheet" href="/central.css" />
   <section id="account" aria-labelledby="accountHeading">
     <div class="logo"><img src="/brand-mark.svg" width="46" height="46" alt="" />JCA QA Buddy</div>
     <article class="card">
@@ -255,8 +256,8 @@
         <article class="card desktop-card" id="desktopSession">
           <h2>2. Inspect before acting</h2>
           <p class="muted">
-            Open a session to read its accessible controls. Nothing is clicked while inspecting. Repeated
-            browser labels appear once and select the first match.
+            Open a session to read its accessible controls. Nothing is clicked while inspecting. If multiple visible
+            buttons or links share a name, choose a uniquely named control before replay.
           </p>
           <div id="desktopControls" class="control-list">
             <div class="empty">No active supervised session.</div>
@@ -464,7 +465,7 @@ choose Pickup / Delivery | see Order summary
 api GET /api/items | status 200
 upload Evidence = sample.pdf | see Ready</pre
           >
-          Use exact button/link names and input labels. The first matching button or link wins. Up to 16
+          Use exact input labels and unique visible button or link names. Up to 16
           scenarios, 24 steps each.
         </details>
         <div class="actions">

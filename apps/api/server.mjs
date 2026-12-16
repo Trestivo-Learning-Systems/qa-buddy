@@ -1,5 +1,6 @@
 import { components, installComponent } from './components.mjs';
-import { pairing, restorePairings, stopPairingTunnels } from './pairing.mjs';
+import { pairing, projectRunner, restorePairings, stopPairingTunnels } from './pairing.mjs';
+import { pairedRunner } from './sessions.mjs';
 import { setupStatus, setupPrepare } from './setup-wizard.mjs';
 import { maintenance } from './maintenance.mjs';
 import { requireValid } from './http.mjs';
@@ -18,6 +19,15 @@ import { coveragePreview } from './planner.mjs';
 import { approveVisual, readVisual, ensureVisualTable } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
+const worker = process.env.QA_WORKER_SECRET;
+if (worker) {
+  process.once('disconnect', () => process.exit(0));
+  if (
+    process.env.QA_WORKER_SCHEMA &&
+    (await db.query('SELECT current_schema() AS schema')).rows[0].schema !== process.env.QA_WORKER_SCHEMA
+  )
+    throw Error('Invalid project database configuration.');
+}
 shareKnowledge(db);
 await ensureVisualTable(db);
 // Keep SSH child processes scoped to this API process, including launcher restarts.
@@ -30,7 +40,7 @@ import { ingest, listRuns, getRun, flakeScores, testHistory, summary } from './i
 
 const team = readTeam();
 const PORT = Number(process.env.API_PORT ?? 4174);
-const account = team ? null : await localAccount(db, PORT);
+const account = team || worker ? null : await localAccount(db, PORT);
 const MAX_BODY = 50 * 1024 * 1024;
 
 function json(res, status, body) {
@@ -80,6 +90,18 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     )
       return json(res, 403, { error: 'Use the local dashboard.' });
+    let delegated;
+    if (worker) {
+      requireValid(req.headers['x-qa-worker'] === worker, 'Use the central dashboard.', 403);
+      delegated = JSON.parse(Buffer.from(req.headers['x-qa-identity'], 'base64url').toString());
+      requireValid(
+        ['manager', 'tester', 'viewer'].includes(delegated.role) && !path.startsWith('/api/account'),
+        'Invalid project access.',
+        403,
+      );
+      if (/^\/api\/(maintenance|pairing|components\/install|setup\/prepare)(\/|$)/.test(path))
+        requireValid(delegated.admin, 'Only server administrators manage this installation.', 403);
+    }
     if (path === '/api/account' || path.startsWith('/api/account/')) {
       if (team) {
         requireValid(path === '/api/account' && req.method === 'GET', 'Team sign-in is configured.', 403);
@@ -99,16 +121,17 @@ const server = createServer(async (req, res) => {
     }
     const callback = req.method === 'POST' && /^\/api\/campaigns\/[a-f0-9-]{36}\/ready$/.test(path);
     const member =
-      callback || path === '/api/health'
+      delegated ||
+      (callback || path === '/api/health'
         ? { role: 'manager' }
         : team
           ? authenticateMember(team, req.headers.authorization)
-          : await account.authenticate(req);
+          : await account.authenticate(req));
     if (!['/api/intelligence', '/api/supervise', '/api/campaigns'].includes(path))
       authorize(member, req.method, path);
     if (
       (path.startsWith('/api/downloads/') || path === '/api/components') &&
-      (await components(req, res, path, member, json))
+      (await components(req, res, path, member, json, worker ? process.env.QA_DOWNLOADS : undefined))
     )
       return;
     if (operations.has(path)) {
@@ -188,6 +211,11 @@ const server = createServer(async (req, res) => {
         return json(res, 415, { error: 'JSON required' });
       const input = req.method === 'POST' ? await body(req) : {};
       authorize(member, req.method, path, input);
+      if (worker && path === '/api/campaigns' && req.method === 'POST' && pairedRunner(input.target)) {
+        const ready = await pairing('/api/pairing/verify', { target: input.target });
+        requireValid(!ready.busy, 'Runner busy. Retry after the current run.', 409);
+        requireValid(ready.configured, 'The runner no longer has this application.', 409);
+      }
       const result = await campaigns(req.method, path, input, req.headers.authorization);
       if (path === '/api/studio') result.member = member;
       return json(res, 200, result);
@@ -229,5 +257,16 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
+  if (worker) {
+    process.on('message', async ({ id, target, assignment, relay }) => {
+      if (relay) return;
+      try {
+        process.send({ id, result: await projectRunner(target, assignment) });
+      } catch (error) {
+        process.send({ id, error: error.status ? error.message : 'Could not save runner assignment.' });
+      }
+    });
+    return process.send({ port: server.address().port });
+  }
   console.log(`[api] listening on http://127.0.0.1:${PORT}`);
 });

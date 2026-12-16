@@ -13,7 +13,8 @@ export function mountPairing(root, { api, esc, refresh }) {
       <form id="pairStart"><label>Runner label<input name="label" maxlength="80" required placeholder="Windows QA" /></label>
       <label>Application ID<input name="id" maxlength="80" required placeholder="windows-qa" /></label>
       <label>Application type<select name="kind"><option value="windows">Windows app</option><option value="macos">macOS app</option><option value="web">Web</option><option value="electron">Electron</option></select></label>
-      <label>Connection<select name="connection"><option value="manual">Existing loopback tunnel</option>${managed.length ? '<option value="managed">Managed SSH tunnel</option>' : ''}</select></label>
+      <label>Connection<select name="connection">${data.outbound ? '<option value="outbound">Outbound HTTPS from runner</option>' : ''}<option value="manual">Existing loopback tunnel</option>${managed.length ? '<option value="managed">Managed SSH tunnel</option>' : ''}</select></label>
+      <p id="outboundInfo" hidden>Start the runner on the desktop and enter <strong>${esc(location.origin)}</strong> and the new code. No incoming desktop port is needed. For self-signed tests, compare the server fingerprint under Administration → Network.</p>
       <label id="manualEndpoint">API-host tunnel endpoint<input name="endpoint" placeholder="http://127.0.0.1:4181" /></label>
       <label id="managedEndpoint" hidden>Configured SSH host alias<select name="sshHost">${managed.map((host) => `<option value="${esc(host)}">${esc(host)}</option>`).join('')}</select></label>
       <label id="managedPort" hidden>Runner loopback port<input name="sshPort" type="number" min="1024" max="65535" value="4180" /></label><button>Generate pairing code</button></form>
@@ -22,10 +23,12 @@ export function mountPairing(root, { api, esc, refresh }) {
     const connection = start.elements.connection;
     const toggleConnection = () => {
       const useManaged = connection.value === 'managed';
-      root.querySelector('#manualEndpoint').hidden = useManaged;
+      const outbound = connection.value === 'outbound';
+      root.querySelector('#outboundInfo').hidden = !outbound;
+      root.querySelector('#manualEndpoint').hidden = useManaged || outbound;
       root.querySelector('#managedEndpoint').hidden = !useManaged;
       root.querySelector('#managedPort').hidden = !useManaged;
-      start.elements.endpoint.required = !useManaged;
+      start.elements.endpoint.required = !useManaged && !outbound;
     };
     connection.onchange = toggleConnection;
     toggleConnection();
@@ -35,6 +38,10 @@ export function mountPairing(root, { api, esc, refresh }) {
         const input = Object.fromEntries(new FormData(start));
         if (input.connection === 'managed')
           input.tunnel = { host: input.sshHost, remotePort: Number(input.sshPort) };
+        if (input.connection === 'outbound') {
+          input.outbound = true;
+          delete input.endpoint;
+        }
         delete input.connection;
         delete input.sshHost;
         delete input.sshPort;

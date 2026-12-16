@@ -1,3 +1,4 @@
+import { configureRunner } from './apps/runner/team-client.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { rename, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -21,7 +22,7 @@ const runnerToken = (id, app) =>
   join(
     runnerFolder,
     createHash('sha256')
-      .update(id + '\0' + app)
+      .update(id + '\0' + app + (process.env.PACK_RUNNER_SERVER ? '\0' + process.env.PACK_RUNNER_SERVER : ''))
       .digest('hex') + '.token',
   );
 
@@ -78,6 +79,7 @@ async function run() {
     app = await realpath((await prompt.question('Full path to the approved application (.app): ')).trim());
     if (!isAbsolute(app) || !app.endsWith('.app') || !(await stat(app)).isDirectory())
       throw Error('Enter an existing absolute .app path.');
+    await configureRunner(prompt);
     const saved = await readSavedToken(runnerToken(id, app));
     if (process.env.PACK_RUNNER_TOKEN) {
       token = process.env.PACK_RUNNER_TOKEN;

@@ -1,9 +1,15 @@
 # QA Buddy operator quick reference
 
-[Open Workspace](http://127.0.0.1:4175) when QA Buddy is running. Press **?** or open **Guide** to search the manual without leaving a draft. The local owner and team managers have access to setup, runner pairing and maintenance.
+[Open the local workspace](http://127.0.0.1:4175) or use your team's HTTPS address. Press **?** or open **Guide** to search the manual without leaving a draft. On a team server, only server administrators can change network settings, pair runners or perform maintenance.
 
 | I want to… | Where to go | Reference |
 | --- | --- | --- |
+| Host a team server | Run `npm run setup:central` after claiming the local owner | [Central HTTPS setup](central.md) |
+| Choose the addresses the server listens on | **Administration → Network → Save for next restart** | [Server addresses](central.md#select-server-addresses) |
+| Connect to a self-signed test server | **Open Dashboard** or **Start Runner** in the portable package | [Confirm the certificate fingerprint](central.md#self-signed-lab-certificate) |
+| Pair a desktop without an inbound port | **Connections → Remote runners → Outbound HTTPS from runner** | [Outbound pairing](pairing.md#outbound-https-on-a-team-server) |
+| Give someone access to a project | **Administration → Users → Groups → Access** | [Project permissions](central.md#create-a-project-and-invite-the-team) |
+| Schedule a test or reuse it in a different project | **Run queue** or **Shared tests** | [Team testing](central.md#run-tests-and-share-revisions) |
 | Set up another computer | Workspace installer or portable runner | [Installation and Windows test checklist](installers.md) |
 | Recover an owner password | **Recover QA Buddy** on the host, then **Forgot your password?** | [One-time reset](setup-wizard.md#recover-a-forgotten-owner-password) |
 | Change the local owner login | **Sign in → Change username and password** | [Update the sign-in](setup-wizard.md#change-the-local-sign-in) |

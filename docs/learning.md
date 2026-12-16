@@ -77,6 +77,8 @@ Use a fresh reference tied to the transaction. Managed fixtures can use `{{caseI
 
 ## Shared knowledge and optional management
 
+For project-specific libraries, groups, Microsoft sign-in and an HTTPS endpoint, follow the [central server guide](central.md). The following file-based option shares one workspace.
+
 Use one API process and one PostgreSQL database for the team. Keep the dashboard and runner services bound to loopback. Use private authenticated tunnels for colleagues and separate loopback tunnels to [remote runners](desktop.md). Back up the database and artifact directories. Earlier file-based learning journals are read when no shared record exists and imported on the next write. Concurrent journal revisions are checked before saving. Refresh if another engineer saved first.
 
 Under **Knowledge → Contribute to shared knowledge**, attach a note to the app or a workflow. The handbook separates observed behavior, approved business rules, expected test outcomes and unverified team notes. Local names are self-reported.

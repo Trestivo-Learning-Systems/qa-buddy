@@ -1,6 +1,6 @@
 # JCA QA Buddy
 
-**Self-hosted beta · 0.2.0-beta.2** · [Operator quick reference](docs/README.md) · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
+**Self-hosted beta · 0.2.0-beta.3** · [Operator quick reference](docs/README.md) · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
 
 Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).
 
@@ -12,7 +12,7 @@ Did the fix work? QA Buddy keeps the browser checks you approved and runs them a
 
 Read the circles from left to right. Each one represents a round. In this example, **Checkout totals** failed (×) and then passed (✓). **Receipt after refresh** is waiting for a fix. Open either campaign to inspect the individual steps or download its JSON report.
 
-[Start locally](#start-locally) · [Configure a campaign](#configure-a-campaign) · [Verify a fix](#test-until-fixed) · [Development plan](PLAN.md)
+[Start locally](#start-locally) · [Host a team server](docs/central.md) · [Configure a campaign](#configure-a-campaign) · [Verify a fix](#test-until-fixed) · [Development plan](PLAN.md)
 
 **[MIT License](LICENSE) · © 2026 Trestivo Learning Systems LLC d/b/a James Cloud Advisory.** Commercial use, modification, redistribution and resale are permitted free of charge. Include the copyright and permission notices in all copies or substantial portions of the software.
 
@@ -20,7 +20,19 @@ Existing installations can keep their PostgreSQL database and Docker volume. Con
 
 ## Self-hosted workflow
 
-Use an isolated test tenant and keep the dashboard on loopback. Start with local JSON. Opt into [replay controls and managed test data](docs/beta.md#repeat-tests-with-disposable-data) before repeating workflows that create records. Configure [scheduled private briefings](docs/beta.md#scheduled-local-briefs) on the runner if needed.
+Use [central mode](docs/central.md) to serve multiple projects from one HTTPS dashboard. The existing workspace becomes **Default Project**. Choose **Administration** to assign users, groups and runners. Use **Run queue** to schedule library revisions and **Shared tests** to share an approved copy across projects.
+
+### Connect a team in beta.3
+
+1. Claim the local owner, back up the installation and stop QA Buddy. Leave PostgreSQL running. On the server, run `npm run setup:central` and choose one HTTPS URL, one or more local addresses and a certificate.
+2. Restart QA Buddy. In [Administration → Network](docs/central.md#select-server-addresses), review the active addresses and certificate fingerprint. Address changes apply on the next restart. Give everyone the same team URL.
+3. On a test desktop, extract the latest package from **Connections → Downloads**. **Open Dashboard** signs in to the team site. **Start Runner** pairs an application using [outbound HTTPS](docs/pairing.md#outbound-https-on-a-team-server). The desktop needs no incoming port.
+
+For a lab, setup can generate a [30-day self-signed certificate](docs/central.md#self-signed-lab-certificate). Both clients check certificates by default. Compare the full fingerprint with the administrator before accepting a temporary exception on either client.
+
+### Run locally
+
+Use an isolated test tenant and keep the standalone dashboard on loopback. Start with local JSON. Opt into [replay controls and managed test data](docs/beta.md#repeat-tests-with-disposable-data) before repeating workflows that create records. Configure [scheduled private briefings](docs/beta.md#scheduled-local-briefs) on the runner if needed.
 
 ## Migrate manual QA cases
 
@@ -133,7 +145,7 @@ Open **Connections → Applications → Authentication profiles**. Try the built
 Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Connections** after changes. Server settings control the available choices; configured means settings are present, not that credentials have been tested. The local planner, demo and JSON need no service credentials.
 
 1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Paste text or append UTF-8 TXT, Markdown, CSV or TSV in Documentation (1 MB per file, 16,000 characters combined). For bulk import and Office or PDF files, use the [QA migration center](#migrate-manual-qa-cases). Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
-2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, 24 steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
+2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, unique visible buttons or links with exact accessible names, exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, 24 steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
 3. **Choose coverage.** Standard uses normal clicks. Adversarial uses Enter for named controls and checks narrow rendering in Chromium and Electron. Native windows retain their size. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice.
 4. **Deliver.** JSON is always stored. Select a tracker separately to create a campaign issue with the target, identifiers, steps and errors. Later rounds append evidence to that issue. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
 
@@ -147,7 +159,8 @@ edge: click Add to cart | reload | absent Coffee beans x1
 |---|---|
 | Savant | Start the gateway below; `SAVANT_MODEL` |
 | Ollama | `OLLAMA_MODEL` on localhost port 11434 |
-| OpenAI, Claude, Gemini | Set both `*_MODEL` and `*_API_KEY` using `OPENAI`, `ANTHROPIC` or `GEMINI` |
+| OpenAI | Set `OPENAI_MODEL` and `OPENAI_API_KEY`. The planner and advisor share `OPENAI_MAX_COMPLETION_TOKENS` (default 1500, including reasoning). Set `OPENAI_REASONING_EFFORT` only for a [supported model and value](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/). |
+| Claude, Gemini | Set both `*_MODEL` and `*_API_KEY` using `ANTHROPIC` or `GEMINI` |
 | Custom | `PACK_MODEL_URL` (full chat completions URL), `PACK_MODEL`, optional `PACK_MODEL_KEY` |
 | GitHub Issues | `PACK_GITHUB_REPO=owner/repo` and `PACK_GITHUB_TOKEN` with issue creation access |
 | [Azure DevOps Boards (ADO)](docs/azure-devops.md) | `PACK_ADO_ORG`, `PACK_ADO_PROJECT`, `PACK_ADO_PAT` (Work Items read/write), optional `PACK_ADO_TYPE` (Bug by default; Issue for Basic). Azure DevOps Services only. |
@@ -177,7 +190,7 @@ curl --fail-with-body -X POST "http://127.0.0.1:4174/api/campaigns/$CAMPAIGN_ID/
 
 A 200 claims a run; inspect `GET /api/campaigns/:id` for results. Missing/invalid token returns 401; stale, duplicate or busy requests return 409. Retry only a busy runner while the same round remains waiting. API restart preserves waiting campaigns and marks interrupted tests/reporting as errors. Verify any pending tracker delivery before reusing a plan.
 
-Run a single local API per database. The dashboard and manual controls assume a trusted local user. For remote CI set `PACK_CALLBACK_BASE_URL` to the HTTPS origin of a restricted reverse proxy forwarding **only** POST `/api/campaigns/:uuid/ready` to the API with loopback Host and Authorization preserved. Keep the dashboard and other API paths private. Use trusted test environments: the browser restricts cross-origin requests and disables service workers and WebSockets, so apps relying on those may need a test proxy. Browser routing is not a network isolation boundary.
+For standalone use, run one local API per database schema. The [central server](docs/central.md) manages project APIs itself. For remote CI set `PACK_CALLBACK_BASE_URL` to the HTTPS origin of a restricted reverse proxy forwarding **only** POST `/api/campaigns/:uuid/ready` to the API with loopback Host and Authorization preserved. Keep the dashboard and other API paths private. Use trusted test environments: the browser restricts cross-origin requests and disables service workers and WebSockets, so apps relying on those may need a test proxy. Browser routing is not a network isolation boundary.
 
 ## Source release checks
 
@@ -200,12 +213,16 @@ Use `npm run test:self -- --regression` to test disposable installations with au
 | `npm run test:ui` | Playwright UI mode |
 | `npm run start:local` / `npm run stop:local` | Start or stop a launcher-managed installation |
 | `npm run setup:guided` / `npm run setup:check` | Prepare local dependencies or inspect prerequisites |
+| `npm run setup:central` | Choose [server interfaces and HTTPS certificates](docs/central.md#select-server-addresses) with an existing owner |
+| `npm run start:central` | Run a configured team server in the foreground |
+| `npm run test:central` | Verify project isolation, HTTPS sign-in, scheduling and a paired runner |
 | `npm run recover:owner` | Issue a short-lived local owner recovery code on the host |
 | `npm run update:stage` | Verify a source ZIP and prepare a new folder beside the current installation |
 | `npm run package:installer` | Build a [per-user workspace installer](docs/installers.md#build-and-sign-installers) |
 | `npm run test:self` | Test QA Buddy with a second instance and a paired web runner |
 | `npm run dev` | Demo app + results API + dashboard |
-| `npm run runner` | Separate loopback worker for a remote host or VM |
+| `npm run runner` | Run a worker using outbound team HTTPS or a loopback tunnel |
+| `npm run client` | Open the team dashboard with optional session-only trust for a self-signed test certificate |
 | `npm run key:capture` | Securely store the Savant API key (Keychain) |
 | `npm run key:capture:file` | Store the Savant key in a 0600 file |
 | `npm run ai:check` | Verify Savant endpoint/model/key setup (never prints the key) |
@@ -275,7 +292,7 @@ Open **Guide** or press **?** to search the illustrated guide for the current sc
 
 ## Desktop downloads
 
-For a remote Windows application, use **Connections → Downloads → Download Windows runner**. The portable x64 ZIP includes Node.js, the runner and a self-contained FlaUI agent. Check [the SHA-256](docs/components.md#check-the-archive), extract it on an unlocked Windows test desktop and open README.txt. No SDK, GitHub Actions registration or administrator installation is required on the test desktop. Follow [the pairing steps](docs/pairing.md) to generate a code and verify through an authenticated tunnel. Windows uses **Start Runner.cmd** and Apple silicon Macs use **Start Runner.command**.
+For a remote Windows application, use **Connections → Downloads → Download Windows runner**. The portable x64 ZIP includes Node.js, the runner and a self-contained FlaUI agent. Check [the SHA-256](docs/components.md#check-the-archive), extract it on an unlocked Windows test desktop and open README.txt. No SDK, GitHub Actions registration or administrator installation is required on the test desktop. Follow [the pairing steps](docs/pairing.md) to generate a code and verify over outbound HTTPS or a tunnel. For a [self-signed test server](docs/central.md#self-signed-lab-certificate), **Open Dashboard** and **Start Runner** each offer a temporary exception after fingerprint confirmation. Windows uses **Start Runner.cmd** and Apple silicon Macs use **Start Runner.command**.
 
 For Apple silicon, build on a Mac with the Swift toolchain using `npm run package:macos`, then run `npm run test:macos-package`. For Windows, run `npm run package:windows` with the .NET 10 SDK and project dependencies installed. Run `npm run test:windows-package` to check the resulting archive. See [Windows packaging and verification](tests/windows/README.md) and [remote connections](docs/desktop.md#remote-runner-or-dedicated-vm).
 

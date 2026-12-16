@@ -43,10 +43,13 @@ try {
     await mkdir(dirname(destination), { recursive: true });
     await copyFile(source, destination);
   };
-  for (const name of ['README.txt', 'launcher.mjs', 'Start Runner.command'])
+  for (const name of ['README.txt', 'launcher.mjs', 'Start Runner.command', 'Open Dashboard.command'])
     await copy('infra/macos/portable/' + name, name);
   for (const name of [
     'server',
+    'outbound',
+    'team-client',
+    'dashboard-client',
     'catalog',
     'engine',
     'steps',
@@ -65,6 +68,7 @@ try {
   await chmod(join(stage, 'node', 'bin', 'node'), 0o755);
   await chmod(join(stage, 'qa-buddy-macos-agent'), 0o755);
   await chmod(join(stage, 'Start Runner.command'), 0o755);
+  await chmod(join(stage, 'Open Dashboard.command'), 0o755);
   execFileSync('zip', ['-qry', macosArchive, 'qa-buddy-macos-arm64'], { cwd: build });
   const bytes = await readFile(join(build, macosArchive));
   await rename(join(build, macosArchive), join(output, macosArchive));

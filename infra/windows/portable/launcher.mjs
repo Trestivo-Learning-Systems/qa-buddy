@@ -1,3 +1,4 @@
+import { configureRunner } from './apps/runner/team-client.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -49,7 +50,13 @@ async function runnerToken(prompt, id, path, hide) {
   if (process.env.PACK_RUNNER_TOKEN) return process.env.PACK_RUNNER_TOKEN;
   const dir = join(process.env.LOCALAPPDATA, 'QA Buddy', 'Runners');
   const key = createHash('sha256')
-    .update(JSON.stringify([id, path.toLowerCase()]))
+    .update(
+      JSON.stringify([
+        id,
+        path.toLowerCase(),
+        ...(process.env.PACK_RUNNER_SERVER ? [process.env.PACK_RUNNER_SERVER] : []),
+      ]),
+    )
     .digest('hex');
   const file = join(dir, key + '.dpapi');
   if (!process.env.PACK_RUNNER_PAIR_CODE) {
@@ -138,6 +145,7 @@ async function start() {
       throw Error('Choose a local EXE in a dedicated product directory.');
     backend = (await prompt.question('Automation backend [uia3] or uia2: ')).trim().toLowerCase() || 'uia3';
     if (!['uia3', 'uia2'].includes(backend)) throw Error('Choose uia2 or uia3.');
+    await configureRunner(prompt);
     token = await runnerToken(prompt, id, path, () => {
       muted = true;
     });

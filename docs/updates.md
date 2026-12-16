@@ -1,5 +1,7 @@
 # Stage an update and roll back
 
+For a [central server](central.md#backup-and-rollback), stop the entire service, preserve every PostgreSQL schema, all project folders and the original state key. Keep external TLS files in their existing location. This updater carries locally generated test certificates and keys in `data/central-tls/` and the address selection in `data/central-bind.json`. Older updaters may need these private files copied separately. Check the active listeners and certificate after the upgrade.
+
 The updater creates a **new folder beside the current installation**. The old folder stays in place. The two copies share the same PostgreSQL database when you switch, so run only one at a time.
 
 1. From **Connections → Maintenance → Update status**, check the approved QA Buddy source ZIP against the SHA-256 obtained from your trusted release provider. Use a source ZIP up to 64 MiB with the `qa-buddy/` root. The desktop installer and runner downloads are different packages.

@@ -31,6 +31,9 @@ async function current(root) {
   await writeFile(join(folder, 'package.json'), '{}');
   await writeFile(join(folder, '.env'), 'PACK_DB_PASSWORD=private\n');
   await writeFile(join(folder, 'data', 'apps.json'), '[]');
+  await mkdir(join(folder, 'data', 'central-tls'));
+  await writeFile(join(folder, 'data', 'central-tls', 'key.pem'), 'fixture');
+  await writeFile(join(folder, 'data', 'central-bind.json'), '["127.0.0.1"]');
   await writeFile(join(folder, 'data', 'paired-runners.enc'), 'sealed');
   await writeFile(join(folder, 'data', 'auth-state', 'operator.enc'), 'encrypted');
   return folder;
@@ -57,6 +60,8 @@ test('stages a verified release beside the current installation and carries priv
   assert.equal(await readFile(join(result.target, runner), 'utf8'), 'test');
   await assert.rejects(stageUpdate({ current: live, archive: source, checksum }), /already exists/);
   assert.notEqual(result.target, live);
+  assert.equal(await readFile(join(result.target, 'data', 'central-tls', 'key.pem'), 'utf8'), 'fixture');
+  assert.equal(await readFile(join(result.target, 'data', 'central-bind.json'), 'utf8'), '["127.0.0.1"]');
   assert.equal(
     await readFile(join(result.target, 'package.json'), 'utf8'),
     '{"name":"jca-qa-buddy","version":"next"}',

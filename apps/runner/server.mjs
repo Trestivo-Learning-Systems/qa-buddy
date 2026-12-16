@@ -1,3 +1,4 @@
+import { connectRunner } from './outbound.mjs';
 import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
@@ -83,6 +84,57 @@ async function dispatch({ op, id, kind, mobile, execution, step, profile, profil
       requireValid(false, 'Unknown runner command.');
   }
 }
+async function execute({ path, id, input }) {
+  try {
+    if (path === '/status') {
+      const selected = apps.find((app) => app.id === id);
+      const issues = selected ? await runnerReadiness(selected) : [];
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          busy: busy || !!lease,
+          issues,
+          targets: apps.map((app) => ({
+            id: app.id,
+            kind: app.kind,
+            templates: app.public.templates,
+            profiles: app.public.profiles,
+          })),
+        },
+      };
+    }
+    requireValid(path === '/session', 'Unknown route.', 404);
+    requireValid(JSON.stringify(input).length < 4096, 'Request too large.', 413);
+    requireValid(!busy, 'Runner is busy.', 409);
+    busy = true;
+    clearTimeout(timer);
+    try {
+      return { status: 200, data: await dispatch(input) };
+    } finally {
+      busy = false;
+      if (lease)
+        timer = setTimeout(async () => {
+          busy = true;
+          try {
+            await close();
+          } finally {
+            busy = false;
+          }
+        }, 360000);
+    }
+  } catch (err) {
+    return {
+      status: err.status || 400,
+      data: {
+        error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
+        authRequired: err.authRequired === true,
+        challenge: err.challenge,
+      },
+    };
+  }
+}
+
 const server = createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store');
@@ -115,68 +167,44 @@ const server = createServer(async (req, res) => {
       'Unauthorized.',
       401,
     );
-    if (req.method === 'POST' && req.url === '/status') {
-      const selected = apps.find((app) => app.id === req.headers['x-qa-app-id']);
-      const issues = selected ? await runnerReadiness(selected) : [];
-      return res.end(
-        JSON.stringify({
-          ok: true,
-          busy: busy || !!lease,
-          issues,
-          targets: apps.map((app) => ({
-            id: app.id,
-            kind: app.kind,
-            templates: app.public.templates,
-            profiles: app.public.profiles,
-          })),
-        }),
-      );
-    }
-    requireValid(req.method === 'POST' && req.url === '/session', 'Unknown route.', 404);
+    requireValid(req.method === 'POST' && ['/status', '/session'].includes(req.url), 'Unknown route.', 404);
     let body = '';
     req.setEncoding('utf8');
     for await (const chunk of req) {
       body += chunk;
       requireValid(body.length < 4096, 'Request too large.', 413);
     }
-    const input = JSON.parse(body);
-    requireValid(!busy, 'Runner is busy.', 409);
-    busy = true;
-    clearTimeout(timer);
-    try {
-      res.end(JSON.stringify(await dispatch(input)));
-    } finally {
-      busy = false;
-      if (lease)
-        timer = setTimeout(async () => {
-          busy = true;
-          try {
-            await close();
-          } finally {
-            busy = false;
-          }
-        }, 360000);
-    }
+    const result = await execute({
+      path: req.url,
+      id: req.headers['x-qa-app-id'],
+      input: req.url === '/session' ? JSON.parse(body) : undefined,
+    });
+    res.statusCode = result.status;
+    res.end(JSON.stringify(result.data));
   } catch (err) {
     res.statusCode = err.status || 400;
-    res.end(
-      JSON.stringify({
-        error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
-        authRequired: err.authRequired === true,
-        challenge: err.challenge,
-      }),
-    );
+    res.end(JSON.stringify({ error: err.message }));
   }
-});
-server.listen(Number(process.env.PACK_RUNNER_PORT || 4180), '127.0.0.1', () => {
-  console.log('QA Buddy runner on loopback port', server.address().port, '·', apps.length, 'targets');
 });
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.on(signal, async () => {
-    server.close();
+    if (server.listening) server.close();
     try {
       await close();
     } finally {
       process.exit();
     }
   });
+
+if (process.env.PACK_RUNNER_SERVER) {
+  requireValid(apps.length === 1, 'Configure exactly one approved application per outbound runner.');
+  try {
+    await connectRunner(process.env, apps[0], execute);
+  } finally {
+    await close();
+  }
+} else {
+  server.listen(Number(process.env.PACK_RUNNER_PORT || 4180), '127.0.0.1', () => {
+    console.log('QA Buddy runner on loopback port', server.address().port, '·', apps.length, 'targets');
+  });
+}

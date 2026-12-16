@@ -1,3 +1,4 @@
+import { outbound, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { loadOutcomes } from './outcomes.mjs';
 import { interpretScreen } from './screen-advice.mjs';
 import { windowsDecision, sessionMap, navigateRoute, screenOf } from './navigation.mjs';
@@ -174,7 +175,8 @@ export function registerPairedRunner({
   requireValid(!targets.includes(target), 'This application ID is already registered.', 409);
   const url = new URL(endpoint);
   requireValid(
-    url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.pathname === '/' && url.port,
+    (supportsOutbound && endpoint === outbound) ||
+      (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.pathname === '/' && url.port),
     'Use a loopback tunnel endpoint.',
   );
   requireValid(
@@ -245,13 +247,9 @@ async function remote(app, options) {
   requireValid(typeof token === 'string' && token.length >= 24, 'Runner credential is unavailable.', 503);
   const request = async (payload) => {
     requireValid(!app.connectionReady || app.connectionReady(), 'Managed SSH tunnel is offline. Verify this runner in Connections.', 503);
-    const response = await fetch(new URL('/session', app.endpoint), {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(options.verify ? 210000 : 60000),
-      headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + token },
-      body: JSON.stringify(payload),
-    }).catch(() => {
+    const response = await runnerRequest(app, token, { path: '/session', input: payload },
+      options.verify ? 210000 : 60000).catch((error) => {
+      if (error.status) throw error;
       throw Error('Runner unavailable. Check the tunnel and runner service.');
     });
     const result = await response.json();
@@ -284,7 +282,8 @@ async function remote(app, options) {
 const active = new Set();
 export function runnerKey(target) {
   const app = lookup(target);
-  return env.PACK_PARALLEL_RUNNERS === '1' && app.public.remote ? new URL(app.endpoint).origin : 'local';
+  if (env.PACK_PARALLEL_RUNNERS !== '1' || !app.public.remote) return 'local';
+  return app.endpoint === outbound ? outbound + app.id : new URL(app.endpoint).origin;
 }
 export async function session(
   target,

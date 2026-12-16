@@ -187,21 +187,27 @@ async function launch() {
       );
       try {
         const url = await waitForDashboard(undefined, 40, () => exited || shouldStop());
-        console.log('QA Buddy is ready at ' + url);
-        const account = await fetch(url + '/api/account', {
-          redirect: 'error',
-          signal: AbortSignal.timeout(3000),
-        }).then((r) => r.json());
-        if (account.firstRun) {
-          const { initial } = await import('../apps/api/local-account.mjs');
-          console.log(
-            `First sign-in · replace both in the browser\nUsername  ${initial.username}\nPassword  ${initial.password}`,
-          );
-        } else if (account.mode === 'local' && existsSync('UPDATE-READY.txt')) {
-          console.log('Use your existing sign-in or choose “Change username and password” in the browser.');
+        if (process.env.QA_BUDDY_MODE === 'central') {
+          console.log('QA Buddy is ready at ' + process.env.PACK_CENTRAL_ORIGIN);
+          openBrowser(new URL(process.env.PACK_CENTRAL_ORIGIN).origin);
+          await exitedPromise;
+        } else {
+          console.log('QA Buddy is ready at ' + url);
+          const account = await fetch(url + '/api/account', {
+            redirect: 'error',
+            signal: AbortSignal.timeout(3000),
+          }).then((r) => r.json());
+          if (account.firstRun) {
+            const { initial } = await import('../apps/api/local-account.mjs');
+            console.log(
+              `First sign-in · replace both in the browser\nUsername  ${initial.username}\nPassword  ${initial.password}`,
+            );
+          } else if (account.mode === 'local' && existsSync('UPDATE-READY.txt')) {
+            console.log('Use your existing sign-in or choose “Change username and password” in the browser.');
+          }
+          openBrowser(url);
+          await exitedPromise;
         }
-        openBrowser(url);
-        await exitedPromise;
       } catch (error) {
         if (!exited && !stopping) stop();
         await exitedPromise;
