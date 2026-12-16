@@ -1,14 +1,17 @@
+import { qualitySignal, qualityLinks } from './quality-signals.mjs';
+import { pageStatus, publish } from './confluence.mjs';
+import { sessionMap, combineMaps } from './navigation.mjs';
 import { db } from './db.mjs';
 import { requireValid } from './http.mjs';
 import { keyOf, logEvent, maskStep } from './interventions.mjs';
-import { lookup } from './sessions.mjs';
+import { lookup, session } from './sessions.mjs';
 import { parse } from './planner.mjs';
 import { visualDiscovery } from '../runner/discovery.mjs';
 import { expand } from '../dashboard/library.js';
 import { buildHandbook, measures } from './handbook.mjs';
 
 const scans = new Set();
-async function report(target) {
+export async function report(target) {
   const app = lookup(target).public;
   const { rows } = await db.query(
     'SELECT id,kind,recorded_at,payload FROM knowledge_events WHERE target=$1 ORDER BY id',
@@ -52,7 +55,7 @@ async function report(target) {
               role: role || 'Guest',
               project,
               steps,
-              expected: steps.filter((s) => /^(see|absent|available|status|image|ocr) /.test(s)),
+              expected: steps.filter((s) => /^(see|absent|available|status|image|ocr|outcome) /.test(s)),
               observations: [],
               configurations: [],
             });
@@ -92,7 +95,10 @@ async function report(target) {
     kind: app.kind,
     profiles: app.profiles?.map((p) => p.id) || [],
     remote: !!app.remote,
-    scan: events.filter((e) => e.kind === 'scan').at(-1),
+    contributions: events.filter((e) => e.kind === 'contribution'),
+    outcomes: app.outcomes || [],
+    scan: events.filter((e) => e.kind === 'scan' && !e.native).at(-1),
+    recorded: combineMaps(events.filter((e) => e.kind === 'scan' && e.native && e.surface === app.kind)),
     workflows: [...workflows.values()],
     rules: [...rules.values()],
     defaults: [...defaults.values()],
@@ -102,7 +108,33 @@ async function report(target) {
     ),
     history: events.filter((e) => e.kind === 'checkpoint').slice(-20),
   };
+  if (!result.scan) {
+    result.scan = result.recorded;
+    delete result.recorded;
+  } else if (result.recorded) {
+    result.scan = {
+      ...result.scan,
+      screens: [...result.scan.screens, ...result.recorded.screens],
+      edges: [...result.scan.edges, ...result.recorded.edges],
+      boundaries: [...result.scan.boundaries, ...result.recorded.boundaries],
+      webCount: result.scan.screens.length,
+    };
+  }
   result.metrics = measures(result, events);
+  const signals = [];
+  const {
+    rows: [journal],
+  } = await db.query('SELECT journal FROM learning_journals WHERE target=$1', [target]);
+  for (const r of journal?.journal.approved?.requirements || [])
+    signals.push({ source: 'requirement', reference: r.id, note: r.requirement });
+  for (const { state } of runs.rows)
+    if (state.release?.commit)
+      signals.push({ source: 'change', reference: state.release.commit, note: state.name });
+  for (const defect of result.defects)
+    signals.push({ source: 'defect', reference: defect.reference, note: defect.note || defect.reference });
+  signals.push(...events.filter((e) => e.kind === 'signal'));
+  result.signals = qualityLinks(signals, result.workflows);
+  result.confluence = await pageStatus(db, target);
   result.sections = buildHandbook(result);
   return result;
 }
@@ -110,6 +142,24 @@ export async function intelligence(input) {
   const { target, action = 'report' } = input;
   const app = lookup(target);
   if (action === 'report') return report(target);
+  if (action === 'inventory') {
+    requireValid(input.sandbox === true, 'Confirm a disposable guest environment.');
+    requireValid(!scans.size, 'A discovery session is already running.', 409);
+    scans.add(target);
+    try {
+      const driver = await session(target);
+      const map = sessionMap(app.kind);
+      try {
+        map.observe(await driver.snapshot());
+      } finally {
+        await driver.close();
+      }
+      await logEvent(target, 'scan', map.result);
+    } finally {
+      scans.delete(target);
+    }
+    return report(target);
+  }
   if (action === 'scan') {
     requireValid(
       app.kind === 'web' && !app.public.remote && input.sandbox === true,
@@ -131,7 +181,28 @@ export async function intelligence(input) {
   const current = await report(target);
   const note = typeof input.note === 'string' ? input.note.trim() : '';
   requireValid(note.length <= 800, 'Use up to 800 characters.');
-  if (action === 'rule') {
+  if (action === 'publish') {
+    requireValid(input.confirm === true, 'Review the handbook before publishing.');
+    await publish(db, target, report);
+  } else if (action === 'sync') {
+    requireValid(
+      current.confluence?.page && typeof input.enabled === 'boolean',
+      'Publish the handbook first.',
+    );
+    await db.query('UPDATE handbook_pages SET auto_sync=$2 WHERE target=$1', [target, input.enabled]);
+  } else if (action === 'signal') {
+    await logEvent(target, 'signal', qualitySignal(input));
+  } else if (action === 'contribute') {
+    const author = typeof input.author === 'string' && input.author.trim();
+    requireValid(
+      note &&
+        author &&
+        author.length <= 80 &&
+        (!input.flow || current.workflows.some((w) => w.flow === input.flow)),
+      'Enter your name, a note and a valid scope.',
+    );
+    await logEvent(target, 'contribution', { author, note, flow: input.flow || null });
+  } else if (action === 'rule') {
     requireValid(
       input.approved === true && note && current.workflows.some((w) => w.flow === input.flow),
       'Select a workflow and explicitly approve the business rule.',

@@ -5,15 +5,26 @@ import { chromium } from '@playwright/test';
 import { requireValid } from './http.mjs';
 import { coveragePreview, learn, planSafety, settings, validatePlan } from './planner.mjs';
 
-// This is a deliberately local beta journal. It stores reviewed learning next to
-// the runner and never sends source material anywhere unless the selected
-// planner already has permission to do so.
+// Retain file journals for older installations. The first API write imports
+// that target into the shared database without changing the original file.
 const directory = process.env.PACK_KNOWLEDGE_DIR || 'data/knowledge';
 const keyFor = (target) => createHash('sha256').update(String(target)).digest('hex').slice(0, 24);
 const fileFor = (target) => join(directory, `${keyFor(target)}.json`);
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
+// The API uses one shared journal. File-only tooling can still use a separate directory.
+let pool;
+export function shareKnowledge(database) {
+  pool = database;
+}
+const revision = Symbol('revision');
 async function read(target) {
+  if (pool) {
+    const { rows } = await pool.query('SELECT version,journal FROM learning_journals WHERE target=$1', [
+      target,
+    ]);
+    if (rows.length) return { ...rows[0].journal, [revision]: rows[0].version };
+  }
   const value = await readFile(fileFor(target), 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -22,6 +33,23 @@ async function read(target) {
 }
 
 async function save(target, journal) {
+  if (pool) {
+    const result = journal[revision]
+      ? await pool.query(
+          'UPDATE learning_journals SET journal=$2,version=version+1 WHERE target=$1 AND version=$3',
+          [target, journal, journal[revision]],
+        )
+      : await pool.query(
+          'INSERT INTO learning_journals(target,version,journal) VALUES ($1,1,$2) ON CONFLICT DO NOTHING',
+          [target, journal],
+        );
+    requireValid(
+      result.rowCount === 1,
+      'Another engineer updated this knowledge. Refresh before saving.',
+      409,
+    );
+    return;
+  }
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const file = fileFor(target);
   const temp = `${file}.${randomUUID()}.tmp`;

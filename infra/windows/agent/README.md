@@ -27,7 +27,7 @@ system directories. Use a dedicated VM and test account.
 ## Protocol
 
 Every request has an `op`; fields are camel-case JSON. Control names must match
-the visible UI Automation name exactly. Call `snapshot` before interacting.
+the visible UI Automation name exactly or use a unique `@id:AutomationId` selector. Call `snapshot` before interacting.
 
 ```json
 {"op":"launch","path":"C:\\Program Files\\Contoso\\Contoso.exe"}
@@ -39,7 +39,9 @@ the visible UI Automation name exactly. Call `snapshot` before interacting.
 {"op":"close"}
 ```
 
-`snapshot` returns `text` and up to 200 `{name,role}` controls. Roles are
+Use `"backend":"uia2"` in the local Windows app catalog entry or launch message for a legacy client. The default is `uia3`. Republish the helper and restart the runner when upgrading.
+
+`snapshot` reads the launched process’s foreground window, including same-process dialogs, and returns `text`, backend, window identity, truncation state and up to 200 visible controls with name, role, controlType, automationId, enabled and selector. Password controls are omitted. Ambiguous names need unique IDs. Activation uses Invoke, SelectionItem, Toggle or ExpandCollapse. Unsupported controls need review. Roles are
 `button`, `input`, or `text`. `point` clicks relative to the launched window and
 is bounded by its current rectangle. The agent has no global keyboard or mouse
 event recording capability. Input, point clicks and screenshots require the

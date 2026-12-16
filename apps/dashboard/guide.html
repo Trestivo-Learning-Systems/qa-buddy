@@ -4,16 +4,20 @@
       <h2 id="guideTitle">QA Buddy user guide</h2>
       <button class="light" id="closeGuide">Close</button>
     </div>
-    <input
+    <div class="row"><input
       type="search"
       aria-label="Search guide"
       placeholder="Search topics, steps or settings…"
       id="guideSearch"
     />
+    <button class="light" id="clearGuide">Clear</button></div>
     <small role="status" id="guideCount"></small>
   </div>
+  <div class="guide-body">
+  <div id="topicList" aria-label="Guide topics"></div>
+  <select id="topicPicker" aria-label="Choose a guide topic"></select>
   <div class="topics">
-    <details open>
+    <details data-topic="workspace" data-group="Start" data-steps="Workspace / Draft checks / Run campaign" data-image="welcome" data-caption="Start demo uses the local coffee shop.">
       <summary>Getting started · Your first campaign</summary>
       <p>
         A campaign is a saved plan. A round is one execution of that plan. Try the included coffee shop first.
@@ -45,7 +49,7 @@
       </p>
       <button id="replay">Show getting started in Workspace</button>
     </details>
-    <details>
+    <details data-topic="install" data-group="Start" data-steps="Install / Start services / Back up data">
       <summary>Install, start and back up QA Buddy</summary>
       <p>
         From the project directory use Node 22.13 or newer and Docker Compose. For a separate PostgreSQL
@@ -74,7 +78,7 @@ npm run dev</pre>
         empty runs table.
       </p>
     </details>
-    <details>
+    <details data-topic="environment" data-group="Start" data-steps="Connections / Add environment / Choose target">
       <summary>Add a test environment</summary>
       <p>
         Copy .env.example to .env in the project directory if you do not already have one. Set PACK_TARGETS to
@@ -88,7 +92,7 @@ npm run dev</pre>
         click real controls. Use synthetic data and review every action.
       </p>
     </details>
-    <details>
+    <details data-topic="setup" data-group="Plan" data-steps="Choose source / Draft checks / Review" data-image="learn" data-caption="Choose the application and execution mode before drafting.">
       <summary>Learn from documentation or explore a page</summary>
       <p>
         <strong>Explore page</strong> reads headings, controls and the accessibility tree of the starting
@@ -105,7 +109,7 @@ Coffee beans
 available Add to cart
 click Add to cart | see $13.75</pre>
     </details>
-    <details>
+    <details data-topic="connections" data-group="Start" data-steps="Connections / Create profile / Verify sign-in">
       <summary>Authenticated applications · profiles, roles and sign-in</summary>
       <p>
         For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections
@@ -167,7 +171,7 @@ as reader: edge: absent Manage team</pre>
         for runner configuration and security boundaries.
       </p>
     </details>
-    <details>
+    <details data-topic="planner" data-group="Start" data-steps="Configure provider / Restart API / Select planner">
       <summary>Configure a planner or model</summary>
       <p>
         Choose Local to keep planning on this computer. Other planners receive the supplied documentation or
@@ -188,30 +192,30 @@ as reader: edge: absent Manage team</pre>
         </li>
       </ul>
     </details>
-    <details>
+    <details data-topic="library" data-group="Plan" data-steps="Review steps / Save to library / Open revision" data-image="library" data-caption="Search by test name, environment or script.">
       <summary>Test library · save, edit and replay without AI</summary>
       <p>Choose New campaign and Write or edit steps, or draft checks with a planner. In Review, name the test and choose Save to library. Saving the same name for the same target adds a revision.</p>
       <p>Open Test library to search, restore the latest browser draft or choose an earlier revision. Open test goes straight to Review. Under Reusable steps and test data, insert a saved workflow or supply synthetic data such as {"customer":"Demo"} for {{customer}}. Insert reload and verify checks visible text after refresh.</p>
       <p>Inspect Steps to run before starting. Choose the appropriate reset policy each time. Browser drafts, library data and reports can contain entered text. Keep credentials in authentication profiles.</p>
     </details>
-    <details>
+    <details data-topic="intelligence" data-group="Learn" data-steps="Select app / Map screens / Review evidence" data-image="knowledge" data-caption="Use the application selector to keep evidence separate.">
       <summary>Knowledge · visual navigation, workflow decisions and measurement</summary>
       <p>Choose Knowledge and select a sandbox application. Map screens follows eligible visible guest links on the same origin. Review the discovery boundaries. Only run it against disposable data.</p>
       <p>Use choose Pickup / Delivery followed by an assertion to pause at a documented choice. Choose once or enter a reason and save a default after a passing scenario. Delivery can also pause on duplicate controls, dialogs and sensitive clicks, or ask again despite a default.</p>
       <p>Review decision history and revoke defaults under Knowledge. Approve business rules separately from observations and test expectations. Record confirmed defects and escapes, save checkpoints, and download the handbook and evidence. A dash means insufficient data.</p>
     </details>
-    <details>
+    <details data-topic="advisor" data-group="Plan" data-steps="Testing gaps / Ask AI / Review proposal">
       <summary>Testing gaps and Ask AI</summary>
       <p>Review the five highest-priority potential gaps in the selected test. Local rules compare the plan with available requirements, earlier failures and the latest saved tests for this target and role selection. Check whether each suggested outcome is relevant.</p>
       <p>Choose Ask AI during setup, review, delivery, a run or a linked report. Local mode explains gaps and status. Try “Add: available Add to cart” to prepare a scenario. For open-ended questions select a configured model and inspect the shared context before asking. Use synthetic data only.</p>
       <p>Review and edit proposals before adding them. Changes to a running or completed campaign open a new draft. In supervised mode only you can approve or abort the pending step.</p>
     </details>
-    <details>
+    <details data-topic="heal" data-group="Plan" data-steps="Save test / Run baseline / Check repairs">
       <summary>Auto-heal renamed controls</summary>
       <p>Leave Auto-heal selected in Delivery to learn control identities from passing library scenarios on local web and Electron runners. The first run needs the original labels. Later runs can recognize equivalent labels such as Save changes for Save when the same unique ID and control details match.</p>
       <p>Review auto-healed steps in the campaign and run report. Assertions stay exact to the script. If a replacement is ambiguous, inspect the application and save a new revision after reviewing the change.</p>
     </details>
-    <details>
+    <details data-topic="review" data-group="Plan" data-steps="Write steps / Add assertion / Check coverage" data-image="review" data-caption="Check each scenario before saving it.">
       <summary>Write checks · syntax and coverage</summary>
       <p>
         Write one scenario per line. Separate steps with | and end with see, absent or available. Use at most
@@ -233,7 +237,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         Both runs ordinary lines twice and edge lines once. Include a normal line for desktop coverage.
       </p>
     </details>
-    <details>
+    <details data-topic="requirements" data-group="Learn" data-steps="Learn system / Review changes / Approve version">
       <summary>Beta · learn a system and check requirements</summary>
       <p>
         Select Local, then Documentation or Explore. Under System learning, enable versioning for the draft.
@@ -246,7 +250,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         synthetic material.
       </p>
     </details>
-    <details>
+    <details data-topic="conditions" data-group="Plan" data-steps="Test conditions / Choose checks / Review evidence">
       <summary>Beta · browser conditions, accessibility and visual checks</summary>
       <p>
         For web tests, open Test conditions. Choose an installed browser, locale and time zone. A slow or
@@ -260,7 +264,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         under Round reports, review it, then approve the reference and run the same plan again.
       </p>
     </details>
-    <details>
+    <details data-topic="build" data-group="Results" data-steps="Identify build / Run gates / Review decision">
       <summary>Beta · build verification, exceptions and safe replay</summary>
       <p>
         Check the planned totals on Delivery. Under Build &amp; release criteria, enter a build and
@@ -279,7 +283,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         environment.
       </p>
     </details>
-    <details>
+    <details data-topic="reports" data-group="Results" data-steps="Filter report / Check trends / Open a run" data-image="reports" data-caption="Use the reporting period to narrow the comparison.">
       <summary>Reports · assess a release and compare periods</summary>
       <p>
         Open Reports. Select an application, project and period, then choose Refresh report. Compare the pass
@@ -297,7 +301,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         journal to confirm the latest round.
       </p>
     </details>
-    <details>
+    <details data-topic="exports" data-group="Results" data-steps="Open report / Choose format / Download">
       <summary>Share reports · HTML, PDF, CSV, JSON and JUnit XML</summary>
       <p>
         Download HTML for an offline briefing or use Print / save PDF. Overview CSV contains up to 100 recent
@@ -311,7 +315,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         Screenshots and session files are separate from these downloads.
       </p>
     </details>
-    <details>
+    <details data-topic="runs" data-group="Results" data-steps="Run history / Inspect steps / Check retries">
       <summary>Read the journal, reports and flaky tests</summary>
       <p>
         Read round symbols left to right: … running, × failed, ✓ passed, ! interrupted or unavailable. Open a
@@ -325,7 +329,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         runs with mixed outcomes. A successful later deployment is a separate round.
       </p>
     </details>
-    <details>
+    <details data-topic="delivery" data-image="delivery" data-caption="JSON keeps the failure report local." data-group="Results" data-steps="Select output / Run campaign / Inspect receipt">
       <summary>Deliver JSON, GitHub Issues or Jira reports</summary>
       <p>
         JSON is saved in every campaign. Download JSON includes the script, rounds, failure details and
@@ -348,7 +352,7 @@ edge: click Add to cart | reload | absent Coffee beans x1</pre>
         cancel a configured repair request.
       </p>
     </details>
-    <details>
+    <details data-topic="ado" data-group="Results" data-steps="Set credentials / Select ADO / Check delivery">
       <summary>Azure DevOps (ADO) · Boards and Pipelines</summary>
       <p>
         Use Azure DevOps Services (dev.azure.com). Choose a sandbox project. Create a personal access token
@@ -383,7 +387,7 @@ PACK_ADO_PAT=
         >.
       </p>
     </details>
-    <details>
+    <details data-topic="detail" data-group="Results" data-steps="Review failure / Deploy fix / Retest">
       <summary>Testing feedback loop · retest manually or by webhook</summary>
       <p>
         Reporting, requesting a fix and starting a retest are independent. For a manual loop, select a tracker
@@ -418,7 +422,7 @@ curl -X POST "$CALLBACK_URL" \
         local API with a loopback Host and Authorization intact. Keep all other routes local.
       </p>
     </details>
-    <details>
+    <details data-topic="desktop" data-group="Learn" data-steps="Choose surface / Inspect controls / Finish &amp; review" data-image="desktop" data-caption="Choose an approved application before opening a session.">
       <summary>Desktop workbench · guided recording and approvals</summary>
       <p>
         Choose Desktop, select Web in Chromium and the demo shop, then open a session. Select Add to cart. In
@@ -434,11 +438,10 @@ curl -X POST "$CALLBACK_URL" \
       <p>
         Unattended runs without confirmation. Visible opens the browser window. Supervised waits for your
         approval in the campaign before each step. Abort or leave a prompt for five minutes to stop. Native
-        and Electron apps still require an unlocked test desktop. Adversarial native checks use Enter rather
-        than resizing the window.
+        and Electron apps still require an unlocked test desktop. Use standard coverage for Windows workflows.
       </p>
     </details>
-    <details>
+    <details data-topic="native" data-group="Learn" data-steps="Register app / Connect runner / Inspect">
       <summary>Configure Windows, macOS, Electron and remote VMs</summary>
       <p>
         Add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another
@@ -474,10 +477,10 @@ curl -X POST "$CALLBACK_URL" \
         >.
       </p>
     </details>
-    <details>
+    <details data-topic="visual" data-group="Learn" data-steps="Prepare image / Add check / Verify match">
       <summary>Visual checks · OCR, image matching and evidence</summary>
       <p>
-        Install Tesseract with English language data on the runner to check visible text in a screenshot. For
+        Only explicit ocr assertions need Tesseract with English language data on the runner. Direct image interpretation and PNG template matching work without it. For
         image matching, add a templates object to the app configuration, for example
         <code>{"templates":{"save":"/absolute/path/save.png"}}</code>. Use a small distinctive crop at the
         same display scale. Prefer a named control where possible.
@@ -492,7 +495,7 @@ click-image save | ocr Saved</pre>
         PostgreSQL.
       </p>
     </details>
-    <details>
+    <details data-topic="result" data-group="Results" data-steps="Read error / Inspect evidence / Retry">
       <summary>Troubleshoot a connection or failed check</summary>
       <ul>
         <li>
@@ -520,5 +523,41 @@ click-image save | ocr Saved</pre>
         </li>
       </ul>
     </details>
-  </div>
+    <details data-topic="windows" data-group="Learn" data-steps="Inspect window / Record path / Check map" data-image="windows" data-caption="Select Windows app to inspect a native client.">
+      <summary>Windows · FlaUI and legacy thick clients</summary>
+      <p>On a dedicated, unlocked Windows runner, publish the agent and allow the test app directory. In the runner catalog set kind to windows. Start with UIA3. For older WinForms clients try <code>"backend":"uia2"</code> in the local app entry and restart the runner.</p>
+      <p>Choose Knowledge, select the Windows target, confirm a disposable guest environment and inspect the opening window. Choose Record a path to capture transitions. In Desktop enable Learn this path, open a session, inspect controls and navigate using the listed actions. Finish &amp; review publishes the map. Add your expected result before replay.</p>
+      <p>Use the displayed AutomationId for duplicate names, for example <code>click @id:OrdersTab</code>. For an owner-drawn grid, check OCR or a named image. Stop when a control cannot be identified. A popup must belong to the launched process. Password controls are excluded.</p>
+    </details>
+    <details data-topic="decisions" data-image="decisions" data-caption="Ask again lets you review an existing default before reuse." data-group="Learn" data-steps="Pause / Review choice / Approve once or save">
+      <summary>Guide a live run and remember a choice</summary>
+      <p>Write <code>choose Pickup / Delivery | see Ready</code> on a local browser, Electron or supported Windows target. In Delivery, enable Human decisions and learning to request help with ambiguous clicks. During a pause, open Ask AI. Try “Use Pickup for this store”. Local mode recognizes an exact option within your instruction. Configured models can interpret other wording.</p>
+      <p>Review the proposed option and edit the reason. Approve once for an exception. Select Make this the default for repeatable choices. A passing scenario is required. For Windows, reuse needs stable unique control IDs and matching controls. Protected Windows choices and supervised runs stay manual. Revoke defaults in Knowledge.</p>
+    </details>
+    <details data-topic="vision" data-group="Learn" data-steps="Inspect preview / Interpret / Review action">
+      <summary>Screen interpretation · screenshots, controls, OCR and AI</summary>
+      <p>Open a guest session in Desktop using synthetic data. Check the preview. With PACK_VISION_MODEL configured on the API server, check the destination, enter a question and share the preview. Multimodal models read images directly. Tesseract is unnecessary unless you enable PACK_VISION_OCR=1 for supplemental text on the API host or run an explicit ocr check on the runner. Review suggestions before recording. A suggestion cannot approve an action.</p>
+      <p>For web, macOS, Electron or Windows, enable Learn this path before opening a session. Expand Navigate a reviewed path automatically. Enter a goal and supply only reviewed, safe labels in a disposable session. Each hop reads the current controls. Stop and inspect when the desired action is absent, ambiguous or unsafe. Refresh controls after a delayed screen change.</p>
+    </details>
+    <details data-topic="outcomes" data-group="Plan" data-steps="Choose check / Enter reference / Assert result">
+      <summary>Verify transactions with database and API outcomes</summary>
+      <p>Configure approved checks in PACK_OUTCOMES_FILE on the API server. Each entry belongs to one application and uses a read-only PostgreSQL query or a fixed GET endpoint. Keep connection details on the server. No adapters are needed for UI checks.</p>
+      <p>In Review open Verify a business outcome. Choose a check, enter a synthetic reference and insert the step after the transaction. For example <code>see Submitted | outcome order-paid QA-42 | outcome shipment-ready QA-42</code> checks the UI and two independent systems. An unavailable connection fails the check. Investigate the adapter before reporting a defect.</p>
+    </details>
+    <details data-topic="team" data-group="Team" data-steps="Select scope / Share note / Refresh knowledge">
+      <summary>Team knowledge, permissions and concurrent runners</summary>
+      <p>Use one dashboard and API with a shared PostgreSQL database. In Knowledge select the application, then Contribute to shared knowledge. Add a note for the application or one workflow. Notes are unverified. Approve intended rules separately. Use Jump to section to review notes and decisions or download the handbook.</p>
+      <p>Local mode works without team configuration. Administrators can configure access roles and separate runner endpoints. Each runner handles one session at a time. Return to Workspace to review active campaigns and answer decisions.</p>
+    </details>
+    <details data-topic="quality" data-group="Team" data-steps="Add signal / Review matches / Retest">
+      <summary>Trace requirements, code changes and customer defects</summary>
+      <p>In Knowledge, open Quality signals. Record a requirement, changed component or reported customer defect with a stable reference. Describe the affected feature with the same terms used in the test library. Matching workflows are candidates for regression testing. Review the five highest priorities first.</p>
+      <p>Use Confirmed defects and escapes to classify real defects. A text match alone cannot establish that a test proves a requirement or caught a defect.</p>
+    </details>
+    <details data-topic="confluence" data-group="Team" data-steps="Review handbook / Publish page / Sync changes">
+      <summary>Publish and update a Confluence handbook</summary>
+      <p>Confluence Cloud is optional. Set PACK_CONFLUENCE_SITE to the HTTPS site origin, PACK_CONFLUENCE_SPACE to its numeric space ID and PACK_CONFLUENCE_EMAIL and PACK_CONFLUENCE_TOKEN to the service account credentials on the API host. Restart the API. Choose an application in Knowledge. Review the handbook for sensitive labels, steps and notes before publishing. The first publish creates a dedicated page. Later updates target that page.</p>
+      <p>Enable automatic updates only for approved content. A changed page version stops updates to protect manual edits. Keep hand-written material on a separate page. Local downloads work without Confluence.</p>
+    </details>
+  </div></div>
 </dialog>

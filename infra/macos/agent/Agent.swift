@@ -74,14 +74,12 @@ func children(_ element: AXUIElement) -> [AXUIElement] {
 func controls(_ app: AXUIElement) -> [(element: AXUIElement, name: String, role: String)] {
   var queue = [(app, 0)]
   var result: [(AXUIElement, String, String)] = []
-  var seen = Set<String>()
   while !queue.isEmpty && result.count < 250 {
     let (element, depth) = queue.removeFirst()
     if depth > 12 { continue }
     let elementRole = role(element)
     if let name = label(element), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      let key = "\(elementRole)|\(name)"
-      if !seen.contains(key) { result.append((element, name, elementRole)); seen.insert(key) }
+      result.append((element, name, elementRole))
     }
     queue.append(contentsOf: children(element).map { ($0, depth + 1) })
   }
@@ -89,8 +87,10 @@ func controls(_ app: AXUIElement) -> [(element: AXUIElement, name: String, role:
 }
 
 func find(_ app: AXUIElement, name: String) throws -> AXUIElement {
-  guard let match = controls(app).first(where: { $0.name == name }) else {
-    throw NSError(domain: "QABuddy", code: 3, userInfo: [NSLocalizedDescriptionKey: "No visible accessibility element named '\(name)'."])
+  let items = controls(app)
+  let matches = items.filter { $0.name == name }
+  guard items.count < 250, matches.count == 1, let match = matches.first else {
+    throw NSError(domain: "QABuddy", code: 3, userInfo: [NSLocalizedDescriptionKey: "Incomplete inventory or no unique accessibility element named '\(name)'."])
   }
   return match.element
 }
@@ -172,7 +172,7 @@ func handle(_ request: Request) throws {
   case "snapshot":
     let (_, app) = try requireApp()
     let items = controls(app)
-    write(["ok": true, "text": items.map(\.name).joined(separator: "\n"), "controls": items.map { ["name": $0.name, "role": $0.role] }])
+    write(["ok": true, "truncated": items.count >= 250, "text": items.map(\.name).joined(separator: "\n"), "controls": items.map { ["name": $0.name, "role": $0.role] }])
   case "click":
     let (_, app) = try requireApp()
     let element = try find(app, name: request.name ?? "")

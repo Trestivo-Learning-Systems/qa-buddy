@@ -52,18 +52,27 @@ function handbook(data) {
     ...data.sections.map(section),
   ].join('\n\n');
 }
-export async function renderIntelligence(api, apps, draft) {
+export async function renderIntelligence(api, apps, draft, member) {
   const target = $('#intelTarget'),
     status = $('#intelStatus'),
     body = $('#intelBody');
-  const selected = target.value;
-  target.replaceChildren(...apps.map((a) => new Option(a.label + ' · ' + a.target, a.target)));
+  const selected = target.dataset.requested || target.value;
+  delete target.dataset.requested;
+  target.replaceChildren(
+    ...apps.map((a) => new Option(a.label === a.target ? a.target : a.label + ' · ' + a.target, a.target)),
+  );
   if (apps.some((a) => a.target === selected)) target.value = selected;
   async function act(action = 'report', params = {}) {
     const current = target.value;
     const app = apps.find((a) => a.target === current);
+    $('#sessionInventory').hidden = !app;
     $('#scanForm').hidden = app?.kind !== 'web' || app.remote;
-    status.textContent = action === 'scan' ? 'Inspecting visible links…' : 'Loading evidence…';
+    status.textContent =
+      action === 'inventory'
+        ? 'Inspecting controls…'
+        : action === 'scan'
+          ? 'Inspecting visible links…'
+          : 'Loading evidence…';
     target.disabled = true;
     $('#intelActions').disabled = true;
     body.inert = true;
@@ -71,6 +80,18 @@ export async function renderIntelligence(api, apps, draft) {
       const data = await api('intelligence', { target: current, action, ...params });
       if (current !== target.value || location.hash !== '#intelligence') return;
       paint(data);
+      if (['publish', 'sync', 'signal'].includes(action)) {
+        const panel = body.querySelector(action === 'signal' ? '#signals' : '#confluence');
+        panel.open = true;
+        panel.scrollIntoView();
+      }
+      if (action === 'contribute') {
+        const notes = [...body.querySelectorAll('details')].find((d) =>
+          d.firstElementChild.textContent.startsWith('Team notes'),
+        );
+        notes.open = true;
+        notes.scrollIntoView();
+      }
       status.textContent =
         action === 'scan'
           ? data.scan.screens.length + ' screens inspected.'
@@ -101,7 +122,30 @@ export async function renderIntelligence(api, apps, draft) {
         download('application-knowledge.json', JSON.stringify(data, null, 2), 'application/json'),
       ),
     );
+    const jump = el('select');
+    jump.setAttribute('aria-label', 'Jump to knowledge section');
+    jump.add(new Option('Jump to section…', ''));
+    actions.prepend(jump);
     body.append(actions);
+    if (data.scan?.native)
+      body.append(
+        el(
+          'p',
+          data.scan.screens.length +
+            ' distinct views across ' +
+            data.scan.sessions +
+            ' sessions. Coverage counts recorded actions among discovered enabled controls. Unseen windows are unknown.',
+        ),
+      );
+    const groups = [];
+    jump.onchange = () => {
+      const group = groups[jump.selectedIndex - 1];
+      if (!group) return;
+      group.open = true;
+      group.firstElementChild.focus();
+      group.scrollIntoView({ block: 'start' });
+      jump.selectedIndex = 0;
+    };
     const grid = el('div', undefined, 'knowledgeMetrics');
     for (const m of data.metrics) {
       const tile = el('article', undefined, 'card');
@@ -115,6 +159,8 @@ export async function renderIntelligence(api, apps, draft) {
       const details = el('details', undefined, 'card');
       details.open = open;
       details.append(el('summary', title));
+      jump.add(new Option('Go to · ' + title));
+      groups.push(details);
       body.append(details);
       return details;
     }
@@ -170,6 +216,130 @@ export async function renderIntelligence(api, apps, draft) {
         error,
       );
     }
+    const quality = group('Quality signals · ' + data.signals.length);
+    quality.id = 'signals';
+    const source = el('select'),
+      ref = el('input'),
+      description = el('textarea');
+    source.setAttribute('aria-label', 'Signal type');
+    for (const [v, t] of [
+      ['change', 'Code change'],
+      ['defect', 'Customer defect'],
+      ['requirement', 'Requirement'],
+    ])
+      source.add(new Option(t, v));
+    ref.placeholder = 'Reference or commit ID';
+    ref.setAttribute('aria-label', 'Signal reference');
+    ref.maxLength = 120;
+    description.placeholder = 'Affected feature or changed file. Include terms used by your tests.';
+    description.setAttribute('aria-label', 'Affected feature');
+    description.maxLength = 800;
+    quality.append(
+      el(
+        'p',
+        'Top five to review. Matches use shared terms in steps and names. Review the full traceability table before relying on coverage.',
+      ),
+      table(
+        ['Signal', 'Evidence', 'Potential regression tests'],
+        data.signals
+          .slice(0, 5)
+          .map((s) => [
+            s.source + ' · ' + s.reference + ' · ' + s.note,
+            s.evidence,
+            s.candidates.map((w) => w.name + ' (' + w.terms.join(', ') + ')').join('\n') || 'Test needed',
+          ]),
+      ),
+      source,
+      ref,
+      description,
+      command('Add or update signal', () =>
+        act('signal', { source: source.value, reference: ref.value, note: description.value }),
+      ),
+    );
+    const confluence = group(
+      'Confluence Cloud · ' +
+        (data.confluence?.page ? 'Linked' : data.confluence ? 'Review setup' : 'Optional'),
+    );
+    confluence.id = 'confluence';
+    const link = data.confluence;
+    if (!link || link.blocked)
+      confluence.append(
+        el(
+          'p',
+          link
+            ? 'The configured site or space changed. Check the saved page link.'
+            : 'Download the handbook locally or see Guide → Confluence to enable publishing.',
+        ),
+      );
+    else {
+      confluence.append(el('p', link.site + ' · Space ' + link.space));
+      if (link.page) {
+        const a = el('a', 'Open handbook · version ' + link.version + ' ↗');
+        a.href = link.site + '/wiki/pages/viewpage.action?pageId=' + link.page;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        confluence.append(
+          a,
+          el(
+            'p',
+            link.automatic
+              ? 'Automatic updates enabled. New notes and observations will be published.'
+              : 'Manual updates only.',
+          ),
+        );
+      }
+      if (link.error) confluence.append(el('p', link.error));
+      const consent = el('input'),
+        label = el('label');
+      consent.type = 'checkbox';
+      label.append(consent, ' I reviewed the handbook and approve sharing it in this space.');
+      confluence.append(
+        label,
+        command(link.page ? 'Update page' : 'Publish handbook', () =>
+          act('publish', { confirm: consent.checked }),
+        ),
+      );
+      if (link.page)
+        confluence.append(
+          command(link.automatic ? 'Pause automatic updates' : 'Enable automatic updates', () => {
+            if (!link.automatic && !consent.checked) {
+              status.textContent = 'Review and approve sharing before enabling updates.';
+              consent.focus();
+              return;
+            }
+            act('sync', { enabled: !link.automatic });
+          }),
+        );
+    }
+    const notes = group('Contribute to shared knowledge');
+    const author = el('input'),
+      scope = el('select'),
+      message = el('textarea');
+    author.placeholder = 'Your name or team';
+    author.setAttribute('aria-label', 'Contributor');
+    author.maxLength = 80;
+    if (member?.name) {
+      author.value = member.name;
+      author.readOnly = true;
+    }
+    scope.setAttribute('aria-label', 'Note scope');
+    scope.add(new Option('Entire application', ''));
+    for (const w of data.workflows) scope.add(new Option(w.name + ' · ' + w.project, w.flow));
+    message.setAttribute('aria-label', 'Team note');
+    message.placeholder = 'What did you learn? Use synthetic examples only.';
+    message.maxLength = 800;
+    notes.append(
+      el(
+        'p',
+        'Notes are shared across this installation. Local names are self-reported. Team mode uses the signed-in name. Notes do not approve a business rule or change a test.',
+      ),
+      author,
+      scope,
+      message,
+      command('Share note', () =>
+        act('contribute', { author: author.value, flow: scope.value, note: message.value }),
+      ),
+    );
     const choices = group(
       'Decision memory · ' + data.defaults.length + ' active defaults',
       !!data.defaults.length,
@@ -257,6 +427,10 @@ export async function renderIntelligence(api, apps, draft) {
       );
     } else rules.append(el('p', 'Save a library test or run a campaign to define a workflow.'));
     const defects = group('Confirmed defects and escapes');
+    const defectNote = el('input');
+    defectNote.placeholder = 'Affected feature for regression matching';
+    defectNote.maxLength = 800;
+    defectNote.setAttribute('aria-label', 'Defect description');
     const reference = el('input'),
       observation = el('select');
     reference.placeholder = 'Defect ID';
@@ -282,10 +456,12 @@ export async function renderIntelligence(api, apps, draft) {
     defects.append(
       el('p', 'Record only confirmed defects. Reusing the same ID updates its classification.'),
       reference,
+      defectNote,
       observation,
       command('Record defect', () =>
         act('defect', {
           reference: reference.value,
+          note: defectNote.value,
           observation: observation.value,
           outcome: observation.value === 'escaped' ? 'escaped' : 'caught',
         }),
@@ -314,7 +490,10 @@ export async function renderIntelligence(api, apps, draft) {
             el('strong', edge.from),
             el('span', '→ ' + edge.label + ' →', edge.unverified ? 'branch' : ''),
             el('strong', edge.to),
-            el('small', edge.unverified ? 'Link only' : 'Verified'),
+            el(
+              'small',
+              edge.from.startsWith('Window ') ? 'Recorded' : edge.unverified ? 'Link only' : 'Verified',
+            ),
           );
           details.append(path);
         }
@@ -337,10 +516,14 @@ export async function renderIntelligence(api, apps, draft) {
   }
   target.onchange = () => {
     body.replaceChildren();
-    $('#sandboxScan').checked = false;
+    $('#sandboxSession').checked = $('#sandboxScan').checked = false;
     act();
   };
   $('#refreshIntel').onclick = () => act();
+  $('#sessionInventory').onsubmit = (event) => {
+    event.preventDefault();
+    act('inventory', { sandbox: $('#sandboxSession').checked });
+  };
   $('#scanForm').onsubmit = (event) => {
     event.preventDefault();
     act('scan', { limit: Number($('#scanLimit').value), sandbox: $('#sandboxScan').checked });

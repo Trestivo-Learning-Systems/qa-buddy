@@ -1,3 +1,4 @@
+import { visionDestination } from './screen-advice.mjs';
 import { interventionLog, logEvent } from './interventions.mjs';
 import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
@@ -8,7 +9,7 @@ import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
 import { profileAction, restoreProfiles } from './profiles.mjs';
 import { authChallenge, promptText } from './mfa.mjs';
-import { factors, apps, pending, supervise, record, isRecording } from './sessions.mjs';
+import { factors, apps, pending, decisions, runnerKey, supervise, record, isRecording } from './sessions.mjs';
 import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 import {
   evaluateRelease,
@@ -404,6 +405,9 @@ export async function campaigns(method, path, input, authorization) {
       providers,
       apps,
       pending: pending(),
+      decisions: decisions(),
+      vision: visionDestination(),
+      parallel: env.PACK_PARALLEL_RUNNERS === '1',
       authChallenge: authChallenge(),
       targets,
       routes,
@@ -424,7 +428,7 @@ export async function campaigns(method, path, input, authorization) {
     return profileAction(path.split('/').at(-1), input);
   }
   if (method === 'POST' && path === '/api/supervise') return supervise(input);
-  if (method === 'POST' && /^\/api\/record\/(start|step|stop)$/.test(path)) {
+  if (method === 'POST' && /^\/api\/record\/(start|step|stop|interpret|navigate)$/.test(path)) {
     if (path.endsWith('/start'))
       requireValid(
         !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))
@@ -432,7 +436,13 @@ export async function campaigns(method, path, input, authorization) {
         'Runner busy.',
         409,
       );
-    return record(path.split('/').at(-1), input);
+    const result = await record(path.split('/').at(-1), input);
+    if (result.inventory) {
+      await logEvent(result.target, 'scan', result.inventory);
+      delete result.inventory;
+      result.published = true;
+    }
+    return result;
   }
   if (method === 'POST' && path === '/api/learn') return learn(input);
   if (method === 'POST' && path === '/api/learn/validate')
@@ -579,16 +589,15 @@ export async function campaigns(method, path, input, authorization) {
         ...(knowledge ? { knowledge } : {}),
       };
     }
+    const running = await client.query(
+      "SELECT state->>'target' AS target FROM campaigns WHERE state->>'status' IN ('testing','reporting')",
+    );
     requireValid(
-      !(
-        await client.query(
-          "SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1",
-        )
-      ).rowCount,
+      !running.rows.some((r) => runnerKey(r.target) === runnerKey(item.target)),
       'Runner busy. Retry after the current run.',
       409,
     );
-    requireValid(!isRecording(), 'Finish your active session before starting a campaign.', 409);
+    requireValid(!isRecording(item.target), 'Finish your active session before starting a campaign.', 409);
     item.status = 'testing';
     gateRound(item, match?.[2] === 'resume' ? item.mfaVerified : undefined);
     if (item.mfaPending?.length === 0) {

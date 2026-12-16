@@ -23,6 +23,7 @@ function summary(c, gaps) {
       kind: c.kind,
       roles: c.profiles,
       pending: redact(c.pending?.step),
+      choices: c.pending?.choices,
       lastRound: c.result && {
         passed: c.result.passed,
         failed: c.result.failed,
@@ -38,6 +39,18 @@ function summary(c, gaps) {
   ).slice(0, 18000);
 }
 export function localAnswer(question, context, gaps) {
+  if (context.pending?.choices) {
+    const matches = context.pending.choices.filter((label) =>
+      question.toLowerCase().includes(label.toLowerCase()),
+    );
+    if (matches.length === 1)
+      return { answer: 'Review the suggested choice before you continue.', choice: matches[0] };
+    return {
+      answer:
+        'Describe the correction using one option by name. Available choices · ' +
+        context.pending.choices.join(' · '),
+    };
+  }
   const gap =
     gaps.find((g) => question.includes(g.title) && question.includes(g.reason)) ||
     gaps.find((g) => question.includes(g.title)) ||
@@ -83,6 +96,7 @@ export function mountAdvisor({ api, apply, supervise }) {
   const provider = $('#advisorProvider');
   const conversation = $('#conversation');
   const proposal = $('#proposal');
+  let expanded = matchMedia('(min-width:1100px)').matches;
   const gapBox = node('aside', '', 'card gapBox');
   let context,
     gaps = [],
@@ -166,8 +180,18 @@ export function mountAdvisor({ api, apply, supervise }) {
     if (key !== fingerprint) {
       fingerprint = key;
       const title = node('div', '', 'gapHeader');
+      const toggle = button('', () => {
+        expanded = !expanded;
+        expand();
+      });
+      function expand() {
+        toggle.textContent = 'Testing gaps · ' + gaps.length + (expanded ? ' ▴' : ' ▾');
+        toggle.setAttribute('aria-expanded', String(expanded));
+        gapBox.classList.toggle('folded', !expanded);
+      }
+      expand();
       title.append(
-        node('h2', 'Testing gaps'),
+        toggle,
         button('Ask AI', () => open()),
       );
       gapBox.replaceChildren(
@@ -207,6 +231,7 @@ export function mountAdvisor({ api, apply, supervise }) {
     const question = $('#question').value.trim();
     if (!question || !context) return;
     const agent = provider.value;
+    const token = context.pending?.token;
     const request = ++generation;
     $('#askTest').disabled = true;
     $('#advisorNotice').textContent = 'Checking…';
@@ -224,6 +249,24 @@ export function mountAdvisor({ api, apply, supervise }) {
       if (generation !== request) return;
       history.push(question, reply.answer.slice(0, 2000));
       message(agent, reply.answer);
+      if (token && token === context.pending?.token && context.pending.choices?.includes(reply.choice)) {
+        const choice = reply.choice;
+        const review = button('Review choice · ' + choice, () => {
+          if (context?.pending?.token !== token) {
+            review.disabled = true;
+            $('#advisorNotice').textContent = 'This decision expired.';
+            return;
+          }
+          const select = $('#decisionChoice');
+          select.value = String(context.pending.choices.indexOf(choice));
+          $('#decisionNote').value = question.slice(0, 400);
+          if ($('#rememberChoice')) $('#rememberChoice').checked = false;
+          panel.hidden = true;
+          select.focus();
+        });
+        conversation.append(review);
+        conversation.scrollTop = conversation.scrollHeight;
+      }
       $('#question').value = '';
       proposal.value = reply.proposal || '';
       $('#advisorNotice').textContent = '';

@@ -68,6 +68,9 @@ jobs:
       - name: Check Windows agent protocol
         shell: pwsh
         run: ./tests/windows/agent-contract.ps1 -AgentPath ./artifacts/windows-agent/QABuddy.DesktopAgent.exe
+      - name: Check UIA2 and UIA3 against the disposable WinForms client
+        shell: pwsh
+        run: ./tests/windows/learning.ps1 -AgentPath ./artifacts/windows-agent/QABuddy.DesktopAgent.exe
       - name: Run Windows browser tests
         run: npm test
       - uses: actions/upload-artifact@v4

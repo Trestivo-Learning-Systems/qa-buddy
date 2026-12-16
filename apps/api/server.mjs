@@ -1,4 +1,8 @@
-import { intelligence } from './intelligence.mjs';
+import { startSync } from './confluence.mjs';
+import { db } from './db.mjs';
+import { shareKnowledge } from './knowledge.mjs';
+import { readTeam, authenticateMember, authorize } from './access.mjs';
+import { intelligence, report as applicationReport } from './intelligence.mjs';
 import { advise } from './advisor.mjs';
 import { saveTest, listTests } from './library.mjs';
 import { createServer } from 'node:http';
@@ -8,9 +12,12 @@ import { coveragePreview } from './planner.mjs';
 import { approveVisual, readVisual } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
+shareKnowledge(db);
 await recover();
+startSync(db, applicationReport);
 import { ingest, listRuns, getRun, flakeScores, testHistory, summary } from './ingest.mjs';
 
+const team = readTeam();
 const PORT = Number(process.env.API_PORT ?? 4174);
 const MAX_BODY = 50 * 1024 * 1024;
 
@@ -44,6 +51,13 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     )
       return json(res, 403, { error: 'Use the local dashboard.' });
+    const callback = req.method === 'POST' && /^\/api\/campaigns\/[a-f0-9-]{36}\/ready$/.test(path);
+    const member =
+      callback || path === '/api/health'
+        ? { role: 'manager' }
+        : authenticateMember(team, req.headers.authorization);
+    if (!['/api/intelligence', '/api/supervise', '/api/campaigns'].includes(path))
+      authorize(member, req.method, path);
     if (path === '/api/knowledge/get' && req.method === 'GET')
       return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
     if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
@@ -62,6 +76,8 @@ const server = createServer(async (req, res) => {
       const payload = await body(req);
       if (!payload || typeof payload !== 'object' || Array.isArray(payload))
         return json(res, 400, { error: 'Send a JSON object.' });
+      authorize(member, req.method, path, payload);
+      if (path === '/api/intelligence' && member.name) payload.author = member.name;
       return json(res, 200, await actions.get(path)(payload));
     }
     const visual = path.match(/^\/api\/campaigns\/([a-f0-9-]{36})\/visual\/(\d+)\/(\d+)(\/approve)?$/);
@@ -95,7 +111,10 @@ const server = createServer(async (req, res) => {
       if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json'))
         return json(res, 415, { error: 'JSON required' });
       const input = req.method === 'POST' ? await body(req) : {};
-      return json(res, 200, await campaigns(req.method, path, input, req.headers.authorization));
+      authorize(member, req.method, path, input);
+      const result = await campaigns(req.method, path, input, req.headers.authorization);
+      if (path === '/api/studio') result.member = member;
+      return json(res, 200, result);
     }
 
     if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true });
@@ -127,6 +146,7 @@ const server = createServer(async (req, res) => {
     return json(res, 404, { error: 'Not found' });
   } catch (err) {
     const status = err?.status ?? (err instanceof SyntaxError ? 400 : 500);
+    if (status === 401 && team) res.setHeader('WWW-Authenticate', 'Basic realm="QA Buddy"');
     return json(res, status, { error: err instanceof Error ? err.message : 'Internal error' });
   }
 });

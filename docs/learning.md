@@ -1,0 +1,121 @@
+# Learn an application and reuse the evidence
+
+Start with the normal [local setup](../README.md). The bundled demo, Local planner, library, rule-based navigation and handbook run without an AI model, OCR, a team account or integrations. The API uses the existing PostgreSQL database.
+
+## First journey
+
+1. Choose **Workspace → Start demo**. Keep Local and draft the checks. In Review check the cart total, name the test and save it. Run with JSON output.
+2. Choose **Test library** to open a specific revision. Replay the reviewed steps directly. Repeating a test does not require a learning session, model or Confluence account.
+3. Choose **Knowledge** and select a test environment. Use **Jump to section** to find evidence, rules, decisions or the handbook. Download Markdown for reading or JSON for further analysis.
+4. Open **Guide** or press **?** outside a text field. Search by task, setting or feature, select a topic, and tap an example to enlarge it. Escape returns to the current draft.
+
+## Learn a screen or workflow
+
+| Surface | Inspection | Navigation |
+| --- | --- | --- |
+| Local web sandbox | Browser accessibility labels, control states and route identity | Map screens follows eligible same-origin links. Desktop records paths. |
+| Electron | Browser controls and window identity | Desktop records actions in the launched application. |
+| Windows | FlaUI UIA3 by default, optional UIA2 for older clients, control types, IDs, enabled state and foreground window identity | Named controls, unique AutomationIds, guarded decisions and recorded transitions |
+| macOS | Accessibility labels and roles | Named controls in a launched application. Duplicate labels require review. |
+
+Use a disposable guest session and synthetic data. Choose **Inspect opening window** to launch, inventory and close an application without issuing input. Choose **Record a path** for a longer workflow. In Desktop select **Learn this path**, open a supervised session and inspect the controls. Actions issued here run immediately. Finish with **Finish & review** to publish the map. Leaving Desktop discards the unpublished map. A session expires after five idle minutes.
+
+The shared map merges equivalent control snapshots for the application. It stores action labels, IDs, structural metadata and transitions. It excludes raw screen images, text-field values and OCR output. Labels and IDs can themselves contain sensitive information. Normal test scripts and failure evidence have separate storage. A guest session means no QA Buddy profile was selected. Use a clean OS account because some clients sign in automatically.
+
+The map measures recorded actions divided by discovered eligible actions. Unseen windows are outside that denominator. Local browser crawls measure reached routes separately. **Create a test from a mapped route** offers complete named-click paths. Add the intended outcome yourself. Steps involving typed data, image clicks or uncertain transitions need manual review.
+
+### Decisions and live corrections
+
+Write `choose Pickup / Delivery | see Ready` in a supported campaign. Local web, Electron and Windows agents support explicit choices. In Delivery enable **Human decisions and learning** to pause on ambiguous web clicks or missing Windows controls. Use **Ask AI** during a pause. Local mode recognizes a single listed label in guidance such as “Use Pickup for this store”. A configured language model can interpret more general guidance. Review the proposed choice, edit the reason and approve or abort. A suggestion alone has no authority to click.
+
+A one-time exception does not change future runs. An eligible default requires a reason and a passing scenario. The scope includes the application, plan, role, lane, environment, step, preceding decisions and control identity. Windows reuse also requires unique stable automation IDs, an unchanged screen and eligible actions. Supervised steps always require approval. Choose **Ask again** to override a default or **Knowledge → Decision memory** to revoke it.
+
+### Direct image interpretation
+
+Set `PACK_VISION_MODEL` on the API server to a multimodal model name. The default is the OpenAI-compatible chat endpoint on loopback port 11434. Override `PACK_VISION_PORT` for another local port or set `PACK_VISION_URL` to an approved HTTPS chat completions URL. If needed set `PACK_VISION_KEY` privately. The endpoint must accept image data URLs and return a chat response. Restart the API after configuration.
+
+**No Tesseract installation is needed for multimodal models.** The API sends PNG images directly. Optional `PACK_VISION_OCR=1` adds Tesseract text from the API host when available. Explicit `ocr Text` assertions still require Tesseract on the target runner. Named PNG template checks use neither OCR nor a model.
+
+In Desktop, check the displayed destination and screenshot before selecting **Share this preview and interpret**. The model receives the current image, your question, structural controls, action labels and any supplemental OCR. A suggestion can be copied to the step editor. Recording it is a separate action.
+
+For automatic navigation, open **Navigate a reviewed path automatically**. Specify visible goal text and up to five distinct navigation labels you approve for immediate use. Without vision, a single eligible action can advance. With per-route image sharing enabled, the model interprets each decision screen and can pick only an approved, enabled action. The runner checks the screen again, records each click and stops on repeated or incomplete screens, unavailable controls, an unclear model choice, the goal or the click limit. Labels cannot guarantee that an action is harmless. Avoid write operations. Inspect the resulting screen and add an independent assertion.
+
+## Verify transactions and downstream integrations
+
+Set `PACK_OUTCOMES_FILE` to a private JSON file on the API host. Configure the database URL and optional API bearer token through environment variables. Keep both out of scripts and source control.
+
+```json
+[
+  {
+    "target": "app:billing",
+    "name": "order-paid",
+    "type": "postgres",
+    "connectionEnv": "PACK_OUTCOME_BILLING",
+    "query": "SELECT status = 'paid' AS ok FROM qa.order_status WHERE test_reference = $1"
+  },
+  {
+    "target": "app:billing",
+    "name": "shipment-ready",
+    "type": "api",
+    "url": "https://sandbox.example.org/qa/shipment",
+    "tokenEnv": "PACK_OUTCOME_SHIPPING",
+    "field": "ready",
+    "equals": true
+  }
+]
+```
+
+Only trusted administrators should author adapter definitions. Use a read-only account with access to dedicated test views and safe functions. The PostgreSQL adapter binds the reference as a parameter in a read-only transaction and requires exactly one row with boolean `ok=true`. The API adapter sends GET with a `reference` query parameter, refuses redirects and compares a top-level JSON field using strict equality. Use a test endpoint that performs no writes. Neither check stores returned records in the report.
+
+Choose **Review → Verify a business outcome** or write the checks directly.
+
+```
+see Submitted | outcome order-paid QA-42 | outcome shipment-ready QA-42
+```
+
+Use a fresh reference tied to the transaction. Managed fixtures can use `{{caseId}}`. A check reads the current state once. For eventually consistent systems, point the adapter at a readiness service or retest after processing. Connection failures and mismatched outcomes fail the check.
+
+## Shared knowledge and optional management
+
+Use one API process and one PostgreSQL database for the team. Keep the dashboard and runner services bound to loopback. Use private authenticated tunnels for colleagues and separate loopback tunnels to [remote runners](desktop.md). Back up the database and artifact directories. Earlier file-based learning journals are read when no shared record exists and imported on the next write. Concurrent journal revisions are checked before saving. Refresh if another engineer saved first.
+
+Under **Knowledge → Contribute to shared knowledge**, attach a note to the app or a workflow. The handbook separates observed behavior, approved business rules, expected test outcomes and unverified team notes. Local names are self-reported.
+
+Set `PACK_PARALLEL_RUNNERS=1` to allow independent campaigns on separate runner endpoints. Applications on the same endpoint share one slot. All local applications share one slot. Configure each physical desktop once. **Connections → Runner activity** shows active campaigns. Each campaign owns its decision tokens. A busy slot returns a conflict. Interactive recording and profile setup remain single-user operations. The default is serial execution.
+
+For optional team permissions point `PACK_TEAM_FILE` at a private JSON file and supply distinct random secrets of at least 24 characters through the named environment variables.
+
+```json
+[
+  {"name":"lead","role":"manager","tokenEnv":"PACK_MEMBER_LEAD"},
+  {"name":"tester","role":"tester","tokenEnv":"PACK_MEMBER_TESTER"},
+  {"name":"reviewer","role":"viewer","tokenEnv":"PACK_MEMBER_REVIEWER"}
+]
+```
+
+The browser uses HTTP Basic authentication. Only use encrypted tunnels or local loopback. Access applies across the whole installation. Viewers can read reports, knowledge and evidence. Testers can contribute notes, record, run JSON campaigns and make one-time decisions. Managers control persistent approvals, authentication settings, protected retests, exceptions and publication. Team notes use the authenticated name. The Playwright reporter accepts `PACK_REPORTER_USER` and `PACK_REPORTER_TOKEN` for team installations. Without a team file the local operator has full access.
+
+### Continuous regression review
+
+**Knowledge → Quality signals** combines approved requirements, campaign commit references, confirmed defects and supplied change or customer reports. Matching uses shared terms in workflow names and test steps. The five highest priorities appear first. Review the full regression traceability section for candidate workflows and evidence. A passing candidate alone does not establish coverage.
+
+CI or an issue tracker integration can submit a JSON body to `POST /api/intelligence` over the private API connection, with tester credentials when team permissions are enabled. Use `source` equal to `change`, `requirement` or `defect`. Use a stable reference to update a signal. Include affected paths or feature terms without source code, personal information or credentials.
+
+```json
+{"target":"app:billing","action":"signal","source":"change","reference":"build-42","note":"src/Orders/RefundStatus.cs"}
+```
+
+## Optional Confluence Cloud publishing
+
+Configure the following on the API host and restart. Leave these unset for local downloads only.
+
+| Setting | Value |
+| --- | --- |
+| PACK_CONFLUENCE_SITE | Site origin such as `https://example.atlassian.net` |
+| PACK_CONFLUENCE_SPACE | Numeric space ID |
+| PACK_CONFLUENCE_EMAIL | Service account email |
+| PACK_CONFLUENCE_TOKEN | Service account API token with access to create and update pages in that space |
+
+Review the downloaded handbook and destination permissions first. Under **Knowledge → Confluence Cloud** approve sharing and publish a dedicated page. The API retains the returned page ID and version. Subsequent publishes use the [Confluence Cloud v2 page API](https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-page/) and skip unchanged content.
+
+Automatic updates are a separate opt-in for each published application. While enabled, the API checks for changes every minute. New notes, observations, test labels and approved rules can be published automatically. Pause updates before collecting confidential data. Keep manual notes on another page. An update conflict or request failure pauses sync. Check the site, space, permissions and page version before retrying. If the first request times out, verify whether the page exists before another attempt. A changed destination requires administrative review of the saved link.

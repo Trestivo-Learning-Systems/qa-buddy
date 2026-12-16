@@ -105,6 +105,10 @@ export function loadCatalog(path = file) {
       'Invalid application type, runner or label for ' + id,
     );
     const remote = Boolean(app.endpoint);
+    requireValid(
+      app.backend === undefined || (kind === 'windows' && !remote && ['uia2', 'uia3'].includes(app.backend)),
+      'Choose uia2 or uia3 on the Windows runner.',
+    );
     if (remote) {
       const endpoint = new URL(validUrl(app.endpoint));
       requireValid(

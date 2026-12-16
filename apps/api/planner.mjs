@@ -1,7 +1,9 @@
+import { checkOutcome } from './outcomes.mjs';
 import { requireValid, send } from './http.mjs';
 import { chromium } from '@playwright/test';
 
 import {
+  outcomes,
   authError,
   selectedProfiles,
   apps,
@@ -230,8 +232,12 @@ export async function learn(input) {
       const { text, controls } = await driver.snapshot();
       evidence = [text, ...controls.map((c) => c.role + ': ' + c.name)].join('\n').slice(0, 16000);
       const checks = controls
-        .filter((c) => c.name && ['button', 'text'].includes(c.role))
-        .map((c) => (c.role === 'button' ? 'available ' : 'see ') + c.name)
+        .filter((c) =>
+          app.kind === 'windows' && c.enabled !== undefined
+            ? c.role === 'button' && c.enabled && c.selector
+            : c.name && ['button', 'text'].includes(c.role),
+        )
+        .map((c) => (c.role === 'button' ? 'available ' : 'see ') + (c.selector || c.name))
         .filter((s) => validStep(s, app));
       if (!checks.length && text)
         checks.push('see ' + text.split('\n')[0].slice(0, 120).replaceAll('|', ' '));
@@ -299,7 +305,7 @@ export async function learn(input) {
       .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
       .filter(Boolean)
       .map((line) =>
-        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:available|click|choose|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
+        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:outcome|available|click|choose|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
           line,
         )
           ? line
@@ -388,6 +394,7 @@ export async function execute({
             const began = performance.now();
             try {
               if (layout) await driver.checkLayout?.();
+              else if (step.startsWith('outcome ')) await checkOutcome(outcomes, target, runtimeStep);
               else if (point) await point.perform(answer.choice);
               else {
                 // Keep the reviewed plan and report stable. The disposable

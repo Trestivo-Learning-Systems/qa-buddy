@@ -12,22 +12,31 @@
   <link rel="stylesheet" href="/breadth.css" />
   <link rel="stylesheet" href="/advisor.css" />
   <link rel="stylesheet" href="/intelligence.css" />
+  <link rel="stylesheet" href="/navigation.css" />
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
         <img width="46" height="46" src="/brand-mark.svg" alt="" />
         <span><span class="brand-prefix">JCA</span> QA Buddy</span>
       </a>
-      <nav>
-        <a href="#workspace">Workspace</a><a href="#library">Test library</a
-        ><a href="#intelligence">Knowledge</a><a href="#reports">Reports</a><a href="#runs">Run history</a
-        ><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
-        <button id="help" aria-haspopup="dialog">Guide</button>
+      <nav aria-label="Main">
+        <span>Testing</span>
+        <a href="#workspace">Workspace</a>
+        <a href="#library">Test library</a>
+        <a href="#desktop" class="extra">Desktop</a>
+        <a href="#intelligence" class="extra">Knowledge</a>
+        <span>Results</span>
+        <a href="#reports">Reports</a>
+        <a href="#runs" class="extra">Run history</a>
+        <span>Setup</span>
+        <a href="#connections" class="extra">Connections</a>
+        <button id="moreNav" aria-expanded="false">More ▾</button>
       </nav>
+      <button id="help" aria-haspopup="dialog" aria-keyshortcuts="?">Guide <kbd>?</kbd></button>
       <span id="health">Connecting…</span>
     </div>
   </header>
-  <main>
+  <main tabindex="-1">
     <div id="error" role="alert" hidden></div>
     <section id="intelligence" hidden>
       <h1>Application knowledge</h1>
@@ -48,6 +57,12 @@
             ><input type="checkbox" id="sandboxScan" required /> This is a disposable test environment.</label
           >
           <button>Map screens</button>
+        </form>
+        <form id="sessionInventory" class="card" hidden>
+          <h2>Learn from a session</h2>
+          <p>Inspect the opening window once, or record a path in Desktop. Knowledge stores control types, IDs and action labels for this application. Use synthetic data only.</p>
+          <label><input type="checkbox" required id="sandboxSession" /> This is a disposable guest environment.</label>
+          <div class="actions"><button>Inspect opening window</button><button class="light" type="button" id="mapDesktop">Record a path →</button></div>
         </form>
       </fieldset>
       <p id="intelStatus" role="status"></p>
@@ -108,6 +123,8 @@
         <button class="light" data-refresh>↻ Refresh</button>
       </div>
       <p>Latest 50 runs across campaigns and Playwright suites.</p>
+      <input type="search" id="runQuery" aria-label="Search run history" placeholder="Filter by project, date or status" />
+      <p id="noRuns" role="status" hidden>No matching runs. Try another project or status.</p>
       <div id="history"></div>
       <h2>Flaky tests</h2>
       <div id="flakes"></div>
@@ -118,7 +135,8 @@
         Choose a planner and destination per campaign. Set credentials on the API server and restart to update
         availability.
       </p>
-      <div id="services"></div>
+      <div id="management" class="card"></div>
+      <details class="card" id="connectionServices"><summary>Planners, reporting and runners</summary><div id="services"></div></details>
       <div class="auth-panel" aria-labelledby="auth-heading">
         <div>
           <b>PRIVATE RUNNER PROFILES</b>
@@ -204,6 +222,10 @@
           <small id="desktopProfileHint"
             >Choose a protected profile only when the target needs a sign-in.</small
           >
+          <div id="learnOptions" hidden>
+            <label><input type="checkbox" id="learnPath" /> Learn this path in a disposable guest environment</label>
+            <small>Finish &amp; review publishes action labels, IDs and transitions to shared Knowledge. Use synthetic data. Leaving discards this map.</small>
+          </div>
           <div class="actions">
             <button data-desktop-action="launch">Open supervised session →</button>
           </div>
@@ -219,6 +241,23 @@
           </div>
         </article>
       </div>
+      <details class="card" id="visionPanel" hidden>
+        <summary>Interpret this window with AI</summary>
+        <p>Review the preview first. The model receives the image directly with labels and your question. Tesseract is optional. Only share synthetic test screens.</p>
+        <p class="visionDestination"></p><label>QA guidance<input id="visionQuestion" maxlength="800" placeholder="How can I find the order history?" /></label>
+        <button type="button" id="visionAsk">Share this preview and interpret</button>
+        <p id="visionAnswer" role="status"></p>
+        <button type="button" id="visionDraft" hidden>Copy suggestion to step editor</button>
+      </details>
+      <details class="card" id="routePanel" hidden>
+        <summary>Navigate a reviewed path automatically</summary>
+        <p>Use a disposable sandbox. Only list actions you approve for immediate replay, one per line. The runner stops after five clicks, an ambiguous screen or the goal. Check the outcome in Review.</p>
+        <label>Goal text<input id="routeGoal" maxlength="200" /></label>
+        <label>Approved navigation labels<textarea id="routeLabels" rows="3" placeholder="Orders&#10;Order history"></textarea></label>
+        <p class="visionDestination"></p><label><input type="checkbox" id="routeVision" /> Send each decision screen, labels and available OCR to the configured vision model for this route</label>
+        <button id="runRoute">Approve and navigate</button>
+        <p role="status" id="routeStatus"></p>
+      </details>
       <article class="card desktop-card" id="desktopRecorder">
         <div class="row">
           <div>
@@ -274,8 +313,8 @@
       /></label>
       <label><input type="checkbox" id="olderTests" /> Include earlier revisions</label>
       <label hidden>Analyze saved test<select id="analyzeTest"></select></label>
-      <div id="libraryGaps"></div>
       <div id="savedTests"></div>
+      <div id="libraryGaps"></div>
     </section>
     <section id="builder" hidden>
       <a href="#workspace">← Workspace</a>
@@ -289,8 +328,9 @@
         <label
           >Campaign name<input name="name" maxlength="80" required value="Storefront regression"
         /></label>
+        <label>Application type<select name="kind"></select></label>
         <label>Test environment<select name="target"></select></label
-        ><small>Set PACK_TARGETS on the server to add sandbox URLs.</small>
+        ><small>Add environments in Connections or configure native targets on the runner.</small>
         <fieldset class="auth-picker" id="campaignAuth">
           <legend>Test identities</legend>
           <p class="muted">
@@ -299,7 +339,6 @@
           </p>
           <div id="campaignProfiles"></div>
         </fieldset>
-        <label>Application type<select name="kind"></select></label>
         <label
           >Execution<select name="execution">
             <option value="unattended">Unattended</option>
@@ -341,6 +380,7 @@
         </div>
       </form>
       <form id="review" class="card" hidden>
+        <p id="learnReceipt" role="status" hidden></p>
         <h2>Review the scenarios</h2>
         <details>
           <summary>Source material</summary>
@@ -379,6 +419,12 @@
           only.</small
         >
         <div id="knowledgeReview"></div>
+        <details id="outcomeTools" hidden>
+          <summary>Verify a business outcome</summary>
+          <label>Approved check<select id="outcomeName"></select></label>
+          <label>Synthetic test reference<input id="outcomeRef" maxlength="80" placeholder="QA-42" /></label>
+          <button type="button" class="light" id="insertOutcome">Insert outcome check</button>
+        </details>
         <div class="auth-review" id="reviewAuth" hidden></div>
         <details>
           <summary>Step examples & limits</summary>
@@ -441,7 +487,7 @@ upload Evidence = sample.pdf | see Ready</pre
           <summary>Human decisions and learning</summary>
           <label
             ><input type="checkbox" id="adaptive" /> Pause at ambiguous clicks, dialogs and sensitive button
-            names on local web and Electron runs</label
+            names on local web and Electron runs, or missing and ambiguous Windows controls</label
           >
           <label><input type="checkbox" id="askAgain" /> Ask again even when a saved default matches</label>
           <small

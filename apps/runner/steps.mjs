@@ -1,13 +1,20 @@
 import { requireValid } from '../api/http.mjs';
 
-export const assertion = /^(available|see|absent|ocr|image|status) /;
+export const assertion = /^(available|see|absent|ocr|image|status|outcome) /;
 export const syntax =
-  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. End with available, see, absent, ocr, image or status.';
+  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome or status.';
 export function validStep(step, app) {
+  if (typeof step === 'string' && step.startsWith('outcome ')) {
+    const match =
+      /^outcome ([A-Za-z0-9][A-Za-z0-9_.-]{0,79}) (?:[A-Za-z0-9][A-Za-z0-9_.-]{0,79}|\{\{caseId\}\})$/.exec(
+        step,
+      );
+    return !!match && (!app || !!app.outcomes?.some((r) => r.name === match[1]));
+  }
   if (typeof step === 'string' && step.startsWith('choose ')) {
     const choices = step.slice(7).split(' / ');
     return (
-      (!app || (['web', 'electron'].includes(app.kind) && !app.remote)) &&
+      (!app || app.kind === 'windows' || (['web', 'electron'].includes(app.kind) && !app.remote)) &&
       step.length <= 250 &&
       choices.length >= 2 &&
       choices.length <= 6 &&

@@ -1,0 +1,231 @@
+import { createHash } from 'node:crypto';
+import { requireValid } from './http.mjs';
+
+const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const safe = (s) => typeof s === 'string' && s.length <= 180 && !/[|{}\x00-\x1f]/.test(s);
+const risk =
+  /delete|destroy|submit|pay|transfer|send|approve|confirm|purchase|remove|save|post|commit|apply|exit|close|sign out/i;
+
+// Persist action labels and structural metadata only. Old agents without selector
+// provenance can show evidence but cannot supply a reusable navigation identity.
+export function screenOf({ controls, backend, truncated, windowIdentity }, kind = 'windows') {
+  truncated = truncated || controls.length > 200;
+  if (kind !== 'windows') {
+    controls = controls.map((c) => ({ ...c, enabled: c.enabled !== false, selector: c.name }));
+    backend = kind;
+  }
+  const items = controls.slice(0, 200).map((c) => {
+    const action = c.role === 'button';
+    const id = safe(c.automationId) ? c.automationId : '';
+    const name = action && safe(c.name) ? c.name : '';
+    const selector =
+      action && safe(c.selector) && (c.selector === name || (id && c.selector === '@id:' + id))
+        ? c.selector
+        : '';
+    return {
+      role: c.role,
+      controlType: c.controlType || c.role,
+      name,
+      automationId: id,
+      enabled: c.enabled === true,
+      selector,
+    };
+  });
+  const provider = ['uia2', 'uia3', 'macos', 'electron', 'web'].includes(backend) ? backend : 'legacy';
+  const context = controls.filter((c) => c.role === 'text').map((c) => c.name);
+  const hash = digest([provider, !!truncated, windowIdentity, context, items]);
+  return {
+    path: 'Window ' + hash.slice(0, 10),
+    heading: (kind === 'windows' ? 'FlaUI · ' : '') + provider.toUpperCase(),
+    digest: hash,
+    controls: items,
+    truncated: !!truncated,
+    provider,
+  };
+}
+function available(screen) {
+  return screen.controls.filter(
+    (c) =>
+      c.enabled &&
+      c.selector &&
+      screen.controls.filter((other) => other.selector === c.selector).length === 1,
+  );
+}
+export function sessionMap(kind) {
+  const screens = [],
+    edges = [],
+    boundaries = [];
+  let previous,
+    journey = [];
+  function observe(snapshot, step) {
+    const current = screenOf(snapshot, kind);
+    if (previous && !step && previous.digest !== current.digest) journey = null;
+    if (previous && step) {
+      const action = available(previous).find((c) => 'click ' + c.selector === step);
+      if (!action || previous.truncated || current.truncated) journey = null;
+      else if (journey) journey = [...journey, action.selector];
+      if (action) edges.push({ from: previous.path, to: current.path, label: action.selector });
+      else if (previous.path !== current.path)
+        boundaries.push({
+          from: previous.path,
+          label: current.path,
+          reason: 'Transition needs review. No reusable action captured.',
+        });
+    }
+    if (!screens.some((s) => s.digest === current.digest)) {
+      screens.push({ ...current, journey });
+      if (current.truncated || !available(current).length || current.provider === 'legacy')
+        boundaries.push({
+          from: current.path,
+          reason: current.truncated
+            ? 'Inventory limited to 200 controls.'
+            : 'No reliable action found. Inspect UIA support, OCR or an approved image.',
+        });
+      for (const c of current.controls.filter((c) => c.role === 'button' && (!c.enabled || !c.selector)))
+        boundaries.push({
+          from: current.path,
+          label: c.name || c.automationId,
+          reason: c.enabled ? 'Ambiguous or unnamed control' : 'Disabled or unknown state',
+        });
+    }
+    previous = current;
+  }
+  return { observe, result: { native: true, surface: kind, screens, edges, boundaries } };
+}
+export function combineMaps(scans) {
+  if (!scans.length) return;
+  const unique = (key, identify) => [
+    ...new Map(scans.flatMap((s) => s[key]).map((x) => [identify(x), x])).values(),
+  ];
+  const screens = unique('screens', (s) => s.digest);
+  // Prefer the shortest complete recorded path, independent of later opening inventories.
+  const paths = new Map();
+  for (const scan of scans)
+    for (const s of scan.screens)
+      if (s.journey && s.journey.length < (paths.get(s.digest)?.length ?? Infinity))
+        paths.set(s.digest, s.journey);
+  for (const s of screens) s.journey = paths.get(s.digest) ?? null;
+  const edges = unique('edges', JSON.stringify),
+    boundaries = unique('boundaries', JSON.stringify);
+  const known = screens.flatMap((s) => available(s).map((c) => [s.path, c.selector]));
+  const reached = known.filter(([from, label]) =>
+    edges.some((e) => e.from === from && e.label === label),
+  ).length;
+  return {
+    native: true,
+    surface: scans[0].surface,
+    screens,
+    edges,
+    boundaries,
+    known,
+    reached,
+    sessions: scans.length,
+  };
+}
+
+export async function windowsDecision(driver, step, protectedSession = false) {
+  const screen = screenOf(await driver.snapshot());
+  const buttons = available(screen);
+  const explicit = step.startsWith('choose ');
+  const requested = explicit ? step.slice(7).split(' / ') : [step.slice(6)];
+  const candidates = requested.map((key) =>
+    buttons.find(
+      (c) =>
+        c.selector === key ||
+        (key.startsWith('@id:') &&
+          key.slice(4) === c.automationId &&
+          screen.controls.filter((other) => other.automationId === c.automationId).length === 1),
+    ),
+  );
+  if (!explicit && candidates[0]) return null;
+  if (explicit)
+    requireValid(
+      candidates.every(Boolean),
+      'A requested Windows choice is unavailable. Inspect enabled controls in Desktop.',
+    );
+  const options = explicit ? candidates : buttons.slice(0, 20);
+  requireValid(options.length, 'No unambiguous enabled Windows actions. Inspect the screen in Desktop.');
+  const choices = options.map((c) => c.selector);
+  requireValid(new Set(choices).size === choices.length, 'Choose distinct Windows controls.');
+  const reusable =
+    !risk.test(step) &&
+    !protectedSession &&
+    !screen.truncated &&
+    screen.provider !== 'legacy' &&
+    options.every(
+      (c) =>
+        c.automationId &&
+        !risk.test(c.name + ' ' + c.automationId) &&
+        screen.controls.filter((o) => o.automationId === c.automationId).length === 1,
+    );
+  return {
+    choices,
+    reusable,
+    signature: [screen.digest, choices],
+    reason: explicit
+      ? 'Windows workflow choice'
+      : 'Windows control unavailable. Select a correction or abort.',
+    async perform(index) {
+      requireValid(Number.isInteger(index) && choices[index], 'Choose an enabled control.');
+      requireValid(
+        screenOf(await driver.snapshot()).digest === screen.digest,
+        'Windows controls changed. Inspect the screen again.',
+      );
+      await driver.step('click ' + choices[index]);
+    },
+  };
+}
+
+// Each hop is a click approved by label, never a coordinate generated by a model.
+export async function navigateRoute({ driver, kind, labels, goal, vision, observe, steps, interpret }) {
+  requireValid(
+    Array.isArray(labels) &&
+      labels.length > 0 &&
+      labels.length <= 5 &&
+      new Set(labels).size === labels.length &&
+      labels.every((s) => safe(s) && s.trim() && !risk.test(s) && !s.startsWith('@id:')) &&
+      typeof goal === 'string' &&
+      goal.trim() &&
+      goal.length <= 200 &&
+      steps.length + labels.length < 24,
+    'Enter a goal and up to five unique, low-risk navigation labels. Leave room for an assertion.',
+  );
+  const remaining = [...labels],
+    seen = new Set();
+  for (;;) {
+    const snapshot = await driver.snapshot();
+    const screen = screenOf(snapshot, kind);
+    if (snapshot.text?.includes(goal)) return 'Goal text found. Add an assertion in Review.';
+    if (!remaining.length) return 'Route finished. Verify the result before continuing.';
+    if (screen.truncated || seen.has(screen.digest))
+      return 'Stopped at an incomplete or repeated screen. Inspect the current view.';
+    seen.add(screen.digest);
+    const choices = available(screen)
+      .filter((c) => remaining.includes(c.selector) && !risk.test(c.name + ' ' + c.automationId))
+      .map((c) => c.selector);
+    if (!choices.length) return 'Stopped. No unique approved control is available.';
+    let next = choices[0];
+    if (vision) {
+      const advice = await interpret({
+        image: (await driver.screenshot()).toString('base64'),
+        controls: screen.controls,
+        question:
+          'Find ' +
+          goal +
+          '. Choose only from ' +
+          JSON.stringify(choices) +
+          '. Return empty selector if unsure or done.',
+      });
+      if (!choices.includes(advice.selector)) return 'Stopped for review. ' + advice.answer;
+      next = advice.selector;
+    } else if (choices.length > 1)
+      return 'Multiple approved actions are possible. Choose the next one yourself.';
+    if (screenOf(await driver.snapshot(), kind).digest !== screen.digest)
+      return 'Screen changed. Refresh controls before continuing.';
+    const step = 'click ' + next;
+    await driver.step(step);
+    steps.push(step);
+    remaining.splice(remaining.indexOf(next), 1);
+    observe(await driver.snapshot(), step);
+  }
+}

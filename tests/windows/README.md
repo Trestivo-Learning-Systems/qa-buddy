@@ -1,7 +1,7 @@
 # Windows desktop lane
 
 QA Buddy can test a native Windows application through the local
-`QABuddy.DesktopAgent`. The agent uses FlaUI/UI Automation 3 and only interacts
+`QABuddy.DesktopAgent`. The agent uses FlaUI with UI Automation 3 or 2 and only interacts
 with the application process it launches. This is a runner component, not a
 cloud service and not an HTTP listener.
 
@@ -50,7 +50,12 @@ or touch the desktop.
 .\tests\windows\agent-contract.ps1 -AgentPath .\artifacts\windows-agent\QABuddy.DesktopAgent.exe
 ```
 
-The next integration step is a disposable demo application installed inside the
-same allowlisted VM. Its test should call `launch`, `snapshot`, `fill`,
-`click`, `screenshot` and `close`; never point QA Buddy at a user workstation
-or an application with production credentials.
+## Interactive legacy client check
+
+On a dedicated interactive test desktop run the disposable WinForms fixture against both backends.
+
+```powershell
+.\tests\windows\learning.ps1 -AgentPath .\artifacts\windows-agent\QABuddy.DesktopAgent.exe
+```
+
+The test publishes its own client and restricts the agent process to that directory. It checks password exclusion, duplicate labels, disabled buttons, a synthetic text field and activation by AutomationId. It also runs in the manually dispatched Windows lane. Review [the learning guide](../../docs/learning.md) for shared maps, direct image interpretation and decision memory.

@@ -8,6 +8,7 @@ using FlaUI.Core.Capturing;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Input;
 using FlaUI.UIA3;
+using FlaUI.UIA2;
 
 // A local stdin/stdout boundary lets a runner supervise this process without opening a network port.
 // It automates only the application it launches; it deliberately has no global keyboard or desktop hooks.
@@ -39,7 +40,8 @@ while ((line = Console.ReadLine()) is not null)
 
 sealed class DesktopAgent : IDisposable
 {
-    private readonly UIA3Automation _automation = new();
+    private AutomationBase? _automation;
+    private string _backend = "uia3";
     private FlaUI.Core.Application? _application;
     private Window? _window;
 
@@ -47,7 +49,7 @@ sealed class DesktopAgent : IDisposable
     {
         return command.Op?.Trim().ToLowerInvariant() switch
         {
-            "launch" => await Launch(command.Path),
+            "launch" => await Launch(command.Path, command.Backend),
             "snapshot" => Snapshot(),
             "click" => Click(command.Name),
             "fill" => Fill(command.Name, command.Value),
@@ -59,16 +61,28 @@ sealed class DesktopAgent : IDisposable
         };
     }
 
-    private async Task<Response> Launch(string? path)
+    private async Task<Response> Launch(string? path, string? backend)
     {
         if (_application is not null) throw new InvalidOperationException("Close the current app before launching another one.");
         var fullPath = RequireAllowedExecutable(path);
+        _backend = backend ?? "uia3";
+        _automation?.Dispose();
+        _automation = _backend switch
+        {
+            "uia3" => new UIA3Automation(),
+            "uia2" => new UIA2Automation(),
+            _ => throw new InvalidOperationException("Choose uia3 or uia2."),
+        };
         _application = FlaUI.Core.Application.Launch(fullPath);
         for (var attempt = 0; attempt < 100; attempt++)
         {
             await Task.Delay(100);
             _window = _application.GetMainWindow(_automation);
-            if (_window is not null) return Snapshot();
+            if (_window is not null)
+            {
+                GetWindowThreadProcessId(GetForegroundWindow(), out var foreground);
+                if (foreground == _application.ProcessId) return Snapshot();
+            }
         }
         CloseOwnedProcess();
         throw new InvalidOperationException("The launched application did not expose a main window within 10 seconds.");
@@ -77,14 +91,33 @@ sealed class DesktopAgent : IDisposable
     private Response Snapshot()
     {
         var window = RequireWindow();
-        var controls = window.FindAllDescendants()
-            .Where(element => !string.IsNullOrWhiteSpace(element.Name) && IsVisible(element))
-            .Select(element => new Control(element.Name.Trim(), Role(element.ControlType)))
-            .DistinctBy(control => new { control.Name, control.Role })
-            .Take(200)
-            .ToArray();
+        var visible = Visible(window).ToArray();
+        var names = visible.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.Count());
+        var ids = visible.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Count());
+        var controls = visible.Select(c =>
+        {
+            var role = Role(c.Element.ControlType);
+            var uniqueId = c.Id.Length > 0 && ids[c.Id] == 1;
+            var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 && !c.Name.StartsWith("@id:");
+            var selector = uniqueName ? c.Name : uniqueId ? "@id:" + c.Id : null;
+            return new Control(c.Name, role, c.Id, c.Element.ControlType.ToString(),
+                c.Element.Properties.IsEnabled.ValueOrDefault, selector);
+        }).OrderBy(c => c.Role == "text").Take(200).ToArray();
         var text = string.Join("\n", controls.Select(control => control.Name));
-        return Response.Success(text, controls);
+        var windowIdentity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(window.Properties.ClassName.ValueOrDefault + "\n" + window.Properties.AutomationId.ValueOrDefault + "\n" + window.Name)));
+        return new Response(true, Text: text, Controls: controls, Backend: _backend,
+            Truncated: visible.Length > controls.Length, WindowIdentity: windowIdentity);
+    }
+
+    private IEnumerable<(AutomationElement Element, string Name, string Id)> Visible(Window window)
+    {
+        foreach (var e in window.FindAllDescendants())
+        {
+            if (e.Properties.ProcessId.ValueOrDefault != _application!.ProcessId ||
+                !IsVisible(e) || e.Properties.IsPassword.ValueOrDefault) continue;
+            yield return (e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "");
+        }
     }
 
     private Response Click(string? name)
@@ -93,11 +126,9 @@ sealed class DesktopAgent : IDisposable
         var element = FindNamed(name);
         if (element.Patterns.Invoke.IsSupported) element.Patterns.Invoke.Pattern.Invoke();
         else if (element.Patterns.SelectionItem.IsSupported) element.Patterns.SelectionItem.Pattern.Select();
-        else
-        {
-            element.Focus();
-            using (Keyboard.Pressing(FlaUI.Core.WindowsAPI.VirtualKeyShort.RETURN)) { }
-        }
+        else if (element.Patterns.Toggle.IsSupported) element.Patterns.Toggle.Pattern.Toggle();
+        else if (element.Patterns.ExpandCollapse.IsSupported) element.Patterns.ExpandCollapse.Pattern.Expand();
+        else throw new InvalidOperationException("No supported activation pattern. Inspect the control or use a reviewed image step.");
         return Response.Success();
     }
 
@@ -160,7 +191,15 @@ sealed class DesktopAgent : IDisposable
         _application = null;
     }
 
-    private Window RequireWindow() => _window ?? throw new InvalidOperationException("Launch an allowed application first.");
+    private Window RequireWindow()
+    {
+        if (_window is null || _application is null) throw new InvalidOperationException("Launch an allowed application first.");
+        var handle = GetForegroundWindow();
+        GetWindowThreadProcessId(handle, out var pid);
+        if (pid != _application.ProcessId) throw new InvalidOperationException("Bring the launched application to the foreground.");
+        // A modal dialog is often a separate top-level HWND in a legacy client.
+        return _automation!.FromHandle(handle).AsWindow();
+    }
 
     private void EnsureOwnedForeground()
     {
@@ -174,19 +213,29 @@ sealed class DesktopAgent : IDisposable
     private AutomationElement FindNamed(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("A visible control name is required.");
-        var matches = RequireWindow().FindAllDescendants()
-            .Where(element => IsVisible(element) && string.Equals(element.Name?.Trim(), name.Trim(), StringComparison.Ordinal))
-            .Take(2).ToArray();
+        var key = name.Trim();
+        var matches = Visible(RequireWindow())
+            .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
+                ? c.Id.Length > 0 && c.Id == key[4..] : c.Name == key)
+            .Select(c => c.Element).Take(2).ToArray();
         return matches.Length switch
         {
-            1 => matches[0],
+            1 when matches[0].Properties.IsEnabled.ValueOrDefault => matches[0],
+            1 => throw new InvalidOperationException("That control is disabled."),
             0 => throw new InvalidOperationException("No visible control with that exact name was found. Use snapshot first."),
             _ => throw new InvalidOperationException("More than one visible control has that name. Use a unique accessible name."),
         };
     }
 
     private static bool IsVisible(AutomationElement element) => !element.Properties.IsOffscreen.ValueOrDefault && element.BoundingRectangle.Width > 0;
-    private static string Role(ControlType type) => type == ControlType.Button ? "button" : type == ControlType.Edit ? "input" : "text";
+    private static string Role(ControlType type) => type switch
+    {
+        ControlType.Button or ControlType.MenuItem or ControlType.TabItem or ControlType.TreeItem
+            or ControlType.CheckBox or ControlType.RadioButton or ControlType.Hyperlink
+            or ControlType.ListItem or ControlType.ComboBox => "button",
+        ControlType.Edit => "input",
+        _ => "text",
+    };
 
     private static string RequireAllowedExecutable(string? path)
     {
@@ -218,7 +267,7 @@ sealed class DesktopAgent : IDisposable
     public void Dispose()
     {
         CloseOwnedProcess();
-        _automation.Dispose();
+        _automation?.Dispose();
     }
 
     [DllImport("user32.dll")]
@@ -228,9 +277,9 @@ sealed class DesktopAgent : IDisposable
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int processId);
 }
 
-sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y);
-sealed record Control(string Name, string Role);
-sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null, string? Path = null)
+sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend);
+sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector);
+sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null, string? Path = null, string? Backend = null, bool Truncated = false, string? WindowIdentity = null)
 {
     public static Response Success(string? text = null, Control[]? controls = null, string? path = null) => new(true, null, text, controls, path);
     public static Response Fail(string error) => new(false, error);

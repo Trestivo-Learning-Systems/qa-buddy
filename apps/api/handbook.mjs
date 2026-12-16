@@ -43,9 +43,11 @@ export function measures({ workflows, scan, defects, rules }, events) {
   return [
     rate(
       'Application discovery coverage',
-      scan?.screens.length || 0,
+      scan?.native ? scan.reached : (scan?.webCount ?? scan?.screens.length ?? 0),
       scan?.known.length || 0,
-      'Screens reached / eligible routes found in latest scan',
+      scan?.native
+        ? 'Actions recorded / unique enabled actions discovered'
+        : 'Screens reached / eligible routes found in latest scan',
     ),
     rate(
       'Workflow knowledge coverage',
@@ -103,21 +105,60 @@ export function buildHandbook(data) {
     const w = flows.find((w) => w.flow === id);
     return w ? ref(w) : id.slice(0, 8);
   };
+  section(
+    'Team notes · unverified',
+    ['When', 'Contributor', 'Scope', 'Note'],
+    (data.contributions || []).map((n) => [
+      new Date(n.at).toISOString(),
+      n.author,
+      n.flow ? flowName(n.flow) : 'Application',
+      n.note,
+    ]),
+  );
+  section(
+    'Approved outcome adapters',
+    ['Check', 'Source'],
+    (data.outcomes || []).map((o) => [o.name, o.type]),
+  );
+  section(
+    'Regression traceability',
+    ['Source', 'Reference', 'Feature', 'Evidence', 'Candidate workflows'],
+    (data.signals || []).map((s) => [
+      s.source,
+      s.reference,
+      s.note,
+      s.evidence,
+      s.candidates.map((c) => flowName(c.id)).join(', '),
+    ]),
+  );
   const screens = scan?.screens || [];
   section(
     'Screen inventory',
-    ['Screen', 'Heading', 'Visible controls', 'Visual fingerprint'],
+    ['Screen', 'Heading', 'Visible controls', 'Screen fingerprint'],
     screens.map((s) => [
       s.path,
       s.heading,
-      s.controls.map((c) => c.role + ' · ' + (c.name || 'unlabelled')).join('\n'),
+      s.controls
+        .map((c) =>
+          s.provider
+            ? [c.controlType, c.name, c.automationId && '@id:' + c.automationId, !c.enabled && 'disabled']
+                .filter(Boolean)
+                .join(' · ')
+            : c.role + ' · ' + (c.name || 'unlabelled'),
+        )
+        .join('\n'),
       s.digest.slice(0, 16),
     ]),
   );
   section(
     'Navigation map',
     ['From', 'Via', 'To', 'Evidence'],
-    (scan?.edges || []).map((e) => [e.from, e.label, e.to, e.unverified ? 'Link only' : 'Visual traversal']),
+    (scan?.edges || []).map((e) => [
+      e.from,
+      e.label,
+      e.to,
+      e.from.startsWith('Window ') ? 'Recorded action' : e.unverified ? 'Link only' : 'Visual traversal',
+    ]),
   );
   section(
     'Discovery boundaries',

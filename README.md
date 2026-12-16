@@ -225,6 +225,10 @@ npm run ai:gateway         # http://127.0.0.1:4176/v1/chat/completions
   entry with `security delete-generic-password -a pack -s savant-api-key`.
 - **CI**: inject `SAVANT_API_KEY` as an ephemeral secret; never commit it.
 
+## Learning, decisions and team workflows
+
+Open **Guide** or press **?** to search the illustrated guide for the current screen. [Learn an application and reuse the evidence](docs/learning.md) covers web, Windows, macOS and Electron inventories, approved navigation, Windows decision memory, business outcomes, shared knowledge and optional Confluence Cloud updates. The normal local installation runs without a model or enterprise settings. Multimodal models can read screenshots directly without Tesseract.
+
 ## Windows lane
 
 Native Windows desktop testing cannot run on macOS. The runner must run in an

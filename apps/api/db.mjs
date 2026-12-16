@@ -31,6 +31,13 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS learning_journals (
+  target TEXT PRIMARY KEY, version BIGINT NOT NULL, journal JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handbook_pages (
+  target TEXT PRIMARY KEY, site TEXT NOT NULL, space TEXT NOT NULL, page TEXT, version INTEGER, auto_sync BOOLEAN NOT NULL DEFAULT false,
+  fingerprint TEXT, last_error TEXT, updated_at TIMESTAMPTZ
+);
 CREATE TABLE IF NOT EXISTS knowledge_events (
   id BIGSERIAL PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL,
   recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), payload JSONB NOT NULL

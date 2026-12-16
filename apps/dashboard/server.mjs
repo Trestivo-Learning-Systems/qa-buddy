@@ -28,6 +28,11 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
       return res.end(icon);
     }
+    if (/^\/guide\/[a-z-]+\.png$/.test(url.pathname) && req.method === 'GET') {
+      const image = await readFile(new URL('.' + url.pathname, import.meta.url)).catch(() => null);
+      res.writeHead(image ? 200 : 404, { 'content-type': 'image/png' });
+      return res.end(image || undefined);
+    }
     if (url.pathname === '/LICENSE' && req.method === 'GET') {
       const license = await readFile(new URL('../../LICENSE', import.meta.url));
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -36,6 +41,8 @@ const server = createServer(async (req, res) => {
     if (
       [
         '/studio.js',
+        '/navigation.css',
+        '/navigation.js',
         '/library.js',
         '/gaps.js',
         '/advisor.js',
@@ -66,9 +73,16 @@ const server = createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       const upstream = await fetch(`${API_URL}${url.pathname}${url.search}`, {
         method: req.method,
-        headers: { 'content-type': req.headers['content-type'] ?? 'text/plain' },
+        headers: {
+          'content-type': req.headers['content-type'] ?? 'text/plain',
+          ...(req.headers.authorization?.startsWith('Basic ')
+            ? { authorization: req.headers.authorization }
+            : {}),
+        },
         body: ['GET', 'HEAD'].includes(req.method ?? 'GET') ? undefined : await readBody(req),
       });
+      if (upstream.headers.has('www-authenticate'))
+        res.setHeader('www-authenticate', upstream.headers.get('www-authenticate'));
       res.writeHead(upstream.status, {
         'cache-control': 'no-store',
         'content-type': upstream.headers.get('content-type') ?? 'application/json',

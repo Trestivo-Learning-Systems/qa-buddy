@@ -58,13 +58,13 @@ test('a failed expectation is evidence of neither permission nor approved intent
   assert.match(rows('Observed behavior')[0][2], /failed/);
   assert.equal(rows('Expected test outcomes')[0][2], 'absent Manage');
 });
-test('workflow choices require explicit alternatives and local browser support', () => {
+test('workflow choices require explicit alternatives and a supported runner', () => {
   const web = { kind: 'web' };
   assert.ok(validStep('choose Pickup / Delivery', web));
   for (const s of ['choose Pickup', 'choose A / A', 'choose A / B | click Submit', 'choose A / {{caseId}}'])
     assert.equal(validStep(s, web), false);
   assert.equal(validStep('choose A / B', { kind: 'web', remote: true }), false);
-  assert.equal(validStep('choose A / B', { kind: 'windows' }), false);
+  assert.equal(validStep('choose A / B', { kind: 'windows' }), true);
 });
 test('prompts reject stale tokens, unsupported choices and unauthorized defaults', async () => {
   const wait = confirmStep('demo', 'click Save', 'standard', { choices: ['Save'], reusable: false });

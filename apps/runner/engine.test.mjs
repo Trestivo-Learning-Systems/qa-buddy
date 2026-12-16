@@ -60,8 +60,8 @@ test('web session learns controls without field values and supports mobile keybo
   t.after(() => session.close());
   const snapshot = await session.snapshot();
   assert.deepEqual(snapshot.controls, [
-    { name: 'Secret', role: 'input' },
-    { name: 'Save', role: 'button' },
+    { name: 'Secret', role: 'input', enabled: true },
+    { name: 'Save', role: 'button', enabled: true },
   ]);
   assert(!snapshot.text.includes('private'));
   await session.step('available Save');

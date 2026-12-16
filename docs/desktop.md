@@ -62,11 +62,11 @@ With both coverage modes selected, expect **2 passed, 0 failed** in the first ro
 | Visible | Opens Chromium with a window or launches the desktop app normally. No step prompts. |
 | Supervised | Open the campaign detail and approve each planned step. Rejecting or leaving a prompt for five minutes stops the run. Approval gates actions, not app launch. Web supervision uses the dashboard and a headless browser. |
 
-Standard uses normal clicks. Adversarial uses keyboard activation for named controls. Chromium and Electron also test narrow rendering and horizontal overflow; native apps keep their existing window size. Use `edge:` for negative cases. Use exact control names from the snapshot, and prefer unique labels. Native assertions inspect the accessibility snapshot; native available checks presence, not full interactability. Reload applies only to web and Electron.
+Standard uses normal clicks. Adversarial uses keyboard activation on browser and macOS targets. The current Windows agent uses supported UI Automation patterns in both lanes. Chromium and Electron also test narrow rendering and horizontal overflow; native apps keep their existing window size. Use `edge:` for negative cases. Use exact control names from the snapshot, and prefer unique labels. Native assertions inspect the accessibility snapshot; Windows available checks require a unique enabled control. Older agents may only report presence. Reload applies only to web and Electron.
 
 ## OCR, images and evidence
 
-Install the Tesseract executable and English language data on the machine running the target, then verify `tesseract --version`. No OCR service is needed. Save a distinctive small PNG crop at the target's screenshot scale and register its absolute path in templates. Match the display scaling and theme. Template matching searches the current screenshot for a close pixel match, with no resizing. A repeated pattern can pick the wrong control; prefer accessibility names.
+For [multimodal vision and application learning](learning.md), send images directly without installing OCR. For explicit `ocr` assertions, install Tesseract and English language data on the machine running the target, then verify `tesseract --version`. No OCR service is needed. Save a distinctive small PNG crop at the target's screenshot scale and register its absolute path in templates. Match the display scaling and theme. Template matching searches the current screenshot for a close pixel match, with no resizing. A repeated pattern can pick the wrong control; prefer accessibility names.
 
 ```text
 ocr Order summary

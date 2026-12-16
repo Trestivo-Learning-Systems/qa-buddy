@@ -68,9 +68,21 @@ export default class QABuddyReporter {
     };
 
     try {
+      const headers = { 'content-type': 'application/json' };
+      if (process.env.PACK_REPORTER_USER && process.env.PACK_REPORTER_TOKEN) {
+        const url = new URL(this.apiUrl);
+        if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname))
+          throw Error('Use HTTPS or loopback for team reporting.');
+        headers.authorization =
+          'Basic ' +
+          Buffer.from(process.env.PACK_REPORTER_USER + ':' + process.env.PACK_REPORTER_TOKEN).toString(
+            'base64',
+          );
+      }
       const res = await fetch(`${this.apiUrl}/api/runs`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
+        redirect: 'error',
         body: JSON.stringify(payload),
       });
       if (!res.ok) {

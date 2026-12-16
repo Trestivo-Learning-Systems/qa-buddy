@@ -124,6 +124,7 @@ async function browserControls(page) {
         })
         .slice(0, 120)
         .map((element) => ({
+          enabled: !element.matches(':disabled,[aria-disabled="true"]'),
           // Never include field values in discovery: they may contain credentials.
           name: (
             element.getAttribute('aria-label') ||
@@ -279,6 +280,9 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   const snapshot = async () => ({
     text: (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim().slice(0, 16000),
     controls: await browserControls(page),
+    truncated:
+      (await page.locator('button,a,input,textarea,select,[role="button"],[role="textbox"]').count()) > 120,
+    windowIdentity: createHash('sha256').update(page.url().split(/[?#]/)[0]).digest('hex'),
   });
   const control = (name) =>
     page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true }));
@@ -403,7 +407,7 @@ async function nativeSession(app, { mobile, profile }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args);
   try {
-    await agent.call({ op: 'launch', path: resolve(app.path) });
+    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend });
     if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
     await agent.close();
@@ -430,7 +434,25 @@ async function nativeSession(app, { mobile, profile }) {
       verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile),
     async snapshot() {
       const response = await agent.call({ op: 'snapshot' });
+      if (app.kind === 'windows') {
+        const controls = (response.controls || []).slice(0, 200).map((c) => ({
+          name: String(c.name || '').trim(),
+          role: c.role || 'text',
+          controlType: c.controlType,
+          automationId: c.automationId,
+          enabled: c.enabled,
+          selector: c.selector,
+        }));
+        return {
+          text: nameOf(response.text).slice(0, 16000),
+          controls,
+          backend: response.backend,
+          truncated: response.truncated,
+          windowIdentity: response.windowIdentity,
+        };
+      }
       return {
+        truncated: response.truncated,
         text: nameOf(response.text).slice(0, 16000),
         controls: Array.isArray(response.controls)
           ? response.controls
@@ -445,6 +467,15 @@ async function nativeSession(app, { mobile, profile }) {
       if (action === 'reload') throw new Error('reload is only supported for web and Electron sessions');
       if (action === 'click' || action === 'available') {
         const state = await this.snapshot();
+        if (app.kind === 'windows' && state.backend) {
+          const matches = state.controls.filter((c) =>
+            value.startsWith('@id:') ? c.automationId && '@id:' + c.automationId === value : c.name === value,
+          );
+          if (matches.length !== 1 || !matches[0].enabled || !matches[0].selector)
+            throw Error('Control missing, disabled or ambiguous. Inspect the Windows controls.');
+          if (action === 'click') await agent.call({ op: 'click', name: value });
+          return;
+        }
         const current = exact(state.controls, value, ['button', 'text']);
         if (!current) throw new Error(`Control not found: ${value}`);
         if (action === 'click')

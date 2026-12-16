@@ -31,6 +31,7 @@ try {
   const draft =
     'fill Name = PrivateSample | click Save | see Done\nclick Pay | see Thanks\navailable Sign in\navailable Checkout\navailable Refund\navailable Admin';
   await page.fill('#script', draft);
+  await page.getByRole('button', { name: /Testing gaps · 5/ }).click();
   await page.waitForSelector('#builderGaps .gapRow:nth-of-type(6)');
   assert.equal(await page.locator('#builderGaps .gapRow').count(), 5);
   assert.equal(requests.length, 0);
@@ -49,7 +50,7 @@ try {
   await page.locator('#review button').filter({ hasText: 'Choose delivery' }).click();
   await page.locator('#delivery button').filter({ hasText: 'Run campaign' }).click();
   await page.waitForSelector('#detail [data-supervise=approve]');
-  await page.locator('#detailGaps button').first().click();
+  await page.locator('#detailGaps').getByRole('button', { name: 'Ask AI' }).click();
   await page.fill('#question', 'What is the current step?');
   await page.click('#askTest');
   await page
@@ -66,7 +67,7 @@ try {
   await page.waitForSelector('#resultGaps button');
   await page.getByRole('button', { name: 'Pin as baseline', exact: true }).click();
   await page.getByRole('button', { name: 'Unpin baseline', exact: true }).waitFor();
-  await page.locator('#resultGaps button').first().click();
+  await page.locator('#resultGaps').getByRole('button', { name: 'Ask AI' }).click();
   await page.fill('#question', 'Add: see Coffee beans');
   await page.click('#askTest');
   await page.click('#applyProposal');

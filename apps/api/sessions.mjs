@@ -1,3 +1,6 @@
+import { loadOutcomes } from './outcomes.mjs';
+import { interpretScreen } from './screen-advice.mjs';
+import { windowsDecision, sessionMap, navigateRoute, screenOf } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
@@ -71,6 +74,11 @@ const registry = [
     },
   },
 ];
+export const outcomes = loadOutcomes();
+for (const app of registry)
+  app.public.outcomes = outcomes
+    .filter((r) => r.target === app.public.target)
+    .map(({ name, type }) => ({ name, type }));
 export const apps = registry.map((app) => app.public);
 export const targets = apps.map((app) => app.target);
 requireValid(new Set(targets).size === targets.length, 'The application ID staff-demo is reserved.');
@@ -129,6 +137,7 @@ export function registerSite({ id, label, url, login_origins }) {
     remote: false,
     templates: [],
     profiles: [],
+    outcomes: outcomes.filter((r) => r.target === target).map(({ name, type }) => ({ name, type })),
     canCreateProfile: true,
   };
   registry.push({
@@ -212,7 +221,11 @@ async function remote(app, options) {
   };
 }
 
-let active = false;
+const active = new Set();
+export function runnerKey(target) {
+  const app = lookup(target);
+  return env.PACK_PARALLEL_RUNNERS === '1' && app.public.remote ? new URL(app.endpoint).origin : 'local';
+}
 export async function session(
   target,
   execution = 'unattended',
@@ -233,8 +246,9 @@ export async function session(
       ),
       'Advanced web conditions require the local runner.',
     );
-  requireValid(!active, 'Runner busy. Finish the current session first.', 409);
-  active = true;
+  const slot = runnerKey(target);
+  requireValid(!active.has(slot), 'Runner busy. Finish the current session first.', 409);
+  active.add(slot);
   const info = app.public.profiles?.find((p) => p.id === profile);
   let detected;
   let saved = Promise.resolve();
@@ -281,6 +295,9 @@ export async function session(
     let closed = false;
     return {
       ...driver,
+      ...(app.kind === 'windows'
+        ? { inspectDecision: (step) => guarded(() => windowsDecision(driver, step, !!profile)) }
+        : {}),
       step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
       snapshot: () => guarded(() => driver.snapshot()),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
@@ -291,13 +308,13 @@ export async function session(
         try {
           await driver.close();
         } finally {
-          active = false;
+          active.delete(slot);
         }
       },
     };
   } catch (e) {
     if (e.challenge) onChallenge(e.challenge);
-    active = false;
+    active.delete(slot);
     clearChallenge();
     await saved;
     if (e.authRequired) throw authError(profile, detected || info?.challenge);
@@ -317,13 +334,14 @@ export async function authenticate(action, { target, profile }) {
   const savedSession = () => info.method === 'interactive' || (info.method === 'password' && info.mfa);
   if (action === 'forget') {
     requireValid(savedSession(), 'Only interactive and 2FA profiles have saved sessions.');
-    requireValid(!active, 'Runner busy.', 409);
-    active = true;
+    const slot = runnerKey(target);
+    requireValid(!active.has(slot), 'Runner busy.', 409);
+    active.add(slot);
     try {
       if (app.public.remote) await remote(app, { profile, forget: true });
       else await (await import('../runner/auth.mjs')).forgetProfile(app, profile);
     } finally {
-      active = false;
+      active.delete(slot);
     }
   } else {
     const driver = await session(target, 'unattended', false, profile, true);
@@ -344,11 +362,15 @@ export async function evidence(driver) {
   return [{ name: 'Failure screenshot', contentType: 'image/png', path: '/api/evidence/' + file }];
 }
 
-let approval;
+const approvals = new Map();
+export function decisions() {
+  return [...approvals.values()].map((a) => a.info);
+}
 export function pending() {
-  return approval?.info || null;
+  return decisions()[0] || null;
 }
 export function supervise({ token, approve, choice, remember = false, note = '' }) {
+  const approval = approvals.get(token);
   requireValid(
     approval && token === approval.info.token && typeof approve === 'boolean',
     'This step is no longer waiting.',
@@ -374,19 +396,22 @@ export function confirmStep(campaign, step, lane, decision = {}) {
   return new Promise((resolve, reject) => {
     const finish = (ok, answer) => {
       clearTimeout(timer);
-      approval = null;
+      approvals.delete(token);
       if (ok) resolve(answer);
       else reject(Object.assign(Error('Supervised run stopped or timed out.'), { stopped: true, answer }));
     };
     const timer = setTimeout(() => finish(false), 300000);
-    approval = { info: { campaign, step, lane, ...decision, token: randomUUID() }, finish };
+    const token = randomUUID();
+    approvals.set(token, { info: { campaign, step, lane, ...decision, token }, finish });
   });
 }
 let recording,
   timer,
   busy = false;
-export function isRecording() {
-  return Boolean(active || recording || busy);
+export function isRecording(target) {
+  return target
+    ? active.has(runnerKey(target)) || !!(busy && !recording)
+    : Boolean(active.size || recording || busy);
 }
 async function end() {
   clearTimeout(timer);
@@ -402,18 +427,66 @@ export async function record(action, input) {
       requireValid(!recording, 'Finish the active recording first.', 409);
       const profiles = selectedProfiles(input.target, input.profiles);
       requireValid(profiles.length <= 1, 'Record with one identity at a time.');
+      const learn = input.learnPath === true;
+      requireValid(
+        !learn || (!profiles.length && input.sandbox === true),
+        'Learning requires a disposable guest session.',
+      );
       const driver = await session(input.target, 'unattended', false, profiles[0]);
-      recording = { driver, profile: profiles[0], target: input.target, id: randomUUID(), steps: [] };
+      recording = {
+        driver,
+        map: learn ? sessionMap(lookup(input.target).kind) : null,
+        profile: profiles[0],
+        target: input.target,
+        id: randomUUID(),
+        steps: [],
+      };
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
+    if (action === 'interpret') {
+      requireValid(
+        input.consent === true &&
+          !recording.profile &&
+          recording.preview &&
+          input.previewId === recording.preview.previewId,
+        'Review a current guest preview before sharing.',
+      );
+      return await interpretScreen({ ...recording.preview, question: input.question });
+    }
     if (action === 'stop') {
+      const inventory = input.publish === true && recording.map?.result;
       const text = recording.text || '';
       await end();
-      return { script: steps.join(' | '), evidence: text };
+      return { script: steps.join(' | '), evidence: text, ...(inventory ? { inventory, target } : {}) };
+    }
+    let guidance;
+    if (action === 'navigate') {
+      requireValid(
+        recording.map &&
+          !recording.profile &&
+          input.approved === true &&
+          (input.vision !== true || input.consent === true),
+        'Approve a guest learning route before navigating.',
+      );
+      try {
+        guidance = await navigateRoute({
+          driver,
+          kind: lookup(target).kind,
+          labels: input.labels,
+          goal: input.goal,
+          vision: input.vision === true,
+          observe: recording.map.observe,
+          steps,
+          interpret: interpretScreen,
+        });
+      } catch (e) {
+        guidance = 'Stopped for review. ' + e.message;
+      }
     }
     if (action === 'step' && input.step !== 'snapshot') {
       const step = input.step;
+      requireValid(!/^(outcome|choose) /.test(step), 'Add choices and business outcomes in Review.');
       checkStep(step, lookup(target).public);
       requireValid(
         steps.length < 23 || (steps.length === 23 && assertion.test(step)),
@@ -423,7 +496,12 @@ export async function record(action, input) {
       steps.push(step);
     }
     try {
-      const { text, controls } = await driver.snapshot();
+      const snapshot = await driver.snapshot();
+      const { text, controls } = snapshot;
+      recording.map?.observe(
+        snapshot,
+        action === 'step' && input.step !== 'snapshot' ? input.step : undefined,
+      );
       recording.text = text.slice(0, 16000);
       const image = recording.profile
         ? null
@@ -431,7 +509,21 @@ export async function record(action, input) {
             .screenshot()
             .then((png) => png.toString('base64'))
             .catch(() => null);
-      return { id, steps, text: recording.text, controls: controls.slice(0, 100), image };
+      recording.preview = image
+        ? { image, controls: screenOf(snapshot, lookup(target).kind).controls, previewId: randomUUID() }
+        : null;
+      return {
+        id,
+        steps,
+        guidance,
+        previewId: recording.preview?.previewId,
+        text: recording.text,
+        controls: controls.slice(0, 200),
+        image,
+        backend: snapshot.backend,
+        learning: !!recording.map,
+        screens: recording.map?.result.screens.length,
+      };
     } catch (err) {
       await end();
       throw err;

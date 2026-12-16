@@ -1,3 +1,4 @@
+import { navigate } from './navigation.js';
 import { mountAdvisor } from './advisor.js';
 import { latestTests } from './gaps.js';
 import { expand } from './library.js';
@@ -97,6 +98,12 @@ const option = (value, label, enabled = true) =>
   `<option value="${esc(value)}" ${enabled ? '' : 'disabled'}>${esc(label)}${enabled ? '' : ' · setup needed'}</option>`;
 
 function configure() {
+  for (const node of document.querySelectorAll('.visionDestination'))
+    node.textContent = studio.vision
+      ? 'Vision destination · ' + studio.vision
+      : 'Optional · configure PACK_VISION_MODEL on the API server for direct image input.';
+  $('#visionAsk').disabled = $('#routeVision').disabled = !studio.vision;
+
   configureTargets();
   fields.agent.innerHTML = studio.providers
     .map(({ name, model, enabled }) => option(name, model ? `${name} · ${model}` : name, enabled))
@@ -268,6 +275,8 @@ function desktopOptions() {
   if (!recording) $('#runnerState').textContent = selected ? 'Ready to open' : 'Setup required';
   desktopProfileControls(selected?.target);
   const profile = profilesFor(selected?.target).find((item) => item.id === $('#desktopProfile').value);
+  $('#learnOptions').hidden = !selected || !!profile;
+  if ($('#learnOptions').hidden) $('#learnPath').checked = false;
   $('[data-desktop-action="launch"]').title = profile?.mfa
     ? 'A person must complete 2FA in the runner window.'
     : '';
@@ -292,6 +301,14 @@ function controls() {
 function desktopControl(control) {
   const name = esc(control.name || 'Unnamed control');
   const role = esc(control.role || 'control');
+  if (control.controlType && control.enabled !== undefined) {
+    const selector = control.selector;
+    const action = role === 'text' ? 'see' : role === 'input' ? 'fill' : 'click';
+    const key = action === 'see' ? control.name : selector;
+    const disabled = !key || /[|{}\r\n]/.test(key) || !control.enabled;
+    const state = !control.enabled ? 'Disabled' : !key ? 'Needs review' : control.controlType;
+    return `<button class="control" ${disabled ? 'disabled' : `data-record-step="${action} ${esc(key)}"`}><span>${name}</span><small>${esc(state)} ${esc(control.automationId)}</small></button>`;
+  }
   const action = role === 'input' ? 'fill' : role === 'text' ? 'see' : 'click';
   return `<button class="control" data-record-step="${action} ${name}" title="${action} ${name}"><span>${name}</span><small>${role}</small></button>`;
 }
@@ -301,6 +318,13 @@ function clearRecording() {
   recording = undefined;
   recordingProfile = undefined;
   $('#desktopPreview')?.remove();
+  $('#routePanel').hidden = true;
+  $('#routeVision').checked = false;
+  $('#routeLabels').value = $('#routeGoal').value = $('#routeStatus').textContent = '';
+  $('#visionPanel').hidden = true;
+  $('#visionQuestion').value = '';
+  $('#learnPath').checked = false;
+  $('#learnPath').disabled = $('#desktopProfile').disabled = false;
   $('#desktopControls').textContent = 'No active session.';
   $('#desktopSession .muted').textContent = 'Inspect the application before acting.';
   $('#desktopSteps').value = '';
@@ -332,12 +356,22 @@ function renderRecording(state) {
   recording = state.id ? state : recording;
   $('#runnerState').textContent = state.id ? '● Supervised session open' : '○ Runner not started';
   $('#runnerState').classList.toggle('online', Boolean(state.id));
-  $('#recordState').textContent = state.id ? 'Session open' : 'Off';
+  $('#learnPath').disabled = $('#desktopProfile').disabled = !!state.id;
+  $('#routePanel').hidden = !state.learning;
+  $('#visionPanel').hidden = !state.previewId;
+  $('#visionAnswer').textContent = '';
+  $('#visionDraft').hidden = true;
+  $('#recordState').textContent = state.learning
+    ? state.screens + ' views mapped' + (state.backend ? ' · ' + state.backend : '')
+    : state.id
+      ? 'Session open'
+      : 'Off';
   if (Array.isArray(state.controls))
     $('#desktopControls').innerHTML = state.controls.length
       ? state.controls
           .filter(
-            (c, i, all) => all.findIndex((other) => other.name === c.name && other.role === c.role) === i,
+            (c, i, all) =>
+              c.controlType || all.findIndex((other) => other.name === c.name && other.role === c.role) === i,
           )
           .map(desktopControl)
           .join('')
@@ -372,7 +406,13 @@ async function startDesktop() {
   configureTargets();
   fields.target.value = target;
   const profile = $('#desktopProfile').value;
-  const state = await api('record/start', { target, profiles: profile ? [profile] : [] });
+  const learnPath = !$('#learnOptions').hidden && $('#learnPath').checked;
+  const state = await api('record/start', {
+    target,
+    learnPath,
+    sandbox: learnPath,
+    profiles: profile ? [profile] : [],
+  });
   if (location.hash !== '#desktop') {
     await api('record/stop', { id: state.id });
     return;
@@ -394,7 +434,7 @@ async function recordDesktopStep(step) {
 async function finishDesktop() {
   if (!recording?.id) throw new Error('Open a supervised session first.');
   const profile = recordingProfile;
-  const plan = await api('record/stop', { id: recording.id });
+  const plan = await api('record/stop', { id: recording.id, publish: recording.learning });
   clearRecording();
   delivery.reset();
 
@@ -412,6 +452,12 @@ async function finishDesktop() {
   $('#script').value = plan.script;
   prepareReview();
   autosave();
+  if (plan.published) {
+    $('#learnReceipt').hidden = false;
+    $('#learnReceipt').textContent =
+      'Session map saved to Knowledge. Add an independent expectation before running.';
+    $('#intelTarget').dataset.requested = plan.target;
+  }
   $('#evidence').textContent = plan.evidence || 'Guided desktop session';
   location.hash = 'builder';
   step(1);
@@ -448,8 +494,6 @@ function roundTrail(item) {
 }
 
 const guide = $('#guide');
-const search = $('#guideSearch');
-const topics = [...guide.querySelectorAll('details')];
 let intro = true;
 try {
   intro = localStorage.getItem('jca:intro') !== 'done';
@@ -465,34 +509,12 @@ $('#dismiss').onclick = () => {
   setIntro(false);
   render();
 };
-$('#help').onclick = () => {
-  guide.showModal();
-  search.focus();
-};
-$('#closeGuide').onclick = () => guide.close();
 $('#replay').onclick = () => {
   guide.close();
   setIntro(true);
   location.hash = 'workspace';
   $('#welcome').scrollIntoView({ block: 'center' });
 };
-function filterGuide() {
-  const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  let count = 0;
-  for (const topic of topics) {
-    const content = topic.textContent.toLowerCase();
-    topic.hidden = !words.every((word) => content.includes(word));
-    topic.open = words.length ? !topic.hidden : topic === topics[0];
-    if (!topic.hidden) count++;
-  }
-  $('#guideCount').textContent = count
-    ? count + (count === 1 ? ' topic' : ' topics')
-    : 'No matching topics. Try “planner”, “JSON” or “retest”.';
-  guide.scrollTop = 0;
-}
-search.oninput = filterGuide;
-filterGuide();
-
 function workspace(summary) {
   const items = studio.campaigns;
   $('#welcome').hidden = !intro;
@@ -541,6 +563,33 @@ function journal() {
 }
 
 function connections() {
+  const identity = studio.member?.name ? studio.member.name + ' · ' + studio.member.role : 'Local access';
+  $('#management').innerHTML =
+    '<h2>Runner activity</h2><p>' +
+    esc(identity) +
+    ' · ' +
+    (studio.parallel ? 'Independent runner sessions' : 'One session at a time') +
+    '</p>' +
+    list(
+      studio.campaigns
+        .filter((c) => ['testing', 'reporting'].includes(c.status))
+        .map((c) => {
+          const runner = appCatalog().find((a) => a.target === c.target)?.runner || 'Local';
+          return (
+            '<a class="entry" href="#detail/' +
+            esc(c.id) +
+            '">' +
+            esc(runner) +
+            ' · ' +
+            esc(c.name) +
+            ' · ' +
+            (studio.decisions?.some((p) => p.campaign === c.id) ? 'Decision needed' : esc(c.status)) +
+            ' →</a>'
+          );
+        }),
+      'No active campaigns.',
+    );
+
   const row = (name, detail, enabled) =>
     `<div class="entry"><div class="grow"><strong>${esc(name)}</strong><small>${esc(detail)}</small></div>${enabled ? 'Configured' : 'Setup needed'}</div>`;
   const keys = {
@@ -642,14 +691,15 @@ function detail(item) {
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
     ${item.release?.planId?.startsWith('library-') ? '<small>Saved test · ' + esc(item.release.planId) + '</small>' : ''}
-    ${roundTrail(item)}<div id="detailGaps"></div>
+    ${roundTrail(item)}
+    ${studio.pending?.campaign === item.id ? decisionPrompt(studio.pending) : ''}
+    <div id="detailGaps"></div>
     ${decision(item)}
     ${item.testOptions && item.testOptions.browser && appCatalog().find((a) => a.target === item.target)?.kind === 'web' ? `<small>Test conditions · ${[item.testOptions.browser, item.testOptions.locale, item.testOptions.timezone, item.testOptions.network === 'none' ? '' : item.testOptions.network].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
     ${item.knowledge?.requirements?.length ? `<details><summary>Requirements · ${item.knowledge.requirements.filter((r) => r.checks.length).length} of ${item.knowledge.requirements.length} linked</summary><p>Text matches from the approved plan. Inspect the run to verify each outcome.</p>${item.knowledge.requirements.map((r) => `<p><strong>${esc(r.requirement)}</strong><small>${r.checks.map((c) => esc(c.title)).join(' · ') || 'No linked check'}</small></p>`).join('')}</details>` : ''}
     ${item.fixtureReceipt ? `<small>Fixture ${esc(item.fixtureReceipt.namespace)} · ${item.fixtureReceipt.cleaned ? 'Cleaned' : 'Check cleanup'}</small>` : ''}
     ${!['testing', 'reporting'].includes(item.status) && item.deliveries?.some((e) => ['error', 'pending'].includes(e.status)) ? `<article class="card"><h2>Tracker delivery needs review</h2><p>Check the tracker for this campaign and round. Retry only if the issue or comment did not arrive.</p><label><input type="checkbox" id="confirmMissing"> I checked and the delivery is missing</label><button data-action="reconcile">Retry delivery</button></article>` : ''}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
-    ${studio.pending?.campaign === item.id ? decisionPrompt(studio.pending) : ''}
     ${
       item.status === 'auth_required'
         ? `<div class="card auth-blocked"><b>${item.mfaPending?.length ? '2FA REQUIRED' : 'SIGN-IN REQUIRED'}</b><h2>${item.mfaPending?.length ? 'A person needs to complete sign-in' : item.mfaVerified ? '2FA verification is complete' : 'Authentication needs attention'}</h2><p>${item.mfaPending?.length ? 'This saved test is known to require a second factor. Use the runner browser for each identity below. Do not paste a code, push approval, recovery code, or security-key response into QA Buddy.' : item.mfaVerified ? 'Each required identity has been verified. Resume the same round within ten minutes. The saved test will then replay from the beginning.' : 'The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.'}</p>${item.mfaPending?.length ? `<div class="mfa-pending">${item.mfaPending.map((profile) => `<div><strong>${esc(profile)}</strong><small>${studio.authChallenge?.profile === profile && studio.authChallenge.target === item.target ? esc(challengeInstruction(studio.authChallenge)) : 'Open the runner browser and complete the provider prompt.'}</small><button data-action="verify" ${studio.authChallenge ? 'disabled' : ''} data-profile="${esc(profile)}">Open runner and verify 2FA →</button></div>`).join('')}</div>` : ''}<div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume" ${item.mfaPending?.length ? 'disabled title="Complete every 2FA prompt first"' : ''}>Resume round →</button></div></div>`
@@ -716,9 +766,7 @@ async function render() {
     : 'workspace';
   $('#error').hidden = true;
   document.querySelectorAll('main > section').forEach((section) => (section.hidden = section.id !== view));
-  document
-    .querySelectorAll('nav a')
-    .forEach((link) => link.toggleAttribute('aria-current', link.hash === `#${view}`));
+  navigate(view);
   try {
     if (view === 'reports' || view === 'result') {
       const root = $('#' + view);
@@ -770,6 +818,7 @@ async function render() {
     if (request !== version) return;
     const first = !studio;
     studio = data;
+    if (view === 'detail' && data.decisions) studio.pending = data.decisions.find((p) => p.campaign === id);
     if (first) configure();
     if (first && view !== 'library')
       void api('library')
@@ -783,12 +832,17 @@ async function render() {
     if (view === 'intelligence') {
       const { renderIntelligence } = await import('./intelligence.js');
       if (request === version)
-        await renderIntelligence(api, appCatalog(), (item) => {
-          if (openBuilder(item)) {
-            $('#evidence').textContent = 'Mapped guest navigation · operator-supplied expected text';
-            editor.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-        });
+        await renderIntelligence(
+          api,
+          appCatalog(),
+          (item) => {
+            if (openBuilder(item)) {
+              $('#evidence').textContent = 'Mapped guest navigation · operator-supplied expected text';
+              editor.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          },
+          studio.member,
+        );
     }
     if (view === 'library') await loadLibrary();
     if (view === 'connections') connections();
@@ -804,6 +858,13 @@ async function render() {
         ),
         'No runs yet. Start a campaign in Workspace.',
       );
+      $('#runQuery').oninput = () => {
+        const q = $('#runQuery').value.toLowerCase().trim();
+        const entries = [...document.querySelectorAll('#history .entry')];
+        for (const entry of entries) entry.hidden = !entry.textContent.toLowerCase().includes(q);
+        $('#noRuns').hidden = !entries.length || entries.some((entry) => !entry.hidden);
+      };
+      $('#runQuery').oninput();
       $('#flakes').innerHTML = list(
         flakes.map(
           (test) =>
@@ -864,6 +925,11 @@ function autosave() {
   }
 }
 function prepareReview(item) {
+  $('#learnReceipt').hidden = true;
+  const checks = appCatalog().find((a) => a.target === fields.target.value)?.outcomes || [];
+  $('#outcomeTools').hidden = !checks.length;
+  $('#outcomeName').replaceChildren(...checks.map((c) => new Option(c.name + ' · ' + c.type, c.name)));
+  $('#outcomeRef').value = '';
   library = item?.revision ? { id: item.id, revision: item.revision } : undefined;
   $('#testName').value = item?.name || fields.namedItem('name').value;
   $('#parameters').value =
@@ -993,6 +1059,12 @@ function insertSteps(text) {
   editor.dispatchEvent(new Event('input', { bubbles: true }));
   editor.focus();
 }
+$('#insertOutcome').onclick = () => {
+  const ref = $('#outcomeRef').value.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(ref))
+    return showError(Error('Use a synthetic reference such as QA-42.'));
+  insertSteps('outcome ' + $('#outcomeName').value + ' ' + ref);
+};
 $('#insertWorkflow').onclick = () => {
   const item = workflows[$('#workflow').selectedIndex];
   if (item) {
@@ -1153,6 +1225,72 @@ function scheduleAdvisor() {
 $('#builder').addEventListener('input', scheduleAdvisor);
 $('#builder').addEventListener('change', scheduleAdvisor);
 
+$('#mapDesktop').onclick = () => {
+  const kind = appCatalog().find((a) => a.target === $('#intelTarget').value)?.kind;
+  $('[name=surface][value=' + kind + ']').checked = true;
+  desktopOptions();
+  $('#desktopPath').value = $('#intelTarget').value;
+  $('#desktopProfile').value = '';
+  desktopOptions();
+  location.hash = 'desktop';
+};
+$('#runRoute').onclick = async function () {
+  const current = recording;
+  this.disabled = true;
+  $('#routeStatus').textContent = 'Inspecting the current screen…';
+  try {
+    const vision = $('#routeVision').checked;
+    const state = await api('record/navigate', {
+      id: current.id,
+      approved: true,
+      vision,
+      consent: vision,
+      goal: $('#routeGoal').value.trim(),
+      labels: $('#routeLabels')
+        .value.split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
+    if (recording !== current) return;
+    renderRecording(state);
+    $('#routeStatus').textContent = state.guidance;
+  } catch (e) {
+    $('#routeStatus').textContent = e.message;
+  } finally {
+    this.disabled = false;
+    $('#routeVision').checked = false;
+  }
+};
+$('#visionAsk').onclick = async function () {
+  const current = recording;
+  this.disabled = true;
+  $('#visionAnswer').textContent = 'Reading this preview…';
+  $('#visionDraft').hidden = true;
+  try {
+    const result = await api('record/interpret', {
+      id: current.id,
+      previewId: current.previewId,
+      consent: true,
+      question: $('#visionQuestion').value,
+    });
+    if (recording !== current) return;
+    $('#visionAnswer').textContent =
+      (result.ocr ? 'Image + OCR' : 'Direct image') +
+      ' · ' +
+      result.answer +
+      (result.selector ? ' · Suggested click ' + result.selector : '');
+    $('#visionDraft').hidden = !result.selector;
+    $('#visionDraft').onclick = () => {
+      if (current !== recording) return;
+      $('#desktopAction').value = 'click ' + result.selector;
+      $('#desktopAction').focus();
+    };
+  } catch (e) {
+    if (recording === current) $('#visionAnswer').textContent = e.message;
+  } finally {
+    this.disabled = false;
+  }
+};
 $('#desktopPath').onchange = desktopOptions;
 $('#desktopProfile').onchange = desktopOptions;
 setup.onchange = delivery.onchange = controls;
@@ -1464,6 +1602,10 @@ document.addEventListener('click', async (event) => {
   }
 });
 window.onhashchange = () => {
+  if (location.hash.startsWith('#detail/')) {
+    detail.last = undefined;
+    $('#detail').textContent = 'Loading campaign…';
+  }
   advisor.update(null);
   reportContext = null;
   if (location.hash !== '#desktop') abandon();

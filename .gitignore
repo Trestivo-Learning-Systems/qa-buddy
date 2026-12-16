@@ -25,3 +25,6 @@ playwright/.auth/
 storageState.json
 auth-state/
 credentials.json
+
+tests/windows/Fixture/bin/
+tests/windows/Fixture/obj/
