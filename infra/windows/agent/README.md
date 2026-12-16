@@ -34,20 +34,19 @@ the visible UI Automation name exactly or use a unique `@id:AutomationId` select
 {"op":"snapshot"}
 {"op":"click","name":"Sign in"}
 {"op":"fill","name":"Search","value":"sample record"}
-{"op":"enter","name":"Search"}
 {"op":"screenshot","path":"C:\\build\\artifacts\\desktop-evidence\\after-search.png"}
 {"op":"close"}
 ```
 
 Use `"backend":"uia2"` in the local Windows app catalog entry or launch message for a legacy client. The default is `uia3`. Republish the helper and restart the runner when upgrading.
 
-`snapshot` reads the launched process’s foreground window, including same-process dialogs, and returns `text`, backend, window identity, truncation state and up to 200 visible controls with name, role, controlType, automationId, enabled and selector. Password controls are omitted. Ambiguous names need unique IDs. Activation uses Invoke, SelectionItem, Toggle or ExpandCollapse. Unsupported controls need review. Roles are
-`button`, `input`, or `text`. `point` clicks relative to the launched window and
-is bounded by its current rectangle. The agent has no global keyboard or mouse
-event recording capability. Input, point clicks and screenshots require the
-launched application to be the active foreground process. `fill` uses UIA's
-value pattern only and refuses password controls; it never simulates arbitrary
-typing.
+The runner tags every command with an increasing `requestId`. The helper echoes that number and `op`. Direct untagged commands remain available for diagnostics. Use one UTF-8 JSON object per line. A damaged or mismatched reply invalidates the entire session. Child output is drained separately. Only the protocol writer can send managed responses to stdout.
+
+A direct launch waits up to 12 seconds for a stable usable window. The runner provides an outer 25-second call timeout for stuck providers. For interruptible discovery send `poll: true` on launch, then repeat `discover` until `pending` is false. If the reply offers numbered windows, focus one of them on the guest and send its active number in `choice`. Choices expire after 60 seconds from launch. A changed or foreign window cannot be selected by title. Send `close` to stop. The agent retains a handle to its disposable process and assigns it to a kill-on-close job. Descendants are excluded. An unverified cleanup result requires a desktop check.
+
+`snapshot` establishes a fresh view of an eligible foreground window. `inspect` checks the pinned view without changing the selected handle. Responses include backend, elapsed time, candidate count, cleanup status, structural identity, session-local window token and up to 200 visible controls. Password controls and foreign subtrees are excluded. Prefer unique AutomationIds. Partial coverage marks inaccessible or custom areas. Do not infer embedded application state from the host shell.
+
+`click` uses Invoke, SelectionItem, Toggle or ExpandCollapse. `fill` requires a non-password Value pattern. `point` requires one enabled accessible button in the window at the given coordinates. `screenshot` uses window rendering without a desktop fallback. Global mouse clicks and simulated Return are unsupported. Restore foreground focus on the active, unlocked desktop and request a fresh snapshot after any mismatch.
 
 The agent rejects unknown commands, non-absolute executable paths, paths outside
 `QA_BUDDY_DESKTOP_ALLOWLIST`, duplicate names, and screenshot paths outside

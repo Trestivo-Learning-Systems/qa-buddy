@@ -8,7 +8,7 @@ const risk =
 
 // Persist action labels and structural metadata only. Old agents without selector
 // provenance can show evidence but cannot supply a reusable navigation identity.
-export function screenOf({ controls, backend, truncated, windowIdentity }, kind = 'windows') {
+export function screenOf({ controls, backend, truncated, windowIdentity, partial }, kind = 'windows') {
   truncated = truncated || controls.length > 200;
   if (kind !== 'windows') {
     controls = controls.map((c) => ({ ...c, enabled: c.enabled !== false, selector: c.name }));
@@ -32,14 +32,21 @@ export function screenOf({ controls, backend, truncated, windowIdentity }, kind 
     };
   });
   const provider = ['uia2', 'uia3', 'macos', 'electron', 'web'].includes(backend) ? backend : 'legacy';
-  const context = controls.filter((c) => c.role === 'text').map((c) => c.name);
-  const hash = digest([provider, !!truncated, windowIdentity, context, items]);
+  const windows = kind === 'windows';
+  const context = windows ? [] : controls.filter((c) => c.role === 'text').map((c) => c.name);
+  const structure = windows
+    ? items.map((c) => [c.controlType, c.role, c.automationId, c.enabled, c.automationId ? '' : c.selector])
+    : items;
+  const hash = windows
+    ? digest([provider, !!truncated, windowIdentity, structure, !!partial])
+    : digest([provider, !!truncated, windowIdentity, context, items]);
   return {
     path: 'Window ' + hash.slice(0, 10),
     heading: (kind === 'windows' ? 'FlaUI · ' : '') + provider.toUpperCase(),
     digest: hash,
     controls: items,
     truncated: !!truncated,
+    partial: !!partial,
     provider,
   };
 }
@@ -51,21 +58,37 @@ function available(screen) {
       screen.controls.filter((other) => other.selector === c.selector).length === 1,
   );
 }
+function byKey(screen, key) {
+  const matches = available(screen).filter(
+    (c) => c.selector === key || (key.startsWith('@id:') ? key.slice(4) === c.automationId : c.name === key),
+  );
+  if (matches.length !== 1) return;
+  if (
+    screen.controls.filter((c) => (key.startsWith('@id:') ? c.automationId === key.slice(4) : c.name === key))
+      .length !== 1
+  )
+    return;
+  return matches[0];
+}
+
 export function sessionMap(kind) {
   const screens = [],
     edges = [],
     boundaries = [];
   let previous,
+    token,
     journey = [];
   function observe(snapshot, step) {
     const current = screenOf(snapshot, kind);
     if (previous && !step && previous.digest !== current.digest) journey = null;
     if (previous && step) {
-      const action = available(previous).find((c) => 'click ' + c.selector === step);
-      if (!action || previous.truncated || current.truncated) journey = null;
+      const complete = !previous.truncated && !current.truncated && !previous.partial && !current.partial;
+      const verified = kind !== 'windows' || (complete && previous.digest !== current.digest);
+      const action = verified && step.startsWith('click ') && byKey(previous, step.slice(6));
+      if (!action || !complete) journey = null;
       else if (journey) journey = [...journey, action.selector];
       if (action) edges.push({ from: previous.path, to: current.path, label: action.selector });
-      else if (previous.path !== current.path)
+      else if (previous.path !== current.path || (kind === 'windows' && step.startsWith('click ')))
         boundaries.push({
           from: previous.path,
           label: current.path,
@@ -74,6 +97,11 @@ export function sessionMap(kind) {
     }
     if (!screens.some((s) => s.digest === current.digest)) {
       screens.push({ ...current, journey });
+      if (current.partial)
+        boundaries.push({
+          from: current.path,
+          reason: 'Partial coverage. Embedded, custom or foreign content needs review.',
+        });
       if (current.truncated || !available(current).length || current.provider === 'legacy')
         boundaries.push({
           from: current.path,
@@ -89,8 +117,15 @@ export function sessionMap(kind) {
         });
     }
     previous = current;
+    token = snapshot.windowToken;
   }
-  return { observe, result: { native: true, surface: kind, screens, edges, boundaries } };
+  function verify(snapshot) {
+    requireValid(
+      previous?.digest === screenOf(snapshot, kind).digest && snapshot.windowToken === token,
+      'The reviewed window changed. Refresh and review before acting.',
+    );
+  }
+  return { observe, verify, result: { native: true, surface: kind, screens, edges, boundaries } };
 }
 export function combineMaps(scans) {
   if (!scans.length) return;
@@ -124,19 +159,12 @@ export function combineMaps(scans) {
 }
 
 export async function windowsDecision(driver, step, protectedSession = false) {
-  const screen = screenOf(await driver.snapshot());
+  const snapshot = await driver.snapshot();
+  const screen = screenOf(snapshot);
   const buttons = available(screen);
   const explicit = step.startsWith('choose ');
   const requested = explicit ? step.slice(7).split(' / ') : [step.slice(6)];
-  const candidates = requested.map((key) =>
-    buttons.find(
-      (c) =>
-        c.selector === key ||
-        (key.startsWith('@id:') &&
-          key.slice(4) === c.automationId &&
-          screen.controls.filter((other) => other.automationId === c.automationId).length === 1),
-    ),
-  );
+  const candidates = requested.map((key) => byKey(screen, key));
   if (!explicit && candidates[0]) return null;
   if (explicit)
     requireValid(
@@ -151,6 +179,9 @@ export async function windowsDecision(driver, step, protectedSession = false) {
     !risk.test(step) &&
     !protectedSession &&
     !screen.truncated &&
+    !screen.partial &&
+    !!snapshot.windowIdentity &&
+    !!snapshot.windowToken &&
     screen.provider !== 'legacy' &&
     options.every(
       (c) =>
@@ -167,13 +198,26 @@ export async function windowsDecision(driver, step, protectedSession = false) {
       : 'Windows control unavailable. Select a correction or abort.',
     async perform(index) {
       requireValid(Number.isInteger(index) && choices[index], 'Choose an enabled control.');
+      const live = await driver.snapshot(true);
+      const updated = screenOf(live);
       requireValid(
-        screenOf(await driver.snapshot()).digest === screen.digest,
+        live.windowToken === snapshot.windowToken &&
+          updated.digest === screen.digest &&
+          byKey(updated, choices[index])?.name === options[index].name,
         'Windows controls changed. Inspect the screen again.',
       );
       await driver.step('click ' + choices[index]);
     },
   };
+}
+
+export async function verifyTransition(driver, snapshot) {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const after = await driver.snapshot(true);
+  requireValid(
+    snapshot.windowToken === after.windowToken && screenOf(snapshot).digest === screenOf(after).digest,
+    'Unstable result. No transition learned.',
+  );
 }
 
 // Each hop is a click approved by label, never a coordinate generated by a model.
@@ -195,14 +239,16 @@ export async function navigateRoute({ driver, kind, labels, goal, vision, observ
   for (;;) {
     const snapshot = await driver.snapshot();
     const screen = screenOf(snapshot, kind);
+    if (kind === 'windows') observe(snapshot);
     if (snapshot.text?.includes(goal)) return 'Goal text found. Add an assertion in Review.';
     if (!remaining.length) return 'Route finished. Verify the result before continuing.';
-    if (screen.truncated || seen.has(screen.digest))
+    if (screen.truncated || screen.partial || seen.has(screen.digest))
       return 'Stopped at an incomplete or repeated screen. Inspect the current view.';
     seen.add(screen.digest);
-    const choices = available(screen)
-      .filter((c) => remaining.includes(c.selector) && !risk.test(c.name + ' ' + c.automationId))
-      .map((c) => c.selector);
+    const choices = remaining.filter((key) => {
+      const c = byKey(screen, key);
+      return c && !risk.test(c.name + ' ' + c.automationId);
+    });
     if (!choices.length) return 'Stopped. No unique approved control is available.';
     let next = choices[0];
     if (vision) {
@@ -220,12 +266,20 @@ export async function navigateRoute({ driver, kind, labels, goal, vision, observ
       next = advice.selector;
     } else if (choices.length > 1)
       return 'Multiple approved actions are possible. Choose the next one yourself.';
-    if (screenOf(await driver.snapshot(), kind).digest !== screen.digest)
+    const live = await driver.snapshot(kind === 'windows');
+    const updated = screenOf(live, kind);
+    if (
+      updated.digest !== screen.digest ||
+      snapshot.windowToken !== live.windowToken ||
+      byKey(updated, next)?.selector !== byKey(screen, next)?.selector
+    )
       return 'Screen changed. Refresh controls before continuing.';
-    const step = 'click ' + next;
+    const step = 'click ' + byKey(screen, next).selector;
     await driver.step(step);
     steps.push(step);
     remaining.splice(remaining.indexOf(next), 1);
-    observe(await driver.snapshot(), step);
+    const after = await driver.snapshot();
+    if (kind === 'windows') await verifyTransition(driver, after);
+    observe(after, step);
   }
 }

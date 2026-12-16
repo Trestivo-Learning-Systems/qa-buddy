@@ -28,9 +28,22 @@ async function close() {
   clearTimeout(timer);
   const old = lease;
   lease = null;
-  await old?.session.close();
+  return old?.session.close();
 }
-async function dispatch({ op, id, kind, mobile, execution, step, profile, profileMethod, verify, mfa }) {
+async function dispatch({
+  op,
+  id,
+  kind,
+  mobile,
+  execution,
+  step,
+  profile,
+  profileMethod,
+  verify,
+  mfa,
+  discovery,
+  choice,
+}) {
   if (op === 'forget') {
     requireValid(!lease, 'Runner is busy.', 409);
     const app = apps.find((entry) => entry.id === id && entry.kind === kind);
@@ -55,6 +68,7 @@ async function dispatch({ op, id, kind, mobile, execution, step, profile, profil
     const session = await openSession(app, {
       execution,
       mobile: mobile === true,
+      discovery: discovery === true,
       profile,
       verify: verify === true,
       mfa: mfa === true,
@@ -66,6 +80,15 @@ async function dispatch({ op, id, kind, mobile, execution, step, profile, profil
   requireValid(lease && lease.id === id, 'Session expired.', 409);
   const { session, app } = lease;
   switch (op) {
+    case 'discover':
+      requireValid(
+        session.discover && (choice == null || Number.isInteger(choice)),
+        'Restart with a current Windows runner.',
+      );
+      return session.discover(choice);
+    case 'inspect':
+      requireValid(app.kind === 'windows', 'Unsupported native probe.');
+      return session.snapshot(true);
     case 'snapshot':
       return session.snapshot();
     case 'step':
@@ -78,8 +101,7 @@ async function dispatch({ op, id, kind, mobile, execution, step, profile, profil
     case 'screenshot':
       return { image: (await session.screenshot()).toString('base64') };
     case 'close':
-      await close();
-      return {};
+      return (await close()) || {};
     default:
       requireValid(false, 'Unknown runner command.');
   }
@@ -117,7 +139,7 @@ async function execute({ path, id, input }) {
         timer = setTimeout(async () => {
           busy = true;
           try {
-            await close();
+            await close().catch(() => {});
           } finally {
             busy = false;
           }

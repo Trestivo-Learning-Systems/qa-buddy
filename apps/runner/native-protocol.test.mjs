@@ -1,0 +1,70 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { JsonLineAgent } from './engine.mjs';
+
+function helper(t, reply, options = { kind: 'windows', backend: 'uia2' }) {
+  const code = `
+    const lines = require('node:readline').createInterface({input: process.stdin});
+    lines.on('line', (line) => {
+      const {op, requestId} = JSON.parse(line);
+      const message = {op, requestId, ok:true, cleanup: 'closed'};
+      const send = (value) => console.log(JSON.stringify(value));
+      if (op === 'close') return send(message);
+      ${reply}
+    });
+  `;
+  const agent = new JsonLineAgent(process.execPath, ['-e', code], options);
+  t.after(() => agent.child.kill());
+  return agent;
+}
+
+test('blank lines, UTF-8 fragments, stderr and ordinary command errors preserve alignment', async (t) => {
+  const agent = helper(
+    t,
+    String.raw`
+    console.error('A diagnostic is not a response');
+    process.stdout.write(' \r\n\n');
+    const bytes = Buffer.from(JSON.stringify({...message, ok: requestId !== 1, error: 'Missing ID', text:'✓'}) + '\r\n');
+    const cut = bytes.indexOf(0xe2) + 1;
+    process.stdout.write(bytes.subarray(0,cut));
+    setTimeout(() => process.stdout.write(bytes.subarray(cut)), 15);
+  `,
+  );
+  await assert.rejects(agent.call({ op: 'click' }), /Missing ID.*uia2.*click #1/);
+  assert.equal((await agent.call({ op: 'readiness' })).text, '✓');
+  assert.equal((await agent.close()).requestId, 3);
+});
+
+for (const [name, reply, expected] of [
+  ['client chatter', 'console.log("A PRIVATE diagnostic"); send(message)', /invalid JSON/],
+  ['malformed JSON', 'console.log("{PRIVATE")', /invalid JSON/],
+  ['incomplete result', 'send(message)', /Incomplete/],
+  ['wrong sequence', 'send({...message, requestId: requestId-1})', /Mismatched/],
+  ['wrong operation', 'send({...message, op:"click"})', /Mismatched/],
+  ['invalid shape', 'send({...message, ok:"true"})', /Invalid response/],
+  ['crash', 'console.error("PRIVATE");process.exit(7)', /exited/],
+]) {
+  test(name + ' poisons queued and future replies without leaking payloads', async (t) => {
+    const agent = helper(t, reply);
+    const failures = await Promise.allSettled([agent.call({ op: 'snapshot' }), agent.call({ op: 'click' })]);
+    for (const { reason } of failures) {
+      assert.match(reason.message, expected);
+      assert.match(reason.message, /uia2.*snapshot #1.*cleanup unverified/);
+      assert.doesNotMatch(reason.message, /PRIVATE/);
+    }
+    await assert.rejects(agent.call({ op: 'readiness' }), expected);
+  });
+}
+test('a timed out response cannot satisfy another request, fresh sessions can retry', async (t) => {
+  const slow = helper(t, 'setTimeout(() => send(message), 2000)', { kind: 'windows', timeout: 150 });
+  await assert.rejects(slow.call({ op: 'launch' }), /timed out.*launch #1/);
+  await assert.rejects(slow.call({ op: 'click' }), /timed out.*launch #1/);
+  const retry = helper(t, 'send(message)');
+  await retry.call({ op: 'readiness' });
+  await retry.close();
+});
+test('macOS keeps its untagged protocol', async (t) => {
+  const mac = helper(t, 'send({ok: requestId == null})', { kind: 'macos' });
+  await mac.call({ op: 'readiness' });
+  await mac.close();
+});

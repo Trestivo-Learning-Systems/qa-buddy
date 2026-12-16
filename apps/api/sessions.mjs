@@ -1,7 +1,7 @@
 import { outbound, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { loadOutcomes } from './outcomes.mjs';
 import { interpretScreen } from './screen-advice.mjs';
-import { windowsDecision, sessionMap, navigateRoute, screenOf } from './navigation.mjs';
+import { windowsDecision, sessionMap, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
@@ -272,7 +272,8 @@ async function remote(app, options) {
   const { id } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
   return {
     step: (step) => request({ op: 'step', id, step }),
-    snapshot: () => request({ op: 'snapshot', id }),
+    snapshot: (pinned = false) => request({ op: pinned ? 'inspect' : 'snapshot', id }),
+    ...(options.discovery ? { discover: (choice) => request({ op: 'discover', id, choice }) } : {}),
     checkLayout: () => request({ op: 'checkLayout', id }),
     screenshot: async () => Buffer.from((await request({ op: 'screenshot', id })).image, 'base64'),
     close: () => request({ op: 'close', id }),
@@ -292,6 +293,7 @@ export async function session(
   profile,
   verify = false,
   testOptions = {},
+  discovery = false,
 ) {
   const app = lookup(target);
   if (app.public.remote)
@@ -339,6 +341,7 @@ export async function session(
       verify,
       onChallenge,
       mfa: !!info?.mfa,
+      discovery,
       testOptions: normalizeTestOptions(testOptions),
     };
     const driver = app.public.remote
@@ -358,14 +361,14 @@ export async function session(
         ? { inspectDecision: (step) => guarded(() => windowsDecision(driver, step, !!profile)) }
         : {}),
       step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
-      snapshot: () => guarded(() => driver.snapshot()),
+      snapshot: (pinned = false) => guarded(() => driver.snapshot(pinned)),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
       quality: (options) => guarded(() => driver.quality?.(options)),
       close: async () => {
         if (closed) return;
         closed = true;
         try {
-          await driver.close();
+          return await driver.close();
         } finally {
           active.delete(slot);
         }
@@ -476,8 +479,63 @@ async function end() {
   clearTimeout(timer);
   const current = recording;
   recording = null;
-  await current?.driver.close();
+  return current?.driver.close();
 }
+// The UI holds an unpredictable capability for this one opening. Long polls are
+// avoided so Stop can be delivered between probes, including on outbound runners.
+const discovering = new Map();
+export function discoveryControl({ discoveryId, target, stop, choice }) {
+  const run = discovering.get(discoveryId);
+  requireValid(run && run.target === target, 'Discovery is no longer running.', 409);
+  if (stop === true) run.stop = true;
+  if (choice != null) {
+    requireValid(
+      run.choices?.some((c) => c.number === choice),
+      'Select an offered window.',
+    );
+    run.choice = choice;
+  }
+  return { choices: run.choices, backend: run.backend, candidates: run.candidates, elapsedMs: run.elapsedMs };
+}
+
+export async function openingSession(target, discoveryId, profile) {
+  if (lookup(target).kind !== 'windows' || profile || !discoveryId)
+    return session(target, 'unattended', false, profile);
+  requireValid(
+    typeof discoveryId === 'string' && /^[a-f0-9-]{36}$/.test(discoveryId) && !discovering.has(discoveryId),
+    'Invalid discovery ID.',
+  );
+  const run = { target };
+  discovering.set(discoveryId, run);
+  let driver;
+  try {
+    driver = await session(target, 'unattended', false, undefined, false, {}, true);
+    const until = Date.now() + 65000;
+    while (!run.stop && Date.now() < until) {
+      const choice = run.choice;
+      delete run.choice;
+      const status = await driver.discover(choice);
+      if (run.stop) break;
+      run.choices = status.choices?.map(({ number, active }) => ({ number, active }));
+      run.backend = status.backend;
+      run.candidates = status.candidates;
+      run.elapsedMs = status.elapsedMs;
+      if (status.pending === false) return driver;
+      requireValid(status.pending === true, 'Update the Windows runner before inspection.');
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    throw Error(run.stop ? 'Windows discovery stopped.' : 'Windows discovery timed out.');
+  } catch (error) {
+    if (driver) {
+      const result = await driver.close();
+      if (result?.cleanup === 'closed') error.message += ' Disposable instance closed.';
+    }
+    throw error;
+  } finally {
+    discovering.delete(discoveryId);
+  }
+}
+
 export async function record(action, input) {
   requireValid(!busy, 'Wait for the current step.', 409);
   busy = true;
@@ -491,9 +549,10 @@ export async function record(action, input) {
         !learn || (!profiles.length && input.sandbox === true),
         'Learning requires a disposable guest session.',
       );
-      const driver = await session(input.target, 'unattended', false, profiles[0]);
+      const driver = await openingSession(input.target, input.discoveryId, profiles[0]);
       recording = {
         driver,
+        learningRequested: learn,
         map: learn ? sessionMap(lookup(input.target).kind) : null,
         profile: profiles[0],
         target: input.target,
@@ -516,8 +575,14 @@ export async function record(action, input) {
     if (action === 'stop') {
       const inventory = input.publish === true && recording.map?.result;
       const text = recording.text || '';
-      await end();
-      return { script: steps.join(' | '), evidence: text, ...(inventory ? { inventory, target } : {}) };
+      const closed = await end();
+      if (inventory?.surface === 'windows')
+        requireValid(closed?.cleanup === 'closed', 'Windows cleanup unverified. Inventory discarded.');
+      return {
+        script: steps.join(' | '),
+        evidence: lookup(target).kind === 'windows' ? '' : text,
+        ...(inventory ? { inventory, target } : {}),
+      };
     }
     let guidance;
     if (action === 'navigate') {
@@ -540,6 +605,7 @@ export async function record(action, input) {
           interpret: interpretScreen,
         });
       } catch (e) {
+        if (lookup(target).kind === 'windows') recording.map = null;
         guidance = 'Stopped for review. ' + e.message;
       }
     }
@@ -551,23 +617,30 @@ export async function record(action, input) {
         steps.length < 23 || (steps.length === 23 && assertion.test(step)),
         'Finish with an assertion within 24 steps.',
       );
+      if (recording.map && lookup(target).kind === 'windows')
+        recording.map.verify(await driver.snapshot(true));
       await driver.step(step);
       steps.push(step);
     }
     try {
-      const snapshot = await driver.snapshot();
+      const windows = lookup(target).kind === 'windows';
+      const snapshot = await driver.snapshot(windows && action === 'start' && !recording.profile);
       const { text, controls } = snapshot;
+      if (windows && recording.map && action === 'step' && input.step !== 'snapshot') {
+        await verifyTransition(driver, snapshot);
+      }
       recording.map?.observe(
         snapshot,
         action === 'step' && input.step !== 'snapshot' ? input.step : undefined,
       );
       recording.text = text.slice(0, 16000);
-      const image = recording.profile
-        ? null
-        : await driver
-            .screenshot()
-            .then((png) => png.toString('base64'))
-            .catch(() => null);
+      const image =
+        recording.profile || (windows && recording.learningRequested)
+          ? null
+          : await driver
+              .screenshot()
+              .then((png) => png.toString('base64'))
+              .catch(() => null);
       recording.preview = image
         ? { image, controls: screenOf(snapshot, lookup(target).kind).controls, previewId: randomUUID() }
         : null;
@@ -580,6 +653,7 @@ export async function record(action, input) {
         controls: controls.slice(0, 200),
         image,
         backend: snapshot.backend,
+        partial: snapshot.partial || snapshot.truncated,
         learning: !!recording.map,
         screens: recording.map?.result.screens.length,
       };
@@ -588,6 +662,10 @@ export async function record(action, input) {
       throw err;
     }
   } catch (error) {
+    if (recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
+      recording.map = null;
+      error.message += ' Learning stopped. This session will not publish a map.';
+    }
     if (error.authRequired && recording) await end();
     throw error;
   } finally {

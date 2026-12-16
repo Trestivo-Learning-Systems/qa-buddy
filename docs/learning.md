@@ -18,7 +18,15 @@ Start with the normal [local setup](../README.md). The bundled demo, Local plann
 | Windows | FlaUI UIA3 by default, optional UIA2 for older clients, control types, IDs, enabled state and foreground window identity | Named controls, unique AutomationIds, guarded decisions and recorded transitions |
 | macOS | Accessibility labels and roles | Named controls in a launched application. Duplicate labels require review. |
 
-Use a disposable guest session and synthetic data. Choose **Inspect opening window** to launch, inventory and close an application without issuing input. Choose **Record a path** for a longer workflow. In Desktop select **Learn this path**, open a supervised session and inspect the controls. Actions issued here run immediately. Finish with **Finish & review** to publish the map. Leaving Desktop discards the unpublished map. A session expires after five idle minutes.
+Use a disposable guest session and synthetic data. Choose **Inspect opening window** to launch, inventory and close an application without issuing input. Choose **Record a path** for a longer workflow. In Desktop select **Learn this path**, open a supervised session and inspect the controls. Actions issued here run immediately. Use **Finish & review** to complete the path. Windows offers a separate review before sharing. Leaving Desktop discards the unpublished map. A session expires after five idle minutes.
+
+### Windows opening windows and review
+
+Use the complete updated runner with the matching dashboard and API. The approved executable must start a new instance on the unlocked interactive desktop. Keep it in front. Discovery waits for stable, enabled content and can start with a blocking dialog. If several windows qualify, focus the intended window on the runner and choose its active number in QA Buddy. Titles and screenshots are omitted from this prompt. **Stop discovery** cancels the opening and reports cleanup. If cleanup is unverified, check the disposable desktop before retrying. Never close an unrelated window.
+
+**Inspect opening window** issues no test action. A successful inspection closes the client and opens a five-minute preview. Check IDs, action labels, partial coverage and any change from the previous inventory. Choose **Share reviewed map** or **Discard**. A manager can remove a published observation from current coverage under **Windows inventories → Revoke inventory**. The audit history remains. Decision defaults are a separate control under **Decision memory**.
+
+The Windows fingerprint covers machine, application path and version, backend, window class, control structure and stable IDs. Changing text, window position or a caption on a stable ID should not require relearning. A changed identity requires review. A failed step invalidates that recording's map. Repeated screens, partial views and actions with no verified destination cannot establish a new route. Use an independent assertion for the business result. An embedded browser, custom grid or toolbar can expose only part of the application. Test the underlying web workflow as its own approved target if needed.
 
 The shared map merges equivalent control snapshots for the application. It stores action labels, IDs, structural metadata and transitions. It excludes raw screen images, text-field values and OCR output. Labels and IDs can themselves contain sensitive information. Normal test scripts and failure evidence have separate storage. A guest session means no QA Buddy profile was selected. Use a clean OS account because some clients sign in automatically.
 
@@ -79,7 +87,7 @@ Use a fresh reference tied to the transaction. Managed fixtures can use `{{caseI
 
 For project-specific libraries, groups, Microsoft sign-in and an HTTPS endpoint, follow the [central server guide](central.md). The following file-based option shares one workspace.
 
-Use one API process and one PostgreSQL database for the team. Keep the dashboard and runner services bound to loopback. Use private authenticated tunnels for colleagues and separate loopback tunnels to [remote runners](desktop.md). Back up the database and artifact directories. Earlier file-based learning journals are read when no shared record exists and imported on the next write. Concurrent journal revisions are checked before saving. Refresh if another engineer saved first.
+Use the [team server](central.md) for project-scoped libraries and [outbound HTTPS](pairing.md) for remote runners. A single local API can also use a loopback tunnel. Back up the database and artifact directories. Earlier file-based learning journals are read when no shared record exists and imported on the next write. Concurrent journal revisions are checked before saving. Refresh if another engineer saved first.
 
 Under **Knowledge → Contribute to shared knowledge**, attach a note to the app or a workflow. The handbook separates observed behavior, approved business rules, expected test outcomes and unverified team notes. Local names are self-reported.
 

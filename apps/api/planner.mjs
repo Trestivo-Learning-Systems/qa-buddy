@@ -479,7 +479,7 @@ export async function execute({
           error = {
             message: step + ' — ' + (profile ? 'Signed-in check failed.' : cause.message.split('\n')[0]),
           };
-          if (!profile) artifacts = await capture(driver).catch(() => []);
+          if (!profile && app.kind !== 'windows') artifacts = await capture(driver).catch(() => []);
         } finally {
           await driver.close();
         }

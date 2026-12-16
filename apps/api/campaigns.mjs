@@ -1,3 +1,4 @@
+import { previewWindowsMap } from './intelligence.mjs';
 import { visionDestination } from './screen-advice.mjs';
 import { interventionLog, logEvent } from './interventions.mjs';
 import { healingStore } from './healing.mjs';
@@ -438,9 +439,13 @@ export async function campaigns(method, path, input, authorization) {
       );
     const result = await record(path.split('/').at(-1), input);
     if (result.inventory) {
-      await logEvent(result.target, 'scan', result.inventory);
+      if (result.inventory.surface === 'windows') {
+        result.preview = await previewWindowsMap(result.target, result.inventory);
+      } else {
+        await logEvent(result.target, 'scan', result.inventory);
+        result.published = true;
+      }
       delete result.inventory;
-      result.published = true;
     }
     return result;
   }

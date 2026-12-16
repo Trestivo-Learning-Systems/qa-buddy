@@ -1,250 +1,320 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
-using FlaUI.Core.Capturing;
 using FlaUI.Core.Definitions;
-using FlaUI.Core.Input;
 using FlaUI.UIA3;
 using FlaUI.UIA2;
+using Candidate = OwnedDesktop.Candidate;
 
-// A local stdin/stdout boundary lets a runner supervise this process without opening a network port.
-// It automates only the application it launches; it deliberately has no global keyboard or desktop hooks.
+// Only this writer owns stdout. Neither library diagnostics nor client logs are replies.
+Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
+var protocol = Console.Out;
+Console.SetOut(TextWriter.Null);
 using var agent = new DesktopAgent();
-var options = new JsonSerializerOptions
-{
-    PropertyNameCaseInsensitive = true,
-    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-};
-options.Converters.Add(new JsonStringEnumConverter());
-
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 string? line;
 while ((line = Console.ReadLine()) is not null)
 {
+    if (string.IsNullOrWhiteSpace(line)) continue;
     Response response;
+    Command? command = null;
     try
     {
-        var command = JsonSerializer.Deserialize<Command>(line, options)
-                      ?? throw new InvalidOperationException("JSON command required.");
+        command = JsonSerializer.Deserialize<Command>(line, options) ?? throw new Refusal("JSON command required.");
         response = await agent.Handle(command);
     }
     catch (Exception error)
     {
-        response = Response.Fail(error.Message);
+        response = agent.Failure(command?.Op, error);
     }
-    Console.WriteLine(JsonSerializer.Serialize(response, options));
-    Console.Out.Flush();
+    protocol.WriteLine(JsonSerializer.Serialize(response with
+    {
+        RequestId = command?.RequestId, Op = command?.Op, Backend = agent.Backend,
+        Candidates = agent.Count, ElapsedMs = agent.Elapsed, Cleanup = agent.Cleanup
+    }, options));
+    protocol.Flush();
 }
 
 sealed class DesktopAgent : IDisposable
 {
-    private AutomationBase? _automation;
-    private string _backend = "uia3";
-    private FlaUI.Core.Application? _application;
-    private Window? _window;
+    private AutomationBase? automation;
+    private OwnedDesktop? instance;
+    private OwnedDesktop App => instance ?? throw new Refusal("Launch an allowed application first.");
+    private readonly Stopwatch clock = new();
+    private Candidate? pin, stable, chosen;
+    private Candidate[] offered = [], selectedGroup = [];
+    private string appIdentity = "", stage = "", shape = "";
+    private long since;
+    private bool opening, partial;
+    public string Backend { get; private set; } = "uia3";
+    public int Count => instance?.Count ?? lastCount;
+    private int lastCount;
+    public long Elapsed => clock.ElapsedMilliseconds;
+    public string Cleanup { get; private set; } = "none";
 
     public async Task<Response> Handle(Command command)
     {
-        return command.Op?.Trim().ToLowerInvariant() switch
+        switch (command.Op)
         {
-            "readiness" => Readiness(command.Path),
-            "launch" => await Launch(command.Path, command.Backend),
-            "snapshot" => Snapshot(),
-            "click" => Click(command.Name),
-            "fill" => Fill(command.Name, command.Value),
-            "enter" => Enter(command.Name),
-            "screenshot" => Screenshot(command.Path),
-            "point" => Point(command.X, command.Y),
-            "close" => Close(),
-            _ => Response.Fail("Unsupported op. Use launch, snapshot, click, fill, enter, screenshot, point, or close."),
-        };
-    }
-
-    private static Response Readiness(string? path)
-    {
-        RequireAllowedExecutable(path);
-        if (!Environment.UserInteractive) return Response.Fail("An interactive desktop is required.");
-        var desktop = OpenInputDesktop(0, false, 0x0100);
-        if (desktop == IntPtr.Zero) return Response.Fail("The input desktop is unavailable.");
-        CloseDesktop(desktop);
-        return Response.Success();
-    }
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
-
-    [DllImport("user32.dll")]
-    private static extern bool CloseDesktop(IntPtr desktop);
-
-    private async Task<Response> Launch(string? path, string? backend)
-    {
-        if (_application is not null) throw new InvalidOperationException("Close the current app before launching another one.");
-        var fullPath = RequireAllowedExecutable(path);
-        _backend = backend ?? "uia3";
-        _automation?.Dispose();
-        _automation = _backend switch
-        {
-            "uia3" => new UIA3Automation(),
-            "uia2" => new UIA2Automation(),
-            _ => throw new InvalidOperationException("Choose uia3 or uia2."),
-        };
-        _application = FlaUI.Core.Application.Launch(fullPath);
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            await Task.Delay(100);
-            _window = _application.GetMainWindow(_automation);
-            if (_window is not null)
-            {
-                GetWindowThreadProcessId(GetForegroundWindow(), out var foreground);
-                if (foreground == _application.ProcessId) return Snapshot();
-            }
+            case "readiness":
+                RequireAllowedExecutable(command.Path);
+                OwnedDesktop.CheckDesktop();
+                return new(true);
+            case "launch":
+                if (instance != null) throw new Refusal("Close the current app first.");
+                var fullPath = RequireAllowedExecutable(command.Path);
+                clock.Restart();
+                Backend = command.Backend == "uia2" ? "uia2" : "uia3";
+                if (command.Backend is not (null or "uia2" or "uia3")) throw new Refusal("Choose uia3 or uia2.");
+                automation?.Dispose();
+                automation = Backend == "uia2" ? new UIA2Automation() : new UIA3Automation();
+                appIdentity = Hash(Environment.MachineName, fullPath.ToUpperInvariant(),
+                    FileVersionInfo.GetVersionInfo(fullPath).FileVersion, Backend);
+                instance = new OwnedDesktop(fullPath);
+                opening = true;
+                Cleanup = "active";
+                stage = "waiting for an owned foreground window";
+                if (command.Poll) return new(true, Pending: true);
+                for (;;)
+                {
+                    await Task.Delay(150);
+                    var result = Discover(null);
+                    if (!result.Pending) return result;
+                    if (offered.Length > 0)
+                        throw new Refusal("Multiple eligible windows. Use supervised discovery to choose the active window.");
+                }
+            case "discover": return Discover(command.Choice);
+            case "snapshot": return Snapshot(false);
+            case "inspect": return Snapshot(true);
+            case "click": return Activate(FindNamed(command.Name));
+            case "fill":
+                if (command.Value == null) throw new Refusal("Fill requires a value.");
+                var field = FindNamed(command.Name);
+                if (!field.Patterns.Value.IsSupported || field.Properties.IsPassword.ValueOrDefault)
+                    throw new Refusal("No safe value operation is available.");
+                var value = field.Patterns.Value.Pattern;
+                CheckPin();
+                value.SetValue(command.Value);
+                return new(true);
+            case "screenshot":
+                App.Print(CheckPin(), RequireAllowedScreenshot(command.Path));
+                return new(true);
+            case "point": return Point(command.X, command.Y);
+            case "close":
+                Close();
+                return new(true);
+            default: throw new Refusal("Unsupported op. Use launch, snapshot, click, fill, screenshot, point, or close.");
         }
-        CloseOwnedProcess();
-        throw new InvalidOperationException("The launched application did not expose a main window within 10 seconds.");
     }
 
-    private Response Snapshot()
+    public Response Failure(string? op, Exception error)
     {
-        var window = RequireWindow();
+        var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
+        if (error is not Refusal) pin = null;
+        if (op is "screenshot" or "point") pin = null;
+        if (op is "launch" or "discover")
+            try { Close(); } catch { Cleanup = "unverified"; }
+        return new(false, Error: reason);
+    }
+
+    private Response Discover(int? choice)
+    {
+        if (!opening) throw new Refusal("No pending discovery.");
+        if (Elapsed > (offered.Length > 0 || chosen != null ? 60000 : 12000))
+            throw new Refusal("Startup timed out while " + stage + ".");
+        var candidates = App.Candidates();
+        if (choice != null)
+        {
+            if (!offered.SequenceEqual(candidates) || !offered.Any(c => c.Cookie.ToInt32() == choice))
+                throw new Refusal("Window choices changed. Inspect again.");
+            chosen = offered.Single(c => c.Cookie.ToInt32() == choice);
+            selectedGroup = offered;
+            offered = [];
+        }
+        if (candidates.Length > 1 && !selectedGroup.SequenceEqual(candidates))
+        {
+            if (candidates.Length > 12) throw new Refusal("Too many owned windows. Close extras and retry.");
+            stable = chosen = null;
+            offered = candidates;
+            stage = "waiting for an explicit window choice";
+            return new(true, Pending: true, Choices: candidates.Select(c =>
+                new Choice(c.Cookie.ToInt32(), OwnedDesktop.Active(c))).ToArray());
+        }
+        offered = [];
+        var active = candidates.FirstOrDefault(OwnedDesktop.Active);
+        if (active == default || (chosen != null && active != chosen))
+        {
+            stage = "waiting for the approved window to have focus";
+            stable = null;
+            return new(true, Pending: true);
+        }
+        stage = "waiting for usable controls beyond a toolbar or inaccessible region";
+        Response view;
+        try { view = Read(active); }
+        catch (Exception error) when (error is not Refusal)
+        {
+            stable = null;
+            return new(true, Pending: true);
+        }
+        if (!view.Controls!.Any(c => c.Role != "text" && c.Enabled && c.Selector != null && !c.Chrome))
+        {
+            stable = null;
+            return new(true, Pending: true);
+        }
+        stage = "checking that controls are stable";
+        if (active != stable || shape != view.WindowIdentity)
+        {
+            stable = active;
+            shape = view.WindowIdentity!;
+            since = Elapsed;
+        }
+        if (Elapsed - since < 450) return new(true, Pending: true);
+        if (Elapsed > (chosen == null ? 12000 : 60000)) throw new Refusal("Startup timed out while " + stage + ".");
+        App.Verify(active);
+        pin = active;
+        opening = false;
+        return view;
+    }
+
+    private Candidate CheckPin()
+    {
+        try
+        {
+            if (pin is not Candidate current || opening) throw new Refusal("Take a fresh snapshot before continuing.");
+            var candidates = App.Candidates();
+            if (!candidates.Contains(current) || (candidates.Length > 1 && !selectedGroup.SequenceEqual(candidates)))
+                throw new Refusal("Window set changed. Take a fresh snapshot or restart discovery.");
+            App.Verify(current);
+            return current;
+        }
+        catch { pin = null; throw; }
+    }
+
+    private Response Snapshot(bool pinned)
+    {
+        try
+        {
+            if (opening) throw new Refusal("Complete discovery first.");
+            if (pinned) return Read(CheckPin());
+            pin = null;
+            var candidates = App.Candidates();
+            if (candidates.Length > 1 && !selectedGroup.SequenceEqual(candidates))
+                throw new Refusal("Multiple eligible windows. Restart discovery and choose a window.");
+            var active = candidates.FirstOrDefault(OwnedDesktop.Active);
+            if (active == default || (candidates.Length > 1 && active != chosen))
+                throw new Refusal("Focus the approved window and take a fresh snapshot.");
+            var view = Read(active);
+            pin = active;
+            return view;
+        }
+        catch { pin = null; throw; }
+    }
+
+    private Window Resolve(Candidate candidate)
+    {
+        // An owned sign-in dialog can appear before the application has a main window.
+        App.Verify(candidate);
+        var window = automation!.FromHandle(candidate.Handle).AsWindow();
+        if (window.Properties.ProcessId.ValueOrDefault != App.Pid)
+            throw new Refusal("Window ownership changed. Take a fresh snapshot.");
+        return window;
+    }
+
+    private static string Hash(params string?[] fields) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
+
+    private Response Read(Candidate candidate)
+    {
+        var window = Resolve(candidate);
+        partial = false;
         var visible = Visible(window).ToArray();
         var names = visible.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.Count());
         var ids = visible.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Count());
         var controls = visible.Select(c =>
         {
-            var role = Role(c.Element.ControlType);
             var uniqueId = c.Id.Length > 0 && ids[c.Id] == 1;
             var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 && !c.Name.StartsWith("@id:");
-            var selector = uniqueName ? c.Name : uniqueId ? "@id:" + c.Id : null;
-            return new Control(c.Name, role, c.Id, c.Element.ControlType.ToString(),
-                c.Element.Properties.IsEnabled.ValueOrDefault, selector);
+            var selector = uniqueId ? "@id:" + c.Id : uniqueName ? c.Name : null;
+            return new Control(c.Name, Role(c.Type), c.Id, c.Type.ToString(),
+                c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth);
         }).OrderBy(c => c.Role == "text").Take(200).ToArray();
-        var text = string.Join("\n", controls.Select(control => control.Name));
-        var windowIdentity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(window.Properties.ClassName.ValueOrDefault + "\n" + window.Properties.AutomationId.ValueOrDefault + "\n" + window.Name)));
-        return new Response(true, Text: text, Controls: controls, Backend: _backend,
-            Truncated: visible.Length > controls.Length, WindowIdentity: windowIdentity);
+        // WinForms and WPF append process-specific hashes to registered class names.
+        var cls = Regex.Replace(window.Properties.ClassName.ValueOrDefault ?? "", @"(\.app\.0\..*|;[0-9a-fA-F-]{36}\]$)", "");
+        var identity = Hash(appIdentity, cls, window.Properties.AutomationId.ValueOrDefault,
+            JsonSerializer.Serialize(controls.Select(c => new { c.ControlType, c.AutomationId, c.Depth, c.Enabled })));
+        App.Verify(candidate);
+        return new(true, Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
+            Truncated: visible.Length > controls.Length, Partial: partial, WindowIdentity: identity,
+            WindowToken: candidate.Cookie.ToString());
     }
 
-    private IEnumerable<(AutomationElement Element, string Name, string Id)> Visible(Window window)
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth);
+    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1)
     {
-        foreach (var e in window.FindAllDescendants())
+        if (depth > 40) { partial = true; yield break; }
+        foreach (var e in root.FindAllChildren())
         {
-            if (e.Properties.ProcessId.ValueOrDefault != _application!.ProcessId ||
-                !IsVisible(e) || e.Properties.IsPassword.ValueOrDefault) continue;
-            yield return (e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "");
-        }
-    }
-
-    private Response Click(string? name)
-    {
-        EnsureOwnedForeground();
-        var element = FindNamed(name);
-        if (element.Patterns.Invoke.IsSupported) element.Patterns.Invoke.Pattern.Invoke();
-        else if (element.Patterns.SelectionItem.IsSupported) element.Patterns.SelectionItem.Pattern.Select();
-        else if (element.Patterns.Toggle.IsSupported) element.Patterns.Toggle.Pattern.Toggle();
-        else if (element.Patterns.ExpandCollapse.IsSupported) element.Patterns.ExpandCollapse.Pattern.Expand();
-        else throw new InvalidOperationException("No supported activation pattern. Inspect the control or use a reviewed image step.");
-        return Response.Success();
-    }
-
-    private Response Fill(string? name, string? value)
-    {
-        if (value is null) throw new InvalidOperationException("fill requires value.");
-        EnsureOwnedForeground();
-        var element = FindNamed(name);
-        if (element.Properties.IsPassword.ValueOrDefault) throw new InvalidOperationException("fill refuses password controls.");
-        if (!element.Patterns.Value.IsSupported) throw new InvalidOperationException("The named control does not support a safe value operation.");
-        element.Patterns.Value.Pattern.SetValue(value);
-        return Response.Success();
-    }
-
-    private Response Enter(string? name)
-    {
-        EnsureOwnedForeground();
-        FindNamed(name).Focus();
-        using (Keyboard.Pressing(FlaUI.Core.WindowsAPI.VirtualKeyShort.RETURN)) { }
-        return Response.Success();
-    }
-
-    private Response Screenshot(string? path)
-    {
-        EnsureOwnedForeground();
-        var destination = RequireAllowedScreenshot(path);
-        var capture = RequireWindow().Capture();
-        capture.Save(destination);
-        return Response.Success(path: destination);
-    }
-
-    private Response Point(int? x, int? y)
-    {
-        if (x is null || y is null || x < 0 || y < 0) throw new InvalidOperationException("point requires non-negative x and y.");
-        EnsureOwnedForeground();
-        var bounds = RequireWindow().BoundingRectangle;
-        if (x >= bounds.Width || y >= bounds.Height) throw new InvalidOperationException("Point is outside the current application window.");
-        Mouse.Click(new System.Drawing.Point(bounds.Left + x.Value, bounds.Top + y.Value), MouseButton.Left);
-        return Response.Success();
-    }
-
-    private Response Close()
-    {
-        CloseOwnedProcess();
-        return Response.Success();
-    }
-
-    private void CloseOwnedProcess()
-    {
-        if (_application is not null)
-        {
-            using var process = Process.GetProcessById(_application.ProcessId);
-            if (!process.HasExited)
+            // Refuse foreign subtrees before reading names, IDs or values.
+            if (e.Properties.ProcessId.ValueOrDefault != App.Pid) { partial = true; continue; }
+            if (e.Properties.IsPassword.ValueOrDefault) continue;
+            var type = e.ControlType;
+            if (type is ControlType.TitleBar or ControlType.Window) continue;
+            var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
+            if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
-                _application.Close();
-                if (!process.WaitForExit(3000)) process.Kill();
+                if (type is ControlType.Custom or ControlType.DataGrid or ControlType.Document) partial = true;
+                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth);
             }
+            foreach (var child in Visible(e, bar, depth + 1)) yield return child;
         }
-        _window = null;
-        _application = null;
-    }
-
-    private Window RequireWindow()
-    {
-        if (_window is null || _application is null) throw new InvalidOperationException("Launch an allowed application first.");
-        var handle = GetForegroundWindow();
-        GetWindowThreadProcessId(handle, out var pid);
-        if (pid != _application.ProcessId) throw new InvalidOperationException("Bring the launched application to the foreground.");
-        // A modal dialog is often a separate top-level HWND in a legacy client.
-        return _automation!.FromHandle(handle).AsWindow();
-    }
-
-    private void EnsureOwnedForeground()
-    {
-        if (_application is null) throw new InvalidOperationException("Launch an allowed application first.");
-        var foreground = GetForegroundWindow();
-        GetWindowThreadProcessId(foreground, out var processId);
-        if (foreground == IntPtr.Zero || processId != _application.ProcessId)
-            throw new InvalidOperationException("The launched application must be the foreground window before input or capture.");
     }
 
     private AutomationElement FindNamed(string? name)
     {
-        if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("A visible control name is required.");
+        if (string.IsNullOrWhiteSpace(name)) throw new Refusal("A visible control name is required.");
         var key = name.Trim();
-        var matches = Visible(RequireWindow())
+        var matches = Visible(Resolve(CheckPin()))
             .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
                 ? c.Id.Length > 0 && c.Id == key[4..] : c.Name == key)
             .Select(c => c.Element).Take(2).ToArray();
         return matches.Length switch
         {
             1 when matches[0].Properties.IsEnabled.ValueOrDefault => matches[0],
-            1 => throw new InvalidOperationException("That control is disabled."),
-            0 => throw new InvalidOperationException("No visible control with that exact name was found. Use snapshot first."),
-            _ => throw new InvalidOperationException("More than one visible control has that name. Use a unique accessible name."),
+            1 => throw new Refusal("That control is disabled."),
+            0 => throw new Refusal("No visible control with that exact name was found. Use snapshot first."),
+            _ => throw new Refusal("More than one control matched. Use a unique AutomationId."),
         };
     }
 
-    private static bool IsVisible(AutomationElement element) => !element.Properties.IsOffscreen.ValueOrDefault && element.BoundingRectangle.Width > 0;
+    private Response Activate(AutomationElement element)
+    {
+        Action activate;
+        if (element.Patterns.Invoke.IsSupported) activate = element.Patterns.Invoke.Pattern.Invoke;
+        else if (element.Patterns.SelectionItem.IsSupported) activate = element.Patterns.SelectionItem.Pattern.Select;
+        else if (element.Patterns.Toggle.IsSupported) activate = element.Patterns.Toggle.Pattern.Toggle;
+        else if (element.Patterns.ExpandCollapse.IsSupported) activate = element.Patterns.ExpandCollapse.Pattern.Expand;
+        else throw new Refusal("No supported activation pattern. Inspect the control.");
+        CheckPin();
+        activate();
+        return new(true);
+    }
+
+    private Response Point(int? x, int? y)
+    {
+        var window = Resolve(CheckPin());
+        var bounds = window.BoundingRectangle;
+        if (x is null || y is null || x < 0 || y < 0 || x >= bounds.Width || y >= bounds.Height)
+            throw new Refusal("Point outside the approved window.");
+        var point = new Point(bounds.Left + x.Value, bounds.Top + y.Value);
+        var matches = Visible(window).Where(c => Role(c.Type) == "button" &&
+            c.Element.BoundingRectangle.Contains(point) && c.Element.Properties.IsEnabled.ValueOrDefault).Take(2).ToArray();
+        if (matches.Length != 1) throw new Refusal("Image location needs one accessible, enabled control.");
+        return Activate(matches[0].Element);
+    }
     private static string Role(ControlType type) => type switch
     {
         ControlType.Button or ControlType.MenuItem or ControlType.TabItem or ControlType.TreeItem
@@ -257,47 +327,55 @@ sealed class DesktopAgent : IDisposable
     private static string RequireAllowedExecutable(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("launch requires an absolute .exe path.");
+            throw new Refusal("launch requires an absolute .exe path.");
         var full = Path.GetFullPath(path);
-        if (!File.Exists(full)) throw new InvalidOperationException("Application executable was not found.");
+        if (!File.Exists(full)) throw new Refusal("Application executable was not found.");
         var roots = (Environment.GetEnvironmentVariable("QA_BUDDY_DESKTOP_ALLOWLIST") ?? "")
             .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(Path.GetFullPath).ToArray();
         if (roots.Length == 0 || !roots.Any(root => full.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("Set QA_BUDDY_DESKTOP_ALLOWLIST to the application's installation directory before launch.");
+            throw new Refusal("Set QA_BUDDY_DESKTOP_ALLOWLIST to the application's installation directory before launch.");
         return full;
     }
 
     private static string RequireAllowedScreenshot(string? path)
     {
         var root = Environment.GetEnvironmentVariable("QA_BUDDY_DESKTOP_ARTIFACTS");
-        if (string.IsNullOrWhiteSpace(root)) throw new InvalidOperationException("Set QA_BUDDY_DESKTOP_ARTIFACTS before saving screenshots.");
+        if (string.IsNullOrWhiteSpace(root)) throw new Refusal("Set QA_BUDDY_DESKTOP_ARTIFACTS before saving screenshots.");
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("screenshot requires an absolute .png path.");
+            throw new Refusal("screenshot requires an absolute .png path.");
         var allowed = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var full = Path.GetFullPath(path);
-        if (!full.StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Screenshot path must be inside QA_BUDDY_DESKTOP_ARTIFACTS.");
+        if (!full.StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new Refusal("Screenshot path must be inside QA_BUDDY_DESKTOP_ARTIFACTS.");
         Directory.CreateDirectory(allowed);
         return full;
     }
 
-    public void Dispose()
+    private void Close()
     {
-        CloseOwnedProcess();
-        _automation?.Dispose();
+        clock.Stop();
+        opening = false;
+        pin = chosen = stable = null;
+        selectedGroup = offered = [];
+        if (instance == null) return;
+        lastCount = instance.Count;
+        Cleanup = "unverified";
+        try { instance.Dispose(); Cleanup = "closed"; }
+        finally { instance = null; }
     }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int processId);
+    public void Dispose()
+    {
+        Close();
+        automation?.Dispose();
+    }
 }
 
-sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend);
-sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector);
-sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null, string? Path = null, string? Backend = null, bool Truncated = false, string? WindowIdentity = null)
-{
-    public static Response Success(string? text = null, Control[]? controls = null, string? path = null) => new(true, null, text, controls, path);
-    public static Response Fail(string error) => new(false, error);
-}
+sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend,
+    int? RequestId = null, bool Poll = false, int? Choice = null);
+sealed record Choice(int Number, bool Active);
+sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth);
+sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
+    string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
+    bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
+    Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null);

@@ -43,7 +43,7 @@ export function authorize(member, method, path, input = {}) {
       !path.endsWith('/approve') &&
       !path.endsWith('/exception') &&
       !(
-        path === '/api/intelligence' && ['rule', 'retire', 'revoke', 'publish', 'sync'].includes(input.action)
+        path === '/api/intelligence' && ['rule', 'retire', 'revoke', 'publish', 'sync', 'retireScan'].includes(input.action)
       ) &&
       !(path === '/api/supervise' && input.remember) &&
       !(path === '/api/campaigns' && (input.output !== 'JSON' || input.repair)),

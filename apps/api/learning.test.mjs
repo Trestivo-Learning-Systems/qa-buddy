@@ -21,6 +21,8 @@ const action = (name, automationId = name) => ({
 });
 const start = {
   backend: 'uia2',
+  windowIdentity: 'fixture',
+  windowToken: '1',
   text: 'Home',
   controls: [
     action('Orders'),
@@ -208,3 +210,31 @@ test(
     await assert.rejects(checkOutcome(rules, 'demo', 'outcome paid QA-43'), /did not match/);
   },
 );
+
+test('Windows decisions pin one window, prefer IDs and avoid learning incomplete or unchanged outcomes', async () => {
+  const stable = (name, id) => ({ ...action(name, id), selector: '@id:' + id });
+  const view = {
+    ...start,
+    controls: [stable('Orders', 'orders'), stable('History', 'history')],
+  };
+  let current = view;
+  const steps = [];
+  const driver = { snapshot: async () => current, step: async (step) => steps.push(step) };
+  const decision = await windowsDecision(driver, 'choose Orders / History');
+  assert.deepEqual(decision.choices, ['@id:orders', '@id:history']);
+  assert.equal(decision.reusable, true);
+  current = { ...view, windowToken: '2' };
+  await assert.rejects(decision.perform(0), /changed/);
+  assert.deepEqual(steps, []);
+  current = { ...view, partial: true };
+  assert.equal((await windowsDecision(driver, 'choose Orders / History')).reusable, false);
+  const map = sessionMap('windows');
+  map.observe(view);
+  map.observe({ ...view, text: 'Changed title' }, 'click Orders');
+  map.observe(current, 'click @id:orders');
+  assert.equal(map.result.edges.length, 0);
+  assert.equal(map.result.screens.length, 2);
+  assert.match(JSON.stringify(map.result.boundaries), /Partial coverage/);
+  assert.throws(() => map.verify({ ...current, windowToken: '3' }), /changed/);
+  assert.throws(() => authorize({ role: 'tester' }, 'POST', '/api/intelligence', { action: 'retireScan' }), /managers/);
+});

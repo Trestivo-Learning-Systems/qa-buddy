@@ -1,0 +1,202 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+// Keep the original process handle. Never reopen a process by PID for cleanup.
+sealed class OwnedDesktop : IDisposable
+{
+    private readonly Process process;
+    private readonly SafeFileHandle job;
+    private readonly long started;
+    private readonly int session = Process.GetCurrentProcess().SessionId;
+    private readonly string property = "QABuddy." + Guid.NewGuid().ToString("N");
+    private int sequence;
+    public int Pid => process.Id;
+    public int Count { get; private set; }
+    public record struct Candidate(IntPtr Handle, IntPtr Cookie);
+
+    public OwnedDesktop(string path)
+    {
+        CheckDesktop();
+        job = CreateJobObject(IntPtr.Zero, null);
+        var limits = new ExtendedLimits();
+        // Terminate only this disposable client on helper exit, never its children.
+        limits.Basic.Flags = 0x2000 | 0x1000; // KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK
+        if (job.IsInvalid || !SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>()))
+            throw new Refusal("Could not establish the cleanup job.");
+        var start = new ProcessStartInfo(path)
+        {
+            WorkingDirectory = Path.GetDirectoryName(path)!,
+            UseShellExecute = false, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        process = Process.Start(start) ?? throw new Refusal("Could not start the approved application.");
+        try
+        {
+            if (!AssignProcessToJobObject(job, process.Handle))
+                throw new Refusal("Cannot guarantee cleanup of the launched process.");
+            // Client diagnostics cannot inherit or fill the agent's protocol pipes.
+            process.StandardInput.Close();
+            _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            started = process.StartTime.ToUniversalTime().Ticks;
+            if (!string.Equals(process.MainModule?.FileName, path, StringComparison.OrdinalIgnoreCase))
+                throw new Refusal("Executable mismatch. Process handoff is unsupported.");
+            CheckProcess();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public static void CheckDesktop()
+    {
+        if (!Environment.UserInteractive || !WTSQuerySessionInformation(IntPtr.Zero, -1, 8, out var buffer, out var bytes))
+            throw new Refusal("Cannot verify the interactive session.");
+        try
+        {
+            if (bytes < 4 || Marshal.ReadInt32(buffer) != 0)
+                throw new Refusal("Reconnect the active desktop and take a fresh snapshot.");
+        }
+        finally { WTSFreeMemory(buffer); }
+        var desktop = OpenInputDesktop(0, false, 1);
+        try
+        {
+            var name = new StringBuilder(256);
+            if (desktop == IntPtr.Zero || !GetUserObjectInformation(desktop, 2, name, 512, out _) ||
+                !string.Equals(name.ToString(), "Default", StringComparison.OrdinalIgnoreCase))
+                throw new Refusal("Unlock the interactive desktop and take a fresh snapshot.");
+        }
+        finally { if (desktop != IntPtr.Zero) CloseDesktop(desktop); }
+    }
+
+    private void CheckProcess()
+    {
+        CheckDesktop();
+        if (process.HasExited || process.SessionId != session || process.StartTime.ToUniversalTime().Ticks != started)
+            throw new Refusal("The launched process ended or changed. Child process handoff is unsupported.");
+    }
+
+    private bool Eligible(IntPtr handle)
+    {
+        GetWindowThreadProcessId(handle, out var pid);
+        return pid == Pid && IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle)
+            && GetClientRect(handle, out var rect) && rect.Right > 0 && rect.Bottom > 0;
+    }
+
+    public Candidate[] Candidates()
+    {
+        CheckProcess();
+        var found = new List<Candidate>();
+        bool unidentified = false;
+        // No titles or UIA data from other windows. A modal's disabled owner is ineligible.
+        bool enumerated = EnumWindows((handle, _) =>
+        {
+            if (!Eligible(handle)) return true;
+            // Skip transient tooltip / menu popups that cannot be activated.
+            if ((GetWindowLong(handle, -20) & 0x08000000) != 0) return true;
+            var cookie = GetProp(handle, property);
+            if (cookie == IntPtr.Zero)
+            {
+                cookie = new IntPtr(++sequence);
+                if (!SetProp(handle, property, cookie)) { unidentified = true; return false; }
+            }
+            found.Add(new Candidate(handle, cookie));
+            return true;
+        }, IntPtr.Zero);
+        if (!enumerated || unidentified) throw new Refusal("Could not verify all eligible windows.");
+        Count = found.Count;
+        CheckProcess();
+        return found.OrderBy(c => c.Cookie.ToInt64()).ToArray();
+    }
+
+    public static bool Active(Candidate candidate) =>
+        candidate.Handle != IntPtr.Zero && GetForegroundWindow() == candidate.Handle;
+
+    public void Verify(Candidate candidate)
+    {
+        CheckProcess();
+        if (!Active(candidate) || !Eligible(candidate.Handle) || GetProp(candidate.Handle, property) != candidate.Cookie)
+            throw new Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
+    }
+
+    public void Print(Candidate candidate, string path)
+    {
+        Verify(candidate);
+        if (!GetWindowRect(candidate.Handle, out var rect))
+            throw new Refusal("Could not verify window bounds.");
+        int w = rect.Right - rect.Left, h = rect.Bottom - rect.Top;
+        if (w <= 0 || h <= 0 || (long)w * h > 32000000) throw new Refusal("Unsupported window size.");
+        using var bitmap = new Bitmap(w, h);
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            var context = graphics.GetHdc();
+            try
+            {
+                // No screen-region fallback: it could include a different application.
+                if (!PrintWindow(candidate.Handle, context, 2)) throw new Refusal("Window rendering unavailable.");
+            }
+            finally { graphics.ReleaseHdc(context); }
+        }
+        Verify(candidate);
+        bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+    }
+
+    public void Dispose()
+    {
+        job.Dispose();
+        try
+        {
+            if (!process.HasExited && !process.WaitForExit(1500)) process.Kill(false);
+            if (!process.WaitForExit(1500)) throw new Refusal("Cleanup could not be verified.");
+        }
+        finally { process.Dispose(); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Limits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr Min, Max;
+        public uint ProcessLimit;
+        public UIntPtr Affinity;
+        public uint Priority, Scheduling;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public Limits Basic;
+        public ulong Read, Write, Other, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+    private delegate bool EnumWindow(IntPtr handle, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr h, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(IntPtr h, string name, IntPtr value);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr h, IntPtr context, int flags);
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder name, int size, out int needed);
+    [DllImport("wtsapi32.dll")] private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr buffer, out int size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("kernel32.dll")] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string? name);
+    [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref ExtendedLimits info, int length);
+    [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+}
+
+sealed class Refusal(string reason) : Exception(reason);

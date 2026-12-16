@@ -74,11 +74,11 @@ image save
 click-image save | ocr Saved
 ```
 
-Screenshots cover the app window or browser viewport, not a scrolled page. Failed steps attempt a PNG capture under data/evidence on the API host. The journal and run details link to the image. Trackers and webhooks receive failure text and references, not PNG bytes. Remove old images separately from database backups; screenshots can include sensitive content. Only use trusted local accounts and sandbox data.
+Windows learning omits automatic screenshots, and Windows failures omit shared PNGs. On an explicit visual check, the agent asks the pinned window to render itself. Some applications cannot supply that image. A Windows image click requires exactly one enabled accessible button under the match. No coordinate or keyboard fallback is sent. For other surfaces, screenshots cover the app window or browser viewport and failed steps attempt a PNG capture under data/evidence on the API host. The journal and run details link to the image. Trackers and webhooks receive failure text and references, not PNG bytes. Remove old images separately from database backups; screenshots can include sensitive content. Only use trusted local accounts and sandbox data.
 
 ## Remote runner or dedicated VM
 
-**Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked.
+**Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked. See [dialog discovery, Stop and review](learning.md#windows-opening-windows-and-review).
 
 For [outbound HTTPS](pairing.md#outbound-https-on-a-team-server), the runner initiates the connection to the central dashboard and requires no incoming desktop port. A source runner can also use this mode with one approved application.
 

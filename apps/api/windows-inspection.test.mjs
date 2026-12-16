@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { chmod, copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import pg from 'pg';
+
+const connectionString = process.env.PACK_TEST_DATABASE_URL;
+const native = process.platform === 'win32';
+const agentPath = process.env.QA_BUDDY_TEST_WINDOWS_AGENT;
+const fixturePath = process.env.QA_BUDDY_TEST_WINDOWS_FIXTURE;
+test(
+  'paired Windows Knowledge inspection, approval, revocation and clean retry',
+  {
+    skip: !connectionString || (native && !(agentPath && fixturePath)),
+    timeout: 150000,
+  },
+  async (t) => {
+    const root = process.cwd();
+    const folder = await mkdtemp(join(tmpdir(), 'qa-win-inspect-'));
+    const admin = new pg.Client({ connectionString });
+    await admin.connect();
+    const schema = 'win_' + randomBytes(10).toString('hex');
+    await admin.query('CREATE SCHEMA ' + schema);
+    const scoped = new URL(connectionString);
+    scoped.searchParams.set('options', '-c search_path=' + schema);
+    process.env.DATABASE_URL = scoped.href;
+    process.env.PACK_AUTH_STATE_KEY = randomBytes(32).toString('hex');
+    process.chdir(folder);
+    t.after(async () => {
+      process.chdir(root);
+      await admin.query('DROP SCHEMA ' + schema + ' CASCADE');
+      await admin.end();
+      await rm(folder, { recursive: true, force: true });
+    });
+    const { pairing } = await import('./pairing.mjs');
+    const { intelligence } = await import('./intelligence.mjs');
+    const { record } = await import('./sessions.mjs');
+    const { db } = await import('./db.mjs');
+    t.after(() => db.end());
+    const agent = native ? resolve(root, agentPath) : join(folder, 'double.cjs');
+    const path = native ? resolve(root, fixturePath) : join(folder, 'mode');
+    if (!native) {
+      await copyFile(join(root, 'tests/windows/agent-double.cjs'), agent);
+      await chmod(agent, 0o700);
+    }
+    for (const backend of ['uia2', 'uia3']) {
+      const id = 'test-' + backend;
+      const target = 'app:' + id;
+      const listener = createServer().listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      const port = listener.address().port;
+      await new Promise((done) => listener.close(done));
+      const endpoint = 'http://127.0.0.1:' + port;
+      const { code } = await pairing('/api/pairing/start', { id, kind: 'windows', endpoint });
+      const file = join(folder, id + '.json');
+      await writeFile(file, JSON.stringify([{ id, kind: 'windows', agent, path, backend }]));
+      const runner = spawn(process.execPath, [join(root, 'apps/runner/server.mjs')], {
+        env: {
+          ...process.env,
+          PACK_APPS_FILE: file,
+          PACK_RUNNER_PORT: String(port),
+          PACK_RUNNER_SERVER: '',
+          PACK_RUNNER_TOKEN: randomUUID(),
+          PACK_RUNNER_PAIR_CODE: code,
+          QA_BUDDY_DESKTOP_ALLOWLIST: resolve(path, '..'),
+          QA_BUDDY_FIXTURE_MODE: 'modal',
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      try {
+        await once(runner.stdout, 'data');
+        await pairing('/api/pairing/finish', { code });
+        const send = (action, details = {}) => intelligence({ target, action, ...details });
+        const inspect = async (mode, discoveryId = randomUUID()) => {
+          if (!native) await writeFile(path, mode);
+          return (await send('inventory', { sandbox: true, discoveryId })).preview;
+        };
+        for (const mode of ['noisy', 'rename']) {
+          const preview = await inspect(mode);
+          assert.equal(preview.diagnostic.backend, backend);
+          assert.equal(preview.diagnostic.cleanup, 'closed');
+          assert.equal(preview.recognized, mode === 'rename');
+          assert.doesNotMatch(JSON.stringify(preview), /PRIVATE|Secret field|Splash|decoy/);
+          assert.equal(preview.map.edges.length, 0);
+          assert(
+            preview.map.screens[0].controls.some((c) => c.selector === (native ? '@id:Cancel' : '@id:Open')),
+          );
+          const before = await send('report');
+          if (mode === 'noisy') assert.equal(before.scan, undefined);
+          const accepted = await send('acceptScan', { receipt: preview.receipt, confirm: true });
+          assert.equal(accepted.scan.screens.length, 1);
+          await assert.rejects(send('acceptScan', { receipt: preview.receipt, confirm: true }), /expired/);
+        }
+        for (const scan of (await send('report')).inventories) await send('retireScan', { scanId: scan.id });
+        assert.equal((await send('report')).scan, undefined);
+        if (native) continue;
+        for (const [mode, reason] of [
+          ['corrupt', /invalid JSON.*inspect #3/],
+          ['unclean', /Incomplete Windows response/],
+        ]) {
+          await assert.rejects(inspect(mode), (error) => {
+            assert.match(error.message, reason);
+            assert.doesNotMatch(error.message, /PRIVATE/);
+            return true;
+          });
+          assert.equal((await send('report')).scan, undefined);
+        }
+        for (const mode of ['slow', 'ambiguous']) {
+          const discoveryId = randomUUID();
+          const pending = inspect(mode, discoveryId);
+          const outcome = mode === 'slow' ? assert.rejects(pending, /stopped.*closed/) : pending;
+          let state;
+          for (let i = 0; i < 100 && !state?.backend; i++) {
+            await wait(25);
+            state = await send('discovery', { discoveryId }).catch(() => null);
+          }
+          assert.equal(state.backend, backend);
+          if (mode === 'slow') await send('discovery', { discoveryId, stop: true });
+          else {
+            assert.equal(state.choices.length, 2);
+            await assert.rejects(send('discovery', { discoveryId, choice: 3 }), /offered/);
+            await send('discovery', { discoveryId, choice: 1 });
+          }
+          const preview = await outcome;
+          if (preview) await send('acceptScan', { receipt: preview.receipt, confirm: true });
+        }
+        const changed = await inspect('drift');
+        assert.deepEqual(changed.drift, { removed: ['Open'], added: ['New'] });
+        await send('discardScan', { receipt: changed.receipt });
+        assert.equal((await send('report')).scan.sessions, 1);
+        const partial = await inspect('partial');
+        assert.match(JSON.stringify(partial.map.boundaries), /Partial coverage/);
+        await writeFile(path, 'noisy');
+        const start = () =>
+          record('start', { target, sandbox: true, learnPath: true, discoveryId: randomUUID() });
+        const first = await start();
+        assert.equal(first.image, null);
+        for (const command of ['Open', 'Cancel'])
+          await record('step', { id: first.id, step: 'click @id:' + command });
+        const plan = await record('stop', { id: first.id, publish: true });
+        assert.deepEqual(
+          plan.inventory.edges.map((e) => e.label),
+          ['@id:Open', '@id:Cancel'],
+        );
+        assert.doesNotMatch(JSON.stringify(plan), /PRIVATE/);
+        const bad = await start();
+        await assert.rejects(record('step', { id: bad.id, step: 'click missing' }));
+        assert.equal((await record('stop', { id: bad.id, publish: true })).inventory, undefined);
+      } finally {
+        runner.kill();
+        await once(runner, 'close').catch(() => {});
+      }
+    }
+  },
+);

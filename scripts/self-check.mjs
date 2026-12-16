@@ -5,7 +5,17 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -531,6 +541,92 @@ async function recovery(site, id) {
     'records with separate private settings on a clean install.',
   );
 }
+async function checkWindowsInspection(controller, page) {
+  // Unix can execute the synthetic pipe peer directly. Native UIA runs separately in the Windows lane.
+  if (process.platform === 'win32') return;
+  const id = 'windows-self',
+    target = 'app:' + id;
+  const path = join(root, 'windows-mode'),
+    agent = join(root, 'desktop-double.cjs');
+  const file = join(root, 'windows.json'),
+    runnerPort = await port();
+  await copyFile('tests/windows/agent-double.cjs', agent);
+  await chmod(agent, 0o700);
+  await writeFile(file, JSON.stringify([{ id, path, agent, kind: 'windows', backend: 'uia3' }]));
+  const { code } = await call(controller, 'pairing/start', {
+    id,
+    kind: 'windows',
+    endpoint: origin(runnerPort),
+  });
+  const runner = launch(
+    {
+      cwd: root,
+      env: {
+        ...runtime,
+        PACK_RUNNER_PORT: runnerPort,
+        PACK_RUNNER_TOKEN: newSecret(),
+        PACK_RUNNER_PAIR_CODE: code,
+        PACK_APPS_FILE: file,
+      },
+    },
+    resolve('apps/runner/server.mjs'),
+  );
+  await once(runner.stdout, 'data');
+  await call(controller, 'pairing/finish', { code });
+  await page.goto(controller.base + '/#intelligence');
+  await page.reload();
+  await page.selectOption('#intelTarget', target);
+  await page.check('#sandboxSession');
+  const inspect = async (mode) => {
+    await writeFile(path, mode);
+    await page.getByRole('button', { name: 'Inspect opening window' }).click();
+  };
+  await inspect('slow');
+  await page.getByRole('button', { name: 'Stop discovery' }).click();
+  await page
+    .locator('#intelStatus')
+    .filter({ hasText: /stopped.*closed/ })
+    .waitFor();
+  await inspect('corrupt');
+  await page
+    .locator('#intelStatus')
+    .filter({ hasText: /invalid JSON.*inspect/ })
+    .waitFor();
+  assert(!(await page.innerText('#intelStatus')).includes('PRIVATE'));
+  await inspect('ambiguous');
+  await page.getByRole('button', { name: 'Window 1 · active' }).click();
+  const review = page.getByRole('dialog', { name: 'Review Windows inventory' });
+  await review.waitFor();
+  assert(!(await review.innerText()).includes('PRIVATE'));
+  await review.getByText('Discard', { exact: true }).click();
+  await page.locator('#intelStatus').filter({ hasText: 'discarded' }).waitFor();
+  assert.equal((await call(controller, 'intelligence', { target })).scan, undefined);
+  await inspect('noisy');
+  await review.getByText('Share reviewed map').click();
+  await page.locator('#intelStatus').filter({ hasText: 'inventory shared' }).waitFor();
+  assert.equal((await call(controller, 'intelligence', { target })).scan.sessions, 1);
+  await page.getByText('Windows inventories', { exact: true }).click();
+  await page.getByRole('button', { name: 'Revoke inventory' }).click();
+  await page.getByText('Windows inventories', { exact: true }).waitFor({ state: 'detached' });
+  await page.click('#mapDesktop');
+  await page.check('#learnPath');
+  await page.click('[data-desktop-action="launch"]');
+  await page.click('[data-record-step="click @id:Open"]');
+  await page.click('[data-record-step="click @id:Cancel"]');
+  await page.waitForSelector('[data-record-step="click @id:Open"]');
+  await page.click('[data-desktop-action="stop-record"]');
+  await review.waitFor();
+  assert.equal((await call(controller, 'intelligence', { target })).scan, undefined);
+  await review.getByText('Share reviewed map').click();
+  await page.waitForSelector('#learnReceipt');
+  const recorded = (await call(controller, 'intelligence', { target })).scan;
+  assert.deepEqual(recorded.edges.map((e) => e.label), ['@id:Open', '@id:Cancel']);
+  assert(!JSON.stringify(recorded).includes('PRIVATE'));
+  await call(controller, 'pairing/disconnect', { target });
+  await stop(runner);
+  console.log('Verified paired Windows discovery controls and inventory review with a synthetic pipe peer.');
+}
+
 let browser;
 try {
   const site = await stack('dashboard');
@@ -608,6 +704,7 @@ try {
   await operators.click('#finishPair');
   await operators.click('#pairedRunners [data-verify]');
   await operators.locator('#pairCode').filter({ hasText: 'connected and ready' }).waitFor();
+  await checkWindowsInspection(controller, operators);
   await operators.close();
   assert.equal((await call(controller, 'pairing')).runners[0].target, target);
   await call(controller, 'pairing/finish', { code }, 410);

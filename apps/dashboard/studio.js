@@ -383,7 +383,7 @@ function renderRecording(state) {
           .join('')
       : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
   if (Array.isArray(state.steps)) $('#desktopSteps').value = state.steps.join('\n');
-  $('#desktopSession .muted').textContent = state.text;
+  $('#desktopSession .muted').textContent = (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
   const locked = Boolean(state.id);
   document.querySelectorAll('[name=surface]').forEach((input) => (input.disabled = locked));
   $('#desktopPath').disabled = locked;
@@ -413,12 +413,10 @@ async function startDesktop() {
   fields.target.value = target;
   const profile = $('#desktopProfile').value;
   const learnPath = !$('#learnOptions').hidden && $('#learnPath').checked;
-  const state = await api('record/start', {
-    target,
-    learnPath,
-    sandbox: learnPath,
-    profiles: profile ? [profile] : [],
-  });
+  const input = { target, learnPath, sandbox: learnPath, profiles: profile ? [profile] : [] };
+  const state = app.kind === 'windows' && !profile
+    ? await (await import('./intelligence.js')).openWindows(api, 'record/start', input, $('#desktopPath').closest('article'))
+    : await api('record/start', input);
   if (location.hash !== '#desktop') {
     await api('record/stop', { id: state.id });
     return;
@@ -442,6 +440,10 @@ async function finishDesktop() {
   const profile = recordingProfile;
   const plan = await api('record/stop', { id: recording.id, publish: recording.learning });
   clearRecording();
+  if (plan.preview) {
+    const { reviewWindows } = await import('./intelligence.js');
+    plan.published = (await reviewWindows(api, plan.target, plan.preview)).confirm;
+  }
   delivery.reset();
 
   resetExtras();

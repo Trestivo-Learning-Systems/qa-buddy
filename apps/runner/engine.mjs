@@ -41,67 +41,146 @@ const safeChildEnv = () =>
     ),
   );
 
-class JsonLineAgent {
-  constructor(command, args = []) {
-    this.child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: safeChildEnv() });
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdin.on('error', (error) => this.fail(error));
+export class JsonLineAgent {
+  constructor(command, args = [], { kind, backend, timeout = 25000 } = {}) {
+    this.windows = kind === 'windows';
+    this.backend = this.windows ? (backend === 'uia2' ? 'uia2' : 'uia3') : 'native';
+    this.timeout = timeout;
+    this.sequence = 0;
     this.pending = [];
     this.buffer = '';
-    this.error = '';
+    this.child = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'], env: safeChildEnv() });
+    this.child.stdin.on('error', () => this.fail('Agent input closed'));
+    this.child.stdout.setEncoding('utf8');
+    this.child.stdout.on('error', () => this.fail('Agent output closed'));
     this.child.stdout.on('data', (chunk) => {
       this.buffer += chunk;
-      let line;
-      while ((line = this.buffer.indexOf('\n')) >= 0) {
-        const raw = this.buffer.slice(0, line);
-        this.buffer = this.buffer.slice(line + 1);
-        const next = this.pending.shift();
-        if (!next || !raw.trim()) continue;
+      while (!this.failure) {
+        const end = this.buffer.indexOf('\n');
+        if ((end < 0 ? this.buffer.length : end) > 2 * 1024 * 1024) return this.fail('Oversized response');
+        if (end < 0) return;
+        const line = this.buffer.slice(0, end).trim();
+        this.buffer = this.buffer.slice(end + 1);
+        if (!line) continue;
+        const next = this.pending[0];
+        if (!next) return this.fail('Unsolicited response');
+        let response;
         try {
-          const response = JSON.parse(raw);
-          response.ok
-            ? next.resolve(response)
-            : next.reject(new Error(response.error || 'Native agent failed'));
-        } catch (error) {
-          next.reject(new Error(`Native agent returned invalid JSON: ${error.message}`));
+          response = JSON.parse(line);
+        } catch {
+          return this.fail('Native agent returned invalid JSON');
         }
+        if (typeof response?.ok !== 'boolean' || (!response.ok && typeof response.error !== 'string'))
+          return this.fail('Invalid response envelope');
+        if (this.windows) {
+          if (response.requestId !== next.id || response.op !== next.op)
+            return this.fail('Mismatched response. Check the Windows runner and agent versions');
+          if (
+            response.ok &&
+            (!validWindowsResponse(next.op, response) ||
+              (response.controls && response.backend !== this.backend))
+          )
+            return this.fail('Incomplete Windows response');
+          if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
+        }
+        this.pending.shift();
+        clearTimeout(next.timer);
+        if (response.ok) next.resolve(response);
+        else
+          next.reject(
+            Error(
+              this.windows
+                ? this.describe(response.error, next, response.cleanup)
+                : response.error || 'Native agent failed',
+            ),
+          );
       }
     });
-    this.child.stderr.on('data', (chunk) => (this.error += chunk));
-    this.child.once('error', (error) => this.fail(error));
-    this.child.once('exit', (code) =>
-      this.fail(new Error(`Native agent exited (${code}): ${this.error.trim()}`)),
+    this.child.once('error', () => this.fail('Native agent could not start'));
+    this.child.once('close', () => this.fail('Native agent exited'));
+  }
+  describe(reason, request, cleanup) {
+    const status = ['active', 'closed', 'none', 'unverified'].includes(cleanup) ? cleanup : 'unverified';
+    return (
+      reason +
+      ' [' +
+      this.backend +
+      ' · ' +
+      (request?.op || 'idle') +
+      ' #' +
+      (request?.id ?? this.sequence) +
+      ' · ' +
+      (Date.now() - (request?.start ?? Date.now())) +
+      ' ms · candidates ' +
+      (this.candidates ?? 'unknown') +
+      ' · cleanup ' +
+      status +
+      ']'
     );
   }
-  fail(error) {
-    while (this.pending.length) this.pending.shift().reject(error);
+  fail(reason) {
+    if (this.failure) return;
+    this.failure = Error(this.describe(reason, this.pending[0]));
+    this.buffer = '';
+    for (const request of this.pending.splice(0)) {
+      clearTimeout(request.timer);
+      request.reject(this.failure);
+    }
+    this.child.kill();
   }
   call(message) {
-    if (!this.child.stdin.writable) return Promise.reject(new Error('Native agent is not running'));
+    if (this.failure) return Promise.reject(this.failure);
+    if (!this.child.stdin.writable) return Promise.reject(Error('Native agent is not running'));
+    const id = ++this.sequence;
+    const line = JSON.stringify(this.windows ? { ...message, requestId: id } : message);
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.fail(Error('Native agent did not respond in 25 seconds.'));
-        this.child.kill();
-      }, 25000);
-      this.pending.push({
-        resolve(value) {
-          clearTimeout(timeout);
-          resolve(value);
-        },
-        reject(err) {
-          clearTimeout(timeout);
-          reject(err);
-        },
-      });
-      this.child.stdin.write(JSON.stringify(message) + '\n');
+      const timer = setTimeout(() => this.fail('Native agent timed out'), this.timeout);
+      this.pending.push({ id, op: message.op, start: Date.now(), timer, resolve, reject });
+      this.child.stdin.write(line + '\n');
     });
   }
   async close() {
     try {
-      await this.call({ op: 'close' });
-    } catch {}
-    this.child.kill();
+      if (this.pending.length) this.fail('Native operation cancelled');
+      const response = await this.call({ op: 'close' });
+      if (this.failure) throw this.failure;
+      return response;
+    } finally {
+      this.child.kill();
+    }
   }
+}
+
+function validWindowsResponse(op, response) {
+  if (op === 'close') return ['closed', 'none'].includes(response.cleanup);
+  if (response.pending === true)
+    return (
+      ['launch', 'discover'].includes(op) &&
+      (response.choices == null ||
+        (Array.isArray(response.choices) &&
+          response.choices.length <= 12 &&
+          response.choices.every(
+            (c) => Number.isSafeInteger(c?.number) && c.number > 0 && typeof c.active === 'boolean',
+          )))
+    );
+  if (!['launch', 'discover', 'snapshot', 'inspect'].includes(op)) return true;
+  return (
+    response.pending === false &&
+    ['uia2', 'uia3'].includes(response.backend) &&
+    typeof response.text === 'string' &&
+    /^[\da-f]{64}$/i.test(response.windowIdentity) &&
+    /^\d+$/.test(response.windowToken) &&
+    Array.isArray(response.controls) &&
+    response.controls.length <= 200 &&
+    response.controls.every(
+      (c) =>
+        typeof c?.name === 'string' &&
+        typeof c.automationId === 'string' &&
+        ['text', 'button', 'input'].includes(c.role) &&
+        typeof c.enabled === 'boolean' &&
+        (c.selector == null || typeof c.selector === 'string'),
+    )
+  );
 }
 
 function nativeCommand(app) {
@@ -137,7 +216,7 @@ export async function runnerReadiness(app) {
     return ['Choose a runner on the matching operating system.'];
   const { command, args } = nativeCommand(app);
   if (!(await lstat(command).catch(() => null))) return ['Install the native agent on the runner.'];
-  const agent = new JsonLineAgent(command, args);
+  const agent = new JsonLineAgent(command, args, app);
   try {
     const probe = await agent.call({ op: 'readiness', path: app.path });
     if (app.kind === 'macos') {
@@ -469,14 +548,16 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   };
 }
 
-async function nativeSession(app, { mobile, profile }) {
+async function nativeSession(app, { mobile, profile, discovery }) {
   const agentInfo = nativeCommand(app);
-  const agent = new JsonLineAgent(agentInfo.command, agentInfo.args);
+  const agent = new JsonLineAgent(agentInfo.command, agentInfo.args, app);
+  const poll = app.kind === 'windows' && discovery === true && !profile;
+  let probe;
   try {
-    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend });
+    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend, poll });
     if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
-    await agent.close();
+    await agent.close().catch(() => {});
     throw error;
   }
   async function capture(work) {
@@ -496,10 +577,27 @@ async function nativeSession(app, { mobile, profile }) {
   }
   const screenshot = () => capture((bytes) => bytes);
   return {
+    ...(poll
+      ? {
+          async discover(choice) {
+            // Keep the outbound channel free for Stop even while a UIA provider is hung.
+            probe ??= agent.call({ op: 'discover', choice });
+            const response = await Promise.race([probe, new Promise((resolve) => setTimeout(resolve, 250))]);
+            if (!response) return { pending: true };
+            probe = undefined;
+            const { pending, choices, backend, elapsedMs, candidates } = response;
+            return { pending, choices, backend, elapsedMs, candidates };
+          },
+        }
+      : {}),
     verifyIdentity: async () =>
-      verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile),
-    async snapshot() {
-      const response = await agent.call({ op: 'snapshot' });
+      verifyNativeAuthentication(
+        await agent.call({ op: app.kind === 'windows' ? 'inspect' : 'snapshot' }),
+        app,
+        profile,
+      ),
+    async snapshot(pinned = false) {
+      const response = await agent.call({ op: pinned && app.kind === 'windows' ? 'inspect' : 'snapshot' });
       if (app.kind === 'windows') {
         const controls = (response.controls || []).slice(0, 200).map((c) => ({
           name: String(c.name || '').trim(),
@@ -515,6 +613,10 @@ async function nativeSession(app, { mobile, profile }) {
           backend: response.backend,
           truncated: response.truncated,
           windowIdentity: response.windowIdentity,
+          windowToken: response.windowToken,
+          partial: response.partial,
+          candidates: response.candidates,
+          elapsedMs: response.elapsedMs,
         };
       }
       return {
@@ -532,14 +634,14 @@ async function nativeSession(app, { mobile, profile }) {
       const { action, value } = parseStep(raw);
       if (action === 'reload') throw new Error('reload is only supported for web and Electron sessions');
       if (action === 'click' || action === 'available') {
-        const state = await this.snapshot();
+        const state = await this.snapshot(action === 'click');
         if (app.kind === 'windows' && state.backend) {
           const matches = state.controls.filter((c) =>
             value.startsWith('@id:') ? c.automationId && '@id:' + c.automationId === value : c.name === value,
           );
           if (matches.length !== 1 || !matches[0].enabled || !matches[0].selector)
             throw Error('Control missing, disabled or ambiguous. Inspect the Windows controls.');
-          if (action === 'click') await agent.call({ op: 'click', name: value });
+          if (action === 'click') await agent.call({ op: 'click', name: matches[0].selector });
           return;
         }
         const current = exact(state.controls, value, ['button', 'text']);
@@ -578,7 +680,13 @@ async function nativeSession(app, { mobile, profile }) {
           });
       });
     },
-    close: () => agent.close(),
+    close: () =>
+      agent
+        .close()
+        .then((r) => ({ cleanup: r.cleanup }))
+        .catch((error) => {
+          if (app.kind === 'windows') throw error;
+        }),
   };
 }
 
@@ -587,6 +695,7 @@ export async function openSession(
   app,
   {
     mobile = false,
+    discovery = false,
     execution = 'unattended',
     profile,
     verify = false,
@@ -614,7 +723,7 @@ export async function openSession(
     throw new Error('Electron uses its bundled Chromium engine.');
   const driver = await (['web', 'electron'].includes(app.kind)
     ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
-    : nativeSession(app, { mobile, profile }));
+    : nativeSession(app, { mobile, profile, discovery }));
   if (!profile) return driver;
   const guarded = async (action) => {
     await driver.verifyIdentity();

@@ -4,13 +4,39 @@ import { sessionMap, combineMaps } from './navigation.mjs';
 import { db } from './db.mjs';
 import { requireValid } from './http.mjs';
 import { keyOf, logEvent, maskStep } from './interventions.mjs';
-import { lookup, session } from './sessions.mjs';
+import { lookup, openingSession, discoveryControl } from './sessions.mjs';
+import { randomUUID } from 'node:crypto';
 import { parse } from './planner.mjs';
 import { visualDiscovery } from '../runner/discovery.mjs';
 import { expand } from '../dashboard/library.js';
 import { buildHandbook, measures } from './handbook.mjs';
 
 const scans = new Set();
+const previews = new Map();
+
+// Only server-observed evidence can be accepted. The client submits a short-lived
+// receipt, never a replacement map. Closing the session precedes preview creation.
+export async function previewWindowsMap(target, map, diagnostic) {
+  const current = (await report(target)).scan?.screens || [];
+  const opening = map.screens[0];
+  const previous = current.filter((screen) => screen.journey?.length === 0).at(-1);
+  const match = current.find((screen) => screen.digest === opening.digest);
+  const ids = (screen) => new Set(screen?.controls.map((c) => c.automationId).filter(Boolean));
+  const old = ids(previous),
+    next = ids(opening);
+  const drift =
+    !match && previous
+      ? {
+          removed: [...old].filter((id) => !next.has(id)),
+          added: [...next].filter((id) => !old.has(id)),
+        }
+      : null;
+  const receipt = randomUUID();
+  if (previews.size >= 50) previews.delete(previews.keys().next().value);
+  previews.set(receipt, { target, map });
+  setTimeout(() => previews.delete(receipt), 300000).unref();
+  return { receipt, map, diagnostic, drift, recognized: !!match && !opening.partial && !opening.truncated };
+}
 export async function report(target) {
   const app = lookup(target).public;
   const { rows } = await db.query(
@@ -23,6 +49,10 @@ export async function report(target) {
     kind,
     at: recorded_at,
   }));
+  const retired = new Set(events.filter((e) => e.kind === 'retireScan').map((e) => e.scanId));
+  const sessions = events.filter(
+    (e) => e.kind === 'scan' && e.native && e.surface === app.kind && !retired.has(e.id),
+  );
   const saved = await db.query(
     'SELECT name,jsonb_array_length(revisions) AS revision,revisions -> -1 AS plan FROM test_library WHERE target=$1',
     [target],
@@ -98,7 +128,8 @@ export async function report(target) {
     contributions: events.filter((e) => e.kind === 'contribution'),
     outcomes: app.outcomes || [],
     scan: events.filter((e) => e.kind === 'scan' && !e.native).at(-1),
-    recorded: combineMaps(events.filter((e) => e.kind === 'scan' && e.native && e.surface === app.kind)),
+    recorded: combineMaps(sessions),
+    ...(app.kind === 'windows' ? { inventories: sessions.map(({ id, at }) => ({ id, at })) } : {}),
     workflows: [...workflows.values()],
     rules: [...rules.values()],
     defaults: [...defaults.values()],
@@ -142,17 +173,52 @@ export async function intelligence(input) {
   const { target, action = 'report' } = input;
   const app = lookup(target);
   if (action === 'report') return report(target);
+  if (action === 'discovery') return discoveryControl(input);
+  if (action === 'acceptScan' || action === 'discardScan') {
+    const entry = previews.get(input.receipt);
+    requireValid(entry && entry.target === target, 'Preview expired. Inspect again.', 409);
+    if (action === 'acceptScan') requireValid(input.confirm === true, 'Review the inventory first.');
+    previews.delete(input.receipt);
+    if (action === 'acceptScan') await logEvent(target, 'scan', entry.map);
+    return report(target);
+  }
+  if (action === 'retireScan') {
+    requireValid(
+      (await report(target)).inventories?.some((s) => s.id === input.scanId),
+      'Unknown Windows inventory.',
+    );
+    await logEvent(target, 'retireScan', { scanId: input.scanId });
+    return report(target);
+  }
   if (action === 'inventory') {
     requireValid(input.sandbox === true, 'Confirm a disposable guest environment.');
     requireValid(!scans.size, 'A discovery session is already running.', 409);
     scans.add(target);
     try {
-      const driver = await session(target);
+      const driver = await openingSession(target, input.discoveryId);
       const map = sessionMap(app.kind);
+      const windows = app.kind === 'windows';
+      let snapshot, closed;
       try {
-        map.observe(await driver.snapshot());
+        snapshot = await driver.snapshot(windows);
+        map.observe(snapshot);
       } finally {
-        await driver.close();
+        closed = await driver.close();
+      }
+      if (windows) {
+        requireValid(
+          closed?.cleanup === 'closed' && snapshot.windowIdentity,
+          'Windows cleanup or identity unverified. Update the runner.',
+        );
+        const { backend, candidates, elapsedMs } = snapshot;
+        return {
+          preview: await previewWindowsMap(target, map.result, {
+            backend,
+            candidates,
+            elapsedMs,
+            cleanup: closed.cleanup,
+          }),
+        };
       }
       await logEvent(target, 'scan', map.result);
     } finally {

@@ -5,6 +5,17 @@ ZIP into a new private, local folder. Run Start Runner.cmd as a standard user.
 The package includes Node.js and the self-contained .NET UI Automation agent.
 No GitHub Actions registration, SDK, browser or database is needed.
 
+Opening a Windows application
+
+Update the dashboard, API and whole runner package together. Use a disposable
+client with synthetic data. Keep its sign-in dialog or application in front.
+In Knowledge choose Inspect opening window. If asked, focus the intended
+window on this machine and select its active number in the dashboard.
+Stop discovery ends the launch attempt. Check the cleanup result before retrying.
+The helper closes the instance it launched, including any unsaved changes in
+that instance. It will not follow a launcher into another process. A toolbar
+or shell alone does not verify the contents of an embedded application.
+
 Team server over outbound HTTPS
 
 1. In the project, a server administrator opens Connections > Remote runners.

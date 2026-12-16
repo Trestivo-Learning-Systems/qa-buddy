@@ -52,6 +52,173 @@ function handbook(data) {
     ...data.sections.map(section),
   ].join('\n\n');
 }
+// A random receipt limits progress, Stop and selection to this launch.
+export async function openWindows(api, path, input, container) {
+  const discoveryId = crypto.randomUUID();
+  const control = (extra) =>
+    api('intelligence', {
+      target: input.target,
+      discoveryId,
+      action: 'discovery',
+      ...extra,
+    });
+  const panel = el('div', undefined, 'card');
+  const status = el('p', 'Waiting for an approved Windows window…');
+  const candidates = el('div', undefined, 'actions');
+  const stop = el('button', 'Stop discovery', 'light');
+  stop.type = 'button';
+  let done = false,
+    timer,
+    last,
+    stopping = false;
+  stop.onclick = () => {
+    stopping = stop.disabled = true;
+    status.textContent = 'Stopping discovery and checking cleanup…';
+    control({ stop: true }).catch(() => {});
+  };
+  const leave = () => {
+    if (!done) stop.click();
+  };
+  window.addEventListener('hashchange', leave);
+  async function poll() {
+    try {
+      const state = await control(stopping ? { stop: true } : {});
+      if (done || stopping) return;
+      const choices = state.choices || [];
+      status.textContent = choices.length
+        ? 'Multiple owned windows. Focus the intended window on the runner, then select it here.'
+        : 'Waiting for stable controls. Keep the approved window in front on the runner.';
+      if (state.backend)
+        status.textContent +=
+          ' ' +
+          state.backend.toUpperCase() +
+          ' · ' +
+          state.elapsedMs +
+          ' ms · ' +
+          state.candidates +
+          ' candidates';
+      if (last === JSON.stringify(choices)) return;
+      last = JSON.stringify(choices);
+      candidates.replaceChildren();
+      for (const { number, active } of choices) {
+        const button = el('button', 'Window ' + number + (active ? ' · active' : ''));
+        button.type = 'button';
+        button.disabled = !active;
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await control({ choice: number });
+          } catch (error) {
+            status.textContent = error.message;
+            last = null;
+          }
+        };
+        candidates.append(button);
+      }
+    } catch {
+      // The launch request owns the final error and cleanup result.
+    } finally {
+      if (!done) timer = setTimeout(poll, 450);
+    }
+  }
+  panel.append(status, candidates, stop);
+  container.append(panel);
+  timer = setTimeout(poll, 350);
+  try {
+    return await api(path, { ...input, discoveryId });
+  } finally {
+    done = true;
+    clearTimeout(timer);
+    window.removeEventListener('hashchange', leave);
+    panel.remove();
+  }
+}
+
+export async function reviewWindows(api, target, preview) {
+  const { receipt, map, recognized, drift, diagnostic } = preview;
+  const dialog = el('dialog', undefined, 'inventoryReview');
+  dialog.setAttribute('aria-label', 'Review Windows inventory');
+  dialog.append(
+    el('h2', 'Review Windows inventory'),
+    el(
+      'p',
+      'Check action labels and control IDs for private data before sharing. This preview expires in five minutes.',
+    ),
+  );
+  if (diagnostic)
+    dialog.append(
+      el(
+        'p',
+        diagnostic.backend.toUpperCase() +
+          ' · inspect · ' +
+          diagnostic.elapsedMs +
+          ' ms · ' +
+          diagnostic.candidates +
+          ' candidates · cleanup ' +
+          diagnostic.cleanup,
+      ),
+    );
+  if (recognized) dialog.append(el('p', 'The opening window matches a reviewed inventory.'));
+  if (drift)
+    dialog.append(
+      el(
+        'p',
+        'The opening window differs from the last inventory. Check the application version, runner and controls. Removed IDs · ' +
+          (drift.removed.join(', ') || 'none') +
+          '. Added IDs · ' +
+          (drift.added.join(', ') || 'none') +
+          '.',
+      ),
+    );
+  for (const screen of map.screens) {
+    dialog.append(
+      el(
+        'h3',
+        screen.path +
+          ' · ' +
+          screen.heading +
+          (screen.truncated || screen.partial ? ' · Partial coverage' : ''),
+      ),
+    );
+    dialog.append(
+      table(
+        ['Control', 'Action', 'ID', 'Enabled'],
+        screen.controls.map((c) => [c.controlType, c.name, c.automationId, c.enabled ? 'Yes' : 'No']),
+      ),
+    );
+  }
+  if (map.edges.length)
+    dialog.append(
+      table(
+        ['From', 'Action', 'To'],
+        map.edges.map((e) => [e.from, e.label, e.to]),
+      ),
+    );
+  for (const b of map.boundaries)
+    dialog.append(el('p', [b.from, b.label, b.reason].filter(Boolean).join(' · ')));
+  const discard = el('button', 'Discard', 'light'),
+    accept = el('button', 'Share reviewed map');
+  discard.onclick = () => dialog.close('discard');
+  accept.onclick = () => dialog.close('accept');
+  const buttons = el('div', undefined, 'actions');
+  buttons.append(discard, accept);
+  dialog.append(buttons);
+  document.body.append(dialog);
+  await new Promise((resolve) => {
+    dialog.onclose = resolve;
+    dialog.showModal();
+  });
+  dialog.remove();
+  const confirm = dialog.returnValue === 'accept';
+  const data = await api('intelligence', {
+    action: confirm ? 'acceptScan' : 'discardScan',
+    target,
+    receipt,
+    confirm,
+  });
+  return { data, confirm };
+}
+
 export async function renderIntelligence(api, apps, draft, member) {
   const target = $('#intelTarget'),
     status = $('#intelStatus'),
@@ -77,8 +244,18 @@ export async function renderIntelligence(api, apps, draft, member) {
     $('#intelActions').disabled = true;
     body.inert = true;
     try {
-      const data = await api('intelligence', { target: current, action, ...params });
+      const input = { target: current, action, ...params };
+      let data =
+        action === 'inventory' && app?.kind === 'windows'
+          ? await openWindows(api, 'intelligence', input, $('#intelOpening'))
+          : await api('intelligence', input);
       if (current !== target.value || location.hash !== '#intelligence') return;
+      if (data.preview) {
+        const reviewed = await reviewWindows(api, current, data.preview);
+        paint(reviewed.data);
+        status.textContent = reviewed.confirm ? 'Reviewed inventory shared.' : 'Inventory discarded.';
+        return;
+      }
       paint(data);
       if (['publish', 'sync', 'signal'].includes(action)) {
         const panel = body.querySelector(action === 'signal' ? '#signals' : '#confluence');
@@ -137,6 +314,19 @@ export async function renderIntelligence(api, apps, draft, member) {
             ' sessions. Coverage counts recorded actions among discovered enabled controls. Unseen windows are unknown.',
         ),
       );
+    if (data.inventories?.length && member?.role !== 'tester' && member?.role !== 'viewer') {
+      const history = el('details');
+      history.append(el('summary', 'Windows inventories'));
+      for (const scan of data.inventories) {
+        const row = el('div', undefined, 'actions');
+        row.append(
+          el('span', new Date(scan.at).toLocaleString()),
+          command('Revoke inventory', () => act('retireScan', { scanId: scan.id })),
+        );
+        history.append(row);
+      }
+      body.append(history);
+    }
     const groups = [];
     jump.onchange = () => {
       const group = groups[jump.selectedIndex - 1];

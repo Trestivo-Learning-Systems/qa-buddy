@@ -713,6 +713,7 @@ footer a {
 #help:hover {
   text-decoration: underline;
 }
+.inventoryReview,
 #guide {
   width: min(740px, 96vw);
   max-height: 88dvh;
@@ -723,6 +724,17 @@ footer a {
   padding: 0;
   overscroll-behavior: contain;
 }
+dialog.inventoryReview {
+  padding: 20px 24px 0;
+  overflow-wrap: anywhere;
+}
+.inventoryReview .actions {
+  position: sticky;
+  bottom: 0;
+  padding: 16px 0;
+  background: #fffdf8;
+}
+.inventoryReview::backdrop,
 #guide::backdrop {
   background: #0e29289c;
 }
