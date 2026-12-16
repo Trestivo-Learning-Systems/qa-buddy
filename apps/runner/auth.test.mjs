@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import playwright from 'playwright';
 import { staff } from '../demo-app/staff.mjs';
-import { AuthenticationRequired, prepareAuthentication, signIn } from './auth.mjs';
+import { openSession } from './engine.mjs';
+import {
+  AuthenticationRequired,
+  captureInteractive,
+  prepareAuthentication,
+  restoreSessionStorage,
+  signIn,
+} from './auth.mjs';
 
 const { chromium } = playwright;
 
@@ -193,4 +201,83 @@ test('prompt categories distinguish a key request from ordinary application text
   assert.equal(await challengeKind(page), 'key');
   await page.setContent('<h1>Check your phone and approve the sign-in</h1>');
   assert.equal(await challengeKind(page), 'push');
+});
+
+test('explicitly allowed target sessionStorage replays once and stays inside the target origin', async (t) => {
+  const originalDirectory = process.cwd();
+  const folder = await mkdtemp(join(tmpdir(), 'qa-buddy-session-storage-'));
+  const appServer = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<!doctype html><main id="app"></main><script>
+      const app = document.querySelector('#app');
+      const render = () => {
+        if (sessionStorage.getItem('spa-session') === 'synthetic-session')
+          app.innerHTML = '<h1>Synthetic spa owner</h1><button id="signout">Sign out</button>';
+        else app.innerHTML = '<h1>Sign in</h1><button id="signin">Sign in</button>';
+        document.querySelector('#signin')?.addEventListener('click', () => { sessionStorage.setItem('spa-session', 'synthetic-session'); render(); });
+        document.querySelector('#signout')?.addEventListener('click', () => { sessionStorage.clear(); render(); });
+      }; render();
+    </script>`);
+  }).listen(0, '127.0.0.1');
+  const otherServer = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end('<h1>Unrelated origin</h1>');
+  }).listen(0, '127.0.0.1');
+  await Promise.all([once(appServer, 'listening'), once(otherServer, 'listening')]);
+  const origin = `http://127.0.0.1:${appServer.address().port}`;
+  const originalOrigins = process.env.PACK_AUTH_SESSION_ORIGINS;
+  const originalKey = process.env.PACK_AUTH_STATE_KEY;
+  process.chdir(folder);
+  process.env.PACK_AUTH_SESSION_ORIGINS = origin;
+  process.env.PACK_AUTH_STATE_KEY = randomBytes(32).toString('hex');
+  t.after(async () => {
+    process.chdir(originalDirectory);
+    await Promise.all([new Promise((done) => appServer.close(done)), new Promise((done) => otherServer.close(done))]);
+    await rm(folder, { recursive: true, force: true });
+    if (originalOrigins === undefined) delete process.env.PACK_AUTH_SESSION_ORIGINS;
+    else process.env.PACK_AUTH_SESSION_ORIGINS = originalOrigins;
+    if (originalKey === undefined) delete process.env.PACK_AUTH_STATE_KEY;
+    else process.env.PACK_AUTH_STATE_KEY = originalKey;
+  });
+  const app = {
+    id: 'synthetic-spa',
+    kind: 'web',
+    path: origin + '/',
+    profiles: [{ id: 'owner', method: 'interactive', verifyText: 'Synthetic spa owner' }],
+  };
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const capture = await prepareAuthentication(app, 'owner', true);
+  const capturePage = await browser.newPage();
+  await capturePage.goto(app.path);
+  const pending = captureInteractive(capturePage, capture);
+  await capturePage.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await pending;
+  const encrypted = await readFile(join('data/auth-state', 'synthetic-spa~owner.json.enc'), 'utf8');
+  assert(!encrypted.includes('synthetic-session'));
+
+  const driver = await openSession(app, { profile: 'owner' });
+  try {
+    await driver.step('see Synthetic spa owner');
+  } finally {
+    await driver.close();
+  }
+
+  const replay = await prepareAuthentication(app, 'owner');
+  const context = await browser.newContext(replay.context);
+  const page = await context.newPage();
+  const restore = await restoreSessionStorage(page, replay);
+  await page.goto(app.path);
+  await restore?.dispose();
+  await page.getByText('Synthetic spa owner', { exact: true }).waitFor();
+  await page.goto(`http://127.0.0.1:${otherServer.address().port}/`);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('spa-session')), null);
+
+  await page.goto(app.path);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('spa-session')), null);
+  await context.close();
 });

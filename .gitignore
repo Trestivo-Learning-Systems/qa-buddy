@@ -28,3 +28,8 @@ credentials.json
 
 tests/windows/Fixture/bin/
 tests/windows/Fixture/obj/
+.qa-buddy-launcher.json
+.qa-buddy-install.json
+.qa-buddy-stop-*
+infra/installer/bin/
+infra/installer/obj/

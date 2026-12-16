@@ -30,7 +30,7 @@ Create `data/apps.json` on the machine running the API, or set PACK_APPS_FILE to
 - **Web:** existing PACK_TARGETS URLs still work. Use a catalog entry for named templates or a remote runner. Web sessions use Chromium and restrict requests to the target origin.
 - **Electron:** supply an absolute path to a Playwright-compatible Electron executable, not a .app directory. On macOS, use the binary inside Contents/MacOS. For a development runtime, pass the app entry point in args. For packaged apps omit args unless needed. QA Buddy operates on the first renderer window. Test with a disposable profile, not a running personal instance.
 - **macOS:** install the Swift command-line tools, then run `sh infra/macos/agent/build.sh` on the Mac. Grant the runner Accessibility access and, for screenshots and visual checks, Screen Recording. Quit the target first. See [macOS permissions and protocol](../infra/macos/README.md).
-- **Windows:** install the .NET 8 SDK on an interactive Windows desktop. Follow the [Windows build and allowlist instructions](../tests/windows/README.md). Publish to artifacts/windows-agent. Set QA_BUDDY_DESKTOP_ALLOWLIST to the test app's folder and QA_BUDDY_DESKTOP_ARTIFACTS to a writable scratch folder before starting QA Buddy. The runner launches the agent; do not leave a separate agent console open.
+- **Windows:** for a remote session use the [portable Windows x64 runner](../tests/windows/README.md#portable-download). For a local source build install the .NET 8 SDK on an interactive Windows desktop. Follow the [Windows build and allowlist instructions](../tests/windows/README.md). Publish to artifacts/windows-agent. Set QA_BUDDY_DESKTOP_ALLOWLIST to the test app's folder and QA_BUDDY_DESKTOP_ARTIFACTS to a writable scratch folder before starting QA Buddy. The runner launches the agent; do not leave a separate agent console open.
 
 Override the native helper location with an absolute `agent` path on an app entry, or QA_BUDDY_MACOS_AGENT / QA_BUDDY_WINDOWS_AGENT. Native paths identify the application itself; args are for Electron only. Use a dedicated unlocked test account with synthetic data. Launching a new process does not reset user preferences, files or backend state. A VM snapshot reset is a separate operator or CI action.
 
@@ -77,6 +77,10 @@ click-image save | ocr Saved
 Screenshots cover the app window or browser viewport, not a scrolled page. Failed steps attempt a PNG capture under data/evidence on the API host. The journal and run details link to the image. Trackers and webhooks receive failure text and references, not PNG bytes. Remove old images separately from database backups; screenshots can include sensitive content. Only use trusted local accounts and sandbox data.
 
 ## Remote runner or dedicated VM
+
+**Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked.
+
+**Source-based setup for other platforms or custom catalogs**
 
 1. Install the project and runtime dependencies on the target machine. No PostgreSQL service is needed there. Set up an appropriate local catalog as above. For example, the VM might contain just the billing entry.
 2. Generate a long random secret, e.g. `openssl rand -hex 32`. Set PACK_RUNNER_TOKEN on the runner and the same value in PACK_RUNNER_BILLING on the API. Never commit either value. Start `npm run runner` in the logged-in session. The service listens on 127.0.0.1:4180; override PACK_RUNNER_PORT if needed.

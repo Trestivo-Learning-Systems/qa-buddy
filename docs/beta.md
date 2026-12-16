@@ -1,13 +1,17 @@
-# Self-hosted beta · 0.2.0-beta.1
+# Self-hosted beta · 0.2.0-beta.2
 
-QA Buddy is a local application for one trusted operator and one active campaign at a time. The dashboard, API and PostgreSQL stay on loopback. A target login authenticates your test identity inside that application. It does not restrict access to QA Buddy. Do not publish the dashboard or entire API to the internet.
+QA Buddy defaults to one local owner and one active campaign at a time. [Team roles and parallel runners](learning.md#shared-knowledge-and-optional-management) are optional. Keep the dashboard and API on loopback. Use separate [test identities](authentication.md) for the applications you test.
 
 ## Install or upgrade
 
-1. Extract the checked source archive on the runner. Install Node 22.13 or later and Docker Compose. Run `npm ci`, `npm run db:up` and `npm run install:browsers`. Use `npm run install:matrix` for Firefox and WebKit too. Linux may also require Playwright system dependencies.
-2. For an upgrade, stop the old API between tests and back up PostgreSQL plus the private configuration and data directories. Keep the existing database, credentials and authentication encryption key. Startup adds evidence columns and indexes. Releases ship without credentials or a prepared database.
-3. Run `npm run dev` and open [Workspace](http://127.0.0.1:4175). Use **Guide** for the full workflow. Keep the included demo, select Local and leave advanced settings closed to start.
-4. To roll back, stop the beta, restore the earlier application and its matching backup, then check saved campaigns before restarting automation. A backup can contain private material. Protect it separately from source releases.
+**New installation**. Follow the [first-run guide](setup-wizard.md) to start the launcher, replace the initial username and password, and run the local readiness checks. For a source development environment, see [manual startup](../README.md#manual-development-start). Use `npm run install:matrix` if you need Firefox and WebKit too.
+
+**Upgrade an existing installation**
+
+1. Finish campaigns, [check the release file and create a backup](maintenance.md). Preserve PostgreSQL, private configuration, data and evidence separately. Stop the old application before changing files.
+2. [Stage the verified update](updates.md) in a separate folder. Preserve the existing database connection, volume, credentials and `PACK_AUTH_STATE_KEY`. Source releases exclude private settings, workspace data and [generated runner downloads](components.md#prepare-downloads-on-the-api-host).
+3. Use the [start launcher](setup-wizard.md#start-and-stop). Sign in as usual or [change your username and password](setup-wizard.md#change-the-local-sign-in). If upgrading from a version without a local owner, [claim the workspace](setup-wizard.md#claim-the-local-workspace) once. Existing team accounts stay in effect. Check readiness and verify a saved test and run before resuming automation.
+4. To roll back, stop the beta and restore the earlier application with its matching backup. Check saved campaigns again.
 
 ## Try the release workflow
 
@@ -52,10 +56,10 @@ For optional aggregate email only, set one `PACK_REPORT_EMAIL` and use `npm run 
 
 ## CI and test isolation
 
-**Beta checks** uses a disposable hosted Linux runner with PostgreSQL. It exercises browser tests and dashboard workflows. The manual self-hosted workflow retains its separate interactive Windows job. Web shards each write a manifest and a report. The merge runner must have a local results API at port 4174. Missing, duplicated or inconsistent shard evidence, runner errors and mismatched receipts fail the merge. A rerun needs the full shard set from one attempt. Keep pipeline artifacts private and synthetic.
+**Beta checks** uses a disposable hosted Linux runner with PostgreSQL. It exercises browser tests and dashboard workflows. The manual self-hosted workflow retains its separate interactive Windows job. Web shards each write a manifest and a report. The merge runner must have a local results API at port 4174. Set the repository secrets `PACK_REPORTER_USER` and `PACK_REPORTER_TOKEN` for a permitted reporter before dispatching the workflow. Missing, duplicated or inconsistent shard evidence, runner errors and mismatched receipts fail the merge. A rerun needs the full shard set from one attempt. Keep pipeline artifacts private and synthetic.
 
-For local development use an isolated database and API. The Studio and beta smoke tests create demo history. Set `PACK_DASHBOARD_URL` to that dashboard and `QA_BUDDY_DISPOSABLE=1` before `npm run test:beta`. Set `PACK_TEST_DATABASE_URL` for the PostgreSQL integration tests. `QA_BUDDY_TEST_BROWSERS=1` exercises all three browser launchers. `QA_BUDDY_BROWSERS=chromium,firefox,webkit` runs the bundled storefront matrix.
+For local development use an isolated database and API. The Studio and beta smoke tests create demo history. Set `QA_BUDDY_TEST_USER` and `QA_BUDDY_TEST_PASSWORD` for its disposable local account. Set `PACK_DASHBOARD_URL` to that dashboard and `QA_BUDDY_DISPOSABLE=1` before `npm run test:beta`. Set `PACK_TEST_DATABASE_URL` for the PostgreSQL integration tests. `QA_BUDDY_TEST_BROWSERS=1` exercises all three browser launchers. `QA_BUDDY_BROWSERS=chromium,firefox,webkit` runs the bundled storefront matrix.
 
 ## Beta limits
 
-This release uses a single trusted operator, local evidence storage and one active campaign. Local approvals are not independently authenticated. Tracker updates are scoped to each campaign. Issue closure and deployment remain external. Visual comparison is pixel-based and expects stable guest screens. Accessibility checks are limited heuristics. The testing modes cover functional behavior and ordinary edge cases. Validate integrations with your own sandbox before using them for a release decision.
+Evidence is stored locally. With a single owner, approvals share one identity. Tracker updates are scoped to each campaign. Issue closure and deployment remain external. Visual comparison is pixel-based and expects stable guest screens. Accessibility checks are limited heuristics. The testing modes cover functional behavior and ordinary edge cases. Validate integrations with your own sandbox before using them for a release decision.

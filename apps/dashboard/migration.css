@@ -1,0 +1,154 @@
+.campaign-start {
+  display: grid;
+  gap: 8px;
+}
+.hero #migrate {
+  background: transparent;
+  border: 1px solid #ffffff70;
+  color: white;
+}
+.hero #migrate:hover {
+  background: #ffffff18;
+}
+#migrateDocs {
+  margin-top: 16px;
+}
+#migration {
+  width: min(940px, 96vw);
+  max-height: 94dvh;
+  background: #fffdf8;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: clamp(14px, 3vw, 28px);
+  overflow-wrap: anywhere;
+}
+#migration::backdrop {
+  background: #123331aa;
+}
+.migration-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.migration-row:first-child {
+  margin-top: 0;
+}
+.migration-row > :first-child {
+  flex: 1;
+}
+.migration-row select {
+  width: auto;
+}
+.migration-row input,
+.migration-row select {
+  min-width: 125px;
+  margin: 0;
+  padding: 8px;
+}
+.migration-files {
+  padding: 12px 16px;
+  background: #edf4f0;
+  border-radius: 12px;
+  margin: 14px 0;
+}
+.migration-files label {
+  margin: 0;
+}
+#migrationFiles {
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+#migrationNotice,
+#caseIssue {
+  white-space: pre-line;
+  color: #944119;
+}
+.migration-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  border-block: 1px solid var(--line);
+}
+#caseList,
+#casePreview {
+  max-height: 44vh;
+  min-height: 250px;
+  overflow: auto;
+}
+#casePreview {
+  padding: 12px 16px;
+  border-left: 1px solid var(--line);
+}
+#casePreview pre {
+  margin: 8px 0;
+  max-height: 130px;
+}
+#casePreview label {
+  margin-top: 10px;
+}
+#casePreview textarea {
+  min-height: 74px;
+}
+.case-row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  padding: 3px 8px;
+}
+.case-row button {
+  text-align: left;
+  color: inherit;
+  background: none;
+  padding: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.case-row:hover,
+.case-row:has([aria-current='true']) {
+  background: #e0efea;
+}
+.case-row:has([aria-current='true']) {
+  box-shadow: inset 3px 0 var(--green);
+}
+.case-row small {
+  margin: 0;
+  font-weight: 400;
+}
+.case-row input {
+  margin: 0;
+  flex: none;
+}
+#migration button:disabled {
+  cursor: default;
+}
+@media (max-width: 650px) {
+  .migration-panels {
+    grid-template-columns: 100%;
+  }
+  #caseList {
+    min-height: 0;
+    max-height: 22vh;
+  }
+  #casePreview {
+    border: none;
+    max-height: none;
+    min-height: 0;
+    padding: 8px 0;
+  }
+  #workspace .hero {
+    flex-wrap: wrap;
+  }
+}
+#migrationReview > .migration-row:last-child {
+  position: sticky;
+  bottom: -1px;
+  background: #fffdf8;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  margin-bottom: 0;
+}

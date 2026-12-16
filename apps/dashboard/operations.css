@@ -1,0 +1,229 @@
+.connection-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 16px 0 20px;
+  padding: 4px;
+  gap: 4px;
+  background: #e6e8df;
+  border-radius: 13px;
+}
+.connection-tabs a {
+  flex: 1 0 auto;
+  padding: 9px 12px;
+  border-radius: 10px;
+  text-align: center;
+  color: #405c57;
+}
+.connection-tabs a:hover {
+  background: #f7faf5;
+  text-decoration: none;
+}
+.connection-tabs a[aria-current] {
+  background: #fffdf8;
+  box-shadow: 0 1px 5px #1c393523;
+  color: #125862;
+}
+.operations :is(.actions, .row, .entry),
+#setupWizard .actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.operations :is(input, select, textarea, .grow, button, a, details, pre),
+#setupWizard :is(input, select, button, a) {
+  min-width: 0;
+  max-width: 100%;
+}
+.operations :is(h2, h3) + p {
+  margin-top: 5px;
+}
+.operations :is(button, .button, details, pre) + :is(button, .button, p, details),
+#setupWizard p + p {
+  margin-top: 8px;
+}
+.operations .actions > :is(button, .button) {
+  margin-top: 0;
+}
+.operations code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .connection-tabs a {
+    flex: 1 1 45%;
+    padding: 8px 4px;
+    font-size: 14px;
+  }
+  .operations .actions button:last-child {
+    margin-left: 0;
+  }
+  .operations ol {
+    padding-left: 20px;
+  }
+}
+.locked body {
+  padding: 0;
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+}
+.locked body > :not(#account) {
+  display: none !important;
+}
+#account {
+  width: min(92vw, 440px);
+  padding: 40px 0;
+}
+#account .logo {
+  justify-content: center;
+  margin-bottom: 26px;
+  color: #12324a;
+  font-weight: 750;
+}
+#account .card {
+  padding: clamp(22px, 5vw, 36px);
+  margin: 0;
+  box-shadow: 0 12px 38px #16332e0c;
+}
+#account h1 {
+  font-size: 27px;
+  line-height: 1.2;
+  margin: 7px 0 12px;
+}
+#account p {
+  color: #49615d;
+}
+#account label {
+  margin-top: 16px;
+}
+#account button {
+  width: 100%;
+  margin: 24px 0 0;
+}
+#account #accountError {
+  margin-top: 16px;
+  color: #a43323;
+}
+#account b,
+.setup-wizard b {
+  color: #166b75;
+  font-size: 12px;
+  letter-spacing: 1.4px;
+}
+#signOut {
+  padding: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 500px) {
+  #signOut {
+    padding: 6px 2px;
+    min-width: 0;
+    background: transparent;
+  }
+  .bar {
+    column-gap: 8px;
+  }
+}
+#setupWizard {
+  margin: 18px 0;
+}
+#setupWizard .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#setupWizard .row h2 {
+  margin: 5px 0;
+}
+#setupWizard ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+#setupWizard li {
+  background: #f4f6f0;
+  border-radius: 10px;
+  padding: 12px;
+}
+#setupWizard li small {
+  display: block;
+}
+#setupWizard [aria-label='Needs attention'] {
+  color: #9d4926;
+}
+#setupWizard .actions {
+  margin-top: 12px;
+}
+.component-grid,
+#pairStart {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr));
+  gap: 16px;
+  margin: 18px 0;
+}
+.component-grid article {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.component-grid h3 {
+  margin: 0;
+}
+.component-grid small {
+  display: block;
+  margin-top: 14px;
+}
+.component-grid .button {
+  display: inline-block;
+  margin-top: 10px;
+}
+#pairStart label {
+  margin: 0;
+}
+#pairCode pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.operations :is(details, .actions) {
+  margin-top: 18px;
+}
+.operations summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+.operations pre {
+  overflow: auto;
+  max-width: 100%;
+}
+
+.component-ready {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.component-ready p {
+  flex: 1;
+}
+
+#maintenanceStatus {
+  overflow-wrap: anywhere;
+}
+#restorePreview,
+#maintenanceStatus,
+#pairError {
+  margin: 12px 0;
+  color: #125862;
+}
+#maintenance details p {
+  margin-top: 10px;
+}
+#maintenance details button {
+  margin-top: 10px;
+}
+#confirmationText {
+  font-size: 15px;
+  user-select: all;
+  font-weight: 700;
+}

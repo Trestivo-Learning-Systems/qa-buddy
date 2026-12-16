@@ -1,0 +1,41 @@
+QA Buddy | macOS Apple silicon desktop runner
+
+Use a dedicated, signed-in, unlocked Mac. Compare the ZIP's SHA-256 with
+Connections > Downloads on the trusted QA Buddy host before extracting.
+In the folder containing the ZIP, run
+
+  shasum -a 256 qa-buddy-macos-arm64.zip
+
+Extract the whole ZIP into a private folder. It includes Node.js, the runner
+and a native Accessibility helper. Native app checks need no SDK or database.
+Quit the approved test application before opening a session.
+
+1. On the API host, open an authenticated tunnel to the Mac. For an existing
+   SSH connection, replace the user and host in this example.
+
+   ssh -N -L 127.0.0.1:4181:127.0.0.1:4180 qa@mac-vm
+
+   Keep the tunnel open. The runner listens on loopback only.
+2. In QA Buddy, choose Connections > Remote runners. Enter a label, the ID
+   macos-qa, type macOS app and endpoint http://127.0.0.1:4181. Choose
+   Generate pairing code.
+3. On the Mac, double-click Start Runner.command. Enter the matching app ID
+   and the full path to the approved .app bundle. Choose pairing (P) and
+   paste the code at the hidden prompt. Keep this console open.
+4. In QA Buddy, choose Verify and connect within ten minutes. Select Verify.
+   On the Mac, open System Settings > Privacy & Security > Accessibility and
+   allow the terminal that started the runner. Screen Recording is needed
+   for screenshots and image checks. Verify again after changing permissions.
+5. In Desktop, choose macOS app and the registered target. Use synthetic data.
+
+Ctrl+C stops the runner. On the next start, reuse the saved connection for
+the same user, app ID and path. To rotate the token, finish active sessions,
+disconnect in QA Buddy, generate a new code and decline reuse on the Mac.
+
+For an existing manual API catalog entry, choose manual (m) at the pairing
+prompt and enter its matching private runner token. Keep tokens out of the
+catalog and test scripts.
+
+To check the extracted package from Terminal without starting a session, run
+
+  ./node/bin/node launcher.mjs --check

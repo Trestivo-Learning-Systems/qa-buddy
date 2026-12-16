@@ -1,3 +1,4 @@
+import { signInForCheck } from './dashboard-login.mjs';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 const url = process.env.PACK_DASHBOARD_URL || 'http://127.0.0.1:4175';
@@ -7,6 +8,7 @@ assert(
 );
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+await signInForCheck(page, url);
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.setDefaultTimeout(12000);

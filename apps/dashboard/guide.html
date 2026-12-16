@@ -21,7 +21,7 @@
       <summary>Getting started · Your first campaign</summary>
       <p>
         A campaign is a saved plan. A round is one execution of that plan. Try the included coffee shop first.
-        You need no credentials and the demo sends no issues.
+        Once you sign in to QA Buddy, the demo needs no additional account. Use JSON to keep results local.
       </p>
       <ol>
         <li>
@@ -49,40 +49,128 @@
       </p>
       <button id="replay">Show getting started in Workspace</button>
     </details>
-    <details data-topic="install" data-group="Start" data-steps="Install / Start services / Back up data">
-      <summary>Install, start and back up QA Buddy</summary>
+    <details data-topic="install" data-group="Start" data-steps="Start QA Buddy / Replace credentials / Check readiness">
+      <summary>Start, sign in and check system readiness</summary>
       <p>
-        From the project directory use Node 22.13 or newer and Docker Compose. For a separate PostgreSQL
-        installation, set DATABASE_URL in .env and skip db:up. Use a dedicated database with table creation
-        access.
+        Install Node.js 22.13 or newer and start Docker Desktop with Compose. For an external PostgreSQL
+        database, set <code>DATABASE_URL</code> in the private <code>.env</code> file before starting.
+        Use a dedicated database with permission to create and write tables.
       </p>
-      <pre>
-npm ci
+      <ol>
+        <li>Open <strong>Start QA Buddy.command</strong> on macOS or <strong>Start QA Buddy.cmd</strong>
+          on Windows. On Linux run <code>npm run start:local</code>. Leave the window open.</li>
+        <li>Keep the dashboard on loopback. At <strong>Set up QA Buddy</strong>, use the starter username
+          and password printed in the launcher. Replace both within ten minutes. Choose a new username
+          of 3–64 characters and a unique password of at least 15 characters. Save them in a password
+          manager. Select <strong>Save and check this computer</strong>. Team members use their configured
+          accounts.</li>
+        <li>In <strong>Workspace</strong>, managers can choose <strong>Show details</strong> to check Node.js,
+          the database, private settings, Chromium, the demo and evidence storage. Use
+          <strong>Install Chromium</strong> if needed. Correct any other issues and choose
+          <strong>Check again</strong>, then <strong>Open guided campaign</strong>.</li>
+        <li>After testing, sign out and use the matching <strong>Stop QA Buddy</strong> launcher or
+          <code>npm run stop:local</code>. PostgreSQL and its data stay in place.</li>
+      </ol>
+      <p>
+        After an upgrade, sign in as usual or choose <strong>Change username and password</strong>.
+        Enter your current local sign-in, the new username and the new password twice.
+        Choose <strong>Save and sign in</strong>. Your library, history and runner pairings stay in place.
+        Other sessions and outstanding recovery codes expire. Update any reporters that use this account.
+      </p>
+      <p>
+        If you forgot the local owner password, open <strong>Recover QA Buddy</strong> on the host
+        and type <code>RECOVER</code>. Choose <strong>Forgot your password?</strong> on the sign-in
+        screen and enter the private code within ten minutes. Resetting signs out all sessions.
+      </p>
+      <p>
+        The launcher retries unexpected service failures up to twice. Check interrupted runs before restarting them.
+        If the dashboard is unavailable, check the launcher and database. The demo uses port 4173,
+        the API 4174 and the dashboard 4175. Use <code>npm run setup:check</code> for diagnostics.
+        Keep the original database password and <code>PACK_AUTH_STATE_KEY</code> when upgrading.
+      </p>
+    </details>
+    <details data-topic="pairing" data-group="Start" data-steps="Download runner / Generate code / Verify and connect">
+      <summary>Download, pair and disconnect a remote runner</summary>
+      <ol>
+        <li>In <strong>Connections → Downloads</strong>, choose Windows x64 or Apple silicon macOS.
+          Compare the archive’s SHA-256 with the displayed value, then extract the full folder
+          on a dedicated, unlocked test desktop.</li>
+        <li>For an approved SSH alias in <code>PACK_RUNNER_SSH_HOSTS</code>, choose <strong>Managed SSH
+          tunnel</strong> and select the alias. Otherwise open an authenticated tunnel on the API host
+          to port 4180 on the desktop’s loopback interface. Keep the runner open while testing.</li>
+        <li>As a manager, open <strong>Connections → Remote runners</strong>. Enter a label, unique application
+          ID and application type. For an existing tunnel enter an API-host endpoint such as <code>http://127.0.0.1:4181</code>.
+          Choose <strong>Generate pairing code</strong>.</li>
+        <li>On the desktop, open <strong>Start Runner.cmd</strong> or <strong>Start Runner.command</strong>.
+          Enter the same application ID, the approved application path and the one-time code.
+          Select <strong>Verify and connect</strong> in QA Buddy within ten minutes.</li>
+      </ol>
+      <p>
+        Use <strong>Verify</strong> to check connectivity and permissions. On later starts, reuse the saved
+        connection. To remove the registration, finish active sessions and choose <strong>Disconnect</strong>.
+        This leaves the runner’s saved credential on the test machine. Stop the runner and decline reuse
+        when pairing again to generate a new token.
+      </p>
+    </details>
+    <details data-topic="maintenance" data-group="Start" data-steps="Download backup / Check backup / Restore records">
+      <summary>Back up, restore, check updates and collect diagnostics</summary>
+      <p>
+        Open <strong>Connections → Maintenance</strong> as a manager. Wait for testing and reporting to
+        finish. <strong>Download backup</strong> saves a readable, signed JSON file for this installation.
+        To move to another computer, select <strong>Encrypt the backup and include configuration and runner
+        pairings</strong> first. Keep the recovery passphrase of at least 16 characters separately.
+      </p>
+      <p>
+        Both options include library entries, campaigns, run history, sites and profile metadata.
+        With encryption enabled, select <strong>Include screenshots and visual baselines</strong> to back up
+        local PNG files up to 24 MiB total. Keep separate copies of browser state and external files.
+        The destination’s owner account stays in place. Set it up first on a new installation.
+      </p>
+      <ol>
+        <li><strong>Restore replaces existing records.</strong> Save a current backup before continuing.
+          Under <strong>Restore a backup</strong>, select a trusted backup JSON file up to 45 MiB.</li>
+        <li>For encrypted files, enter the recovery passphrase and select <strong>Check backup</strong>.
+          Review the date and record counts. To recover private settings too, choose
+          <strong>Recover configuration into a new private folder</strong>.</li>
+        <li>Choose <strong>Restore missing screenshots and visual baselines</strong> for a backup with evidence.
+          Conflicting files stop the restore. Type the exact confirmation shown, then select <strong>Restore database records</strong>.
+          Review any staged files in <code>data/recovered-config/</code> before merging them into live
+          settings. Restart QA Buddy and verify a known test and run.</li>
+      </ol>
+      <p>
+        <strong>Update status</strong> compares a source ZIP with a trusted SHA-256 and shows its version.
+        After backing up, stop the app and open <strong>Stage Update</strong> in <code>infra/update</code>.
+        Check the new installation before retiring the original. Open <strong>Diagnostic preview</strong> before downloading and sharing
+        a redacted diagnostic.
+      </p>
+    </details>
+    <details data-topic="manual" data-group="Start" data-steps="Prepare dependencies / Start services / Open Workspace">
+      <summary>Manual development startup and legacy SQLite import</summary>
+      <p>
+        For a manual start with Docker Compose, run these commands from the project folder.
+        With an external database, set <code>DATABASE_URL</code> in <code>.env</code> and replace
+        <code>npm run db:up</code> with <code>npm run setup:local</code> on first use.
+      </p>
+      <pre>npm ci
 npm run install:browsers
 npm run db:up
 npm run dev</pre>
       <p>
-        For new installations, db:up creates a private database password and an encryption key in .env. Keep
-        the file outside Git and protect its backup. Existing databases need their current password configured
-        before startup. Changing .env alone does not change a PostgreSQL password.
+        Open http://127.0.0.1:4175. Ctrl+C stops the app. Docker Compose keeps the database in its volume
+        after <code>docker compose stop</code>. Keep the private <code>.env</code> outside Git.
       </p>
       <p>
-        Open http://127.0.0.1:4175. The demo runs on 4173 and the API on 4174. On later starts run the last
-        two commands. Ctrl+C stops the app. Docker Compose keeps the database in its volume after docker
-        compose stop.
-      </p>
-      <p>
-        Back up PostgreSQL with pg_dump and retain local artifact files separately. To migrate legacy SQLite
-        history, stop the old API, start PostgreSQL and run
-        <code>npm run db:import -- data/pack.db</code> once before your first new run. The importer needs an
-        empty runs table.
+        Only for legacy SQLite history, stop the old API, start PostgreSQL and run
+        <code>npm run db:import -- data/pack.db</code> once before your first new run. The importer needs
+        an empty runs table. For manual test documents use <strong>Workspace → Migrate QA cases</strong>.
       </p>
     </details>
     <details data-topic="environment" data-group="Start" data-steps="Connections / Add environment / Choose target">
       <summary>Add a test environment</summary>
       <p>
-        Copy .env.example to .env in the project directory if you do not already have one. Set PACK_TARGETS to
-        comma-separated URLs your runner can reach. Restart npm run dev and reload the dashboard. Choose the
+        For an HTTPS site, use <strong>Connections → Applications → Add an online web application</strong>.
+        To configure a fixed list in the project’s private .env file, set PACK_TARGETS to comma-separated
+        URLs your runner can reach. Restart QA Buddy and reload the dashboard. Choose the
         new entry under Test environment.
       </p>
       <pre>PACK_TARGETS=http://127.0.0.1:3000/,https://staging.example.test/cart</pre>
@@ -92,6 +180,28 @@ npm run dev</pre>
         click real controls. Use synthetic data and review every action.
       </p>
     </details>
+    <details data-topic="migration" data-group="Plan" data-steps="Add documents / Review cases / Draft a batch">
+      <summary>Migrate manual QA cases from Word, Excel, PDF or text</summary>
+      <p>Choose <strong>Workspace → Migrate QA cases</strong> or open the <strong>QA migration center</strong>
+        under Documentation to append to an existing setup. Select up to 20 files at once and 1,000 cases
+        per queue. Use synthetic data. Parsing stays in this browser.</p>
+      <p>For CSV, TSV, DOCX tables and visible XLSX sheets, include Steps and Expected Result columns.
+        ID, Title and Preconditions are optional. Use one case per row and separate steps with | or line breaks.
+        For TXT, Markdown, Word paragraphs or searchable PDF, use one scenario per line or label each field.</p>
+      <pre>Title: Add coffee
+Steps: Click Add to cart
+Expected Result: $13.75</pre>
+      <p>Use OCR before importing scanned PDFs. Keep each case on one page and check reading order.
+        Formulas are never evaluated. Check the values extracted from Excel.</p>
+      <p><strong>Review</strong> means a case needs attention. Edit the proposal, verify prerequisites
+        and confirm it. <strong>Ready</strong> checks syntax only. Duplicate scenarios stay out of the batch.
+        Select individual cases or choose <strong>Select next batch</strong>, then <strong>Add to campaign</strong>.</p>
+      <p>Add up to 16 scenarios and 12,000 characters per plan. Added cases have been copied to setup.
+        Choose a target and Local, draft checks, review and save each batch under a different library name.
+        Running is a separate decision.</p>
+      <p>Save progress before reloading. Reopen the JSON through Add documents. Keep this file private
+        because it contains case details and edits. A non-Local planner receives requirements when drafting.</p>
+    </details>
     <details data-topic="setup" data-group="Plan" data-steps="Choose source / Draft checks / Review" data-image="learn" data-caption="Choose the application and execution mode before drafting.">
       <summary>Learn from documentation or explore a page</summary>
       <p>
@@ -100,7 +210,9 @@ npm run dev</pre>
         behavior, especially when the page already contains a bug.
       </p>
       <p>
-        <strong>Documentation</strong> accepts pasted text or a .txt or .md file up to 16,000 characters. With
+        <strong>Documentation</strong> accepts pasted text or UTF-8 TXT, Markdown, CSV and TSV files
+        (1 MB each, 16,000 characters combined). Quick append uses only Steps and Expected Result in tables.
+        Use the QA migration center for multiple files or review before adding requirements. With
         Local, write one expected text fragment or scenario per line. Use a model for prose. Review Source
         material alongside the editable draft.
       </p>
@@ -112,8 +224,9 @@ click Add to cart | see $13.75</pre>
     <details data-topic="connections" data-group="Start" data-steps="Connections / Create profile / Verify sign-in">
       <summary>Authenticated applications · profiles, roles and sign-in</summary>
       <p>
-        For an approved local web app, set PACK_AUTH_STATE_KEY on the runner and restart. Under Connections
-        choose Create an interactive profile. Use an exact, non-sensitive role marker that stays visible on
+        These profiles sign in to the application under test. Keep the runner’s PACK_AUTH_STATE_KEY
+        stable. Under <strong>Connections → Applications</strong>, choose <strong>Create an interactive
+        profile</strong>. Use an exact, non-sensitive role marker that stays visible on
         every screen. For automatic credentials use the private runner catalog. A profile has a stable ID, a
         role label and a sign-in method. QA Buddy stores only the profile ID in a campaign, report or JSON
         download. It never places passwords, browser cookies, tokens, certificates or saved login state in the
@@ -444,7 +557,11 @@ curl -X POST "$CALLBACK_URL" \
     <details data-topic="native" data-group="Learn" data-steps="Register app / Connect runner / Inspect">
       <summary>Configure Windows, macOS, Electron and remote VMs</summary>
       <p>
-        Add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another
+        For a portable Windows or Mac runner, follow <strong>Download, pair and disconnect a remote
+        runner</strong> in this guide. Pairing registers the app automatically.
+      </p>
+      <p>
+        For a local source installation, add an array of approved apps in data/apps.json on the API host. Set PACK_APPS_FILE to choose another
         file. Use absolute paths and stable IDs. Restart the API and reload this page. Example:
       </p>
       <pre>[{"id":"editor","kind":"electron","label":"QA editor","path":"/absolute/path/to/executable"}]</pre>
@@ -467,7 +584,7 @@ curl -X POST "$CALLBACK_URL" \
         account. Do not target a personal instance.
       </p>
       <p>
-        For a VM, configure paths on that VM, set a private PACK_RUNNER_TOKEN and start npm run runner in its
+        For a manually configured source runner on a VM, set paths on that VM, set a private PACK_RUNNER_TOKEN and start npm run runner in its
         desktop session. Use a loopback tunnel and a matching ID, kind and token on the API host. See the
         <a
           href="https://github.com/Trestivo-Learning-Systems/qa-buddy/blob/main/docs/desktop.md"
@@ -525,7 +642,10 @@ click-image save | ocr Saved</pre>
     </details>
     <details data-topic="windows" data-group="Learn" data-steps="Inspect window / Record path / Check map" data-image="windows" data-caption="Select Windows app to inspect a native client.">
       <summary>Windows · FlaUI and legacy thick clients</summary>
-      <p>On a dedicated, unlocked Windows runner, publish the agent and allow the test app directory. In the runner catalog set kind to windows. Start with UIA3. For older WinForms clients try <code>"backend":"uia2"</code> in the local app entry and restart the runner.</p>
+      <p>For a remote desktop, download the portable Windows x64 ZIP in Connections under Downloads.
+        Verify the checksum, extract the entire archive and follow README.txt. Start Runner.cmd launches the
+        bundled agent in your interactive session. Keep the test desktop unlocked and use an authenticated
+        tunnel. If building from source instead, publish the agent and allow the test app directory. In the runner catalog set kind to windows. Start with UIA3. For older WinForms clients try <code>"backend":"uia2"</code> in the local app entry and restart the runner.</p>
       <p>Choose Knowledge, select the Windows target, confirm a disposable guest environment and inspect the opening window. Choose Record a path to capture transitions. In Desktop enable Learn this path, open a session, inspect controls and navigate using the listed actions. Finish &amp; review publishes the map. Add your expected result before replay.</p>
       <p>Use the displayed AutomationId for duplicate names, for example <code>click @id:OrdersTab</code>. For an owner-drawn grid, check OCR or a named image. Stop when a control cannot be identified. A popup must belong to the launched process. Password controls are excluded.</p>
     </details>
@@ -547,7 +667,7 @@ click-image save | ocr Saved</pre>
     <details data-topic="team" data-group="Team" data-steps="Select scope / Share note / Refresh knowledge">
       <summary>Team knowledge, permissions and concurrent runners</summary>
       <p>Use one dashboard and API with a shared PostgreSQL database. In Knowledge select the application, then Contribute to shared knowledge. Add a note for the application or one workflow. Notes are unverified. Approve intended rules separately. Use Jump to section to review notes and decisions or download the handbook.</p>
-      <p>Local mode works without team configuration. Administrators can configure access roles and separate runner endpoints. Each runner handles one session at a time. Return to Workspace to review active campaigns and answer decisions.</p>
+      <p>The local owner has manager access. With team accounts, viewers can read results, testers can run JSON campaigns and managers can also check setup, pair runners and restore backups. Each runner handles one session at a time. Return to Workspace to review active campaigns and answer decisions.</p>
     </details>
     <details data-topic="quality" data-group="Team" data-steps="Add signal / Review matches / Retest">
       <summary>Trace requirements, code changes and customer defects</summary>

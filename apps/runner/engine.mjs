@@ -5,18 +5,16 @@ import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import playwright from 'playwright';
 import { matchTemplate, ocrText } from './visual.mjs';
 import {
   AuthenticationRequired,
   captureInteractive,
   prepareAuthentication,
+  restoreSessionStorage,
   signIn,
   verifyElectronAuthentication,
   verifyNativeAuthentication,
 } from './auth.mjs';
-
-const { chromium, firefox, webkit, _electron: electron } = playwright;
 
 const validKinds = new Set(['web', 'electron', 'windows', 'macos']);
 const nameOf = (value) =>
@@ -113,6 +111,46 @@ function nativeCommand(app) {
   };
 }
 
+// Probe the configured agent without launching or interacting with the target app.
+export async function runnerReadiness(app) {
+  if (app.kind === 'web') {
+    try {
+      const { chromium } = await import('playwright');
+      await lstat(chromium.executablePath());
+      return [];
+    } catch {
+      return ['Install Chromium and Playwright on the runner.'];
+    }
+  }
+  if (!(await lstat(app.path).catch(() => null)))
+    return ['The approved application is missing on this runner.'];
+  if (app.kind === 'electron') return [];
+  if (process.platform !== (app.kind === 'macos' ? 'darwin' : 'win32'))
+    return ['Choose a runner on the matching operating system.'];
+  const { command, args } = nativeCommand(app);
+  if (!(await lstat(command).catch(() => null))) return ['Install the native agent on the runner.'];
+  const agent = new JsonLineAgent(command, args);
+  try {
+    const probe = await agent.call({ op: 'readiness', path: app.path });
+    if (app.kind === 'macos') {
+      const issues = [];
+      if (!probe.accessibility) issues.push('Allow Accessibility for the runner on this Mac.');
+      if (!probe.screenCapture)
+        issues.push('Allow Screen Recording on this Mac for image checks and screenshots.');
+      return issues;
+    }
+    return [];
+  } catch {
+    return [
+      app.kind === 'macos'
+        ? 'Update the macOS runner and verify its permissions.'
+        : 'Check the approved app folder, interactive desktop and Windows agent.',
+    ];
+  } finally {
+    agent.child.kill();
+  }
+}
+
 async function browserControls(page) {
   return page
     .locator('button,a,input,textarea,select,[role="button"],[role="textbox"]')
@@ -177,7 +215,7 @@ async function safeFixture(name) {
   };
 }
 
-function browserEngine(name) {
+function browserEngine(name, { chromium, firefox, webkit }) {
   const engines = { chromium, firefox, webkit };
   if (!Object.hasOwn(engines, name || 'chromium'))
     throw Error('Browser must be Chromium, Firefox or WebKit.');
@@ -185,6 +223,8 @@ function browserEngine(name) {
 }
 
 async function webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions = {} }) {
+  // Native-only distributions do not need Playwright or browser binaries.
+  const { default: playwright } = await import('playwright');
   const isElectron = app.kind === 'electron';
   const browser = testOptions.browser || 'chromium';
   const authentication = isElectron
@@ -199,8 +239,8 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
   let networkActive = false;
   try {
     runtime = isElectron
-      ? await electron.launch({ executablePath: app.path, args: app.args || [], env: safeChildEnv() })
-      : await browserEngine(browser).launch({
+      ? await playwright._electron.launch({ executablePath: app.path, args: app.args || [], env: safeChildEnv() })
+      : await browserEngine(browser, playwright).launch({
           headless: interactive ? false : execution !== 'visible',
           env: safeChildEnv(),
         });
@@ -218,10 +258,12 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     throw error;
   }
   let page;
+  let sessionStorageRestore;
   try {
     page = isElectron ? await runtime.firstWindow({ timeout: 15000 }) : await context.newPage();
     if (isElectron && mobile) await page.setViewportSize({ width: 360, height: 800 });
     if (!isElectron) {
+      sessionStorageRestore = await restoreSessionStorage(page, authentication);
       const target = new URL(app.path);
       if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Web targets must use HTTP(S).');
       await context.route('**/*', async (route) => {
@@ -246,7 +288,13 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
         }
       });
       await context.routeWebSocket(/.*/, (socket) => socket.close());
-      const response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      let response;
+      try {
+        response = await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      } finally {
+        await sessionStorageRestore?.dispose();
+        sessionStorageRestore = null;
+      }
       if (!response?.ok()) {
         if (authentication.profile && [401, 403].includes(response?.status()))
           throw new AuthenticationRequired('Authentication is required before this campaign can run.');
@@ -266,6 +314,7 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
         await authentication.verify(page);
     } else if (profile) await verifyElectronAuthentication(page, app, profile);
   } catch (error) {
+    await sessionStorageRestore?.dispose();
     await runtime.close().catch(() => {});
     throw error;
   }

@@ -1,6 +1,6 @@
 # JCA QA Buddy
 
-**Self-hosted beta · 0.2.0-beta.1** · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
+**Self-hosted beta · 0.2.0-beta.2** · [Operator quick reference](docs/README.md) · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
 
 Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).
 
@@ -21,6 +21,27 @@ Existing installations can keep their PostgreSQL database and Docker volume. Con
 ## Self-hosted workflow
 
 Use an isolated test tenant and keep the dashboard on loopback. Start with local JSON. Opt into [replay controls and managed test data](docs/beta.md#repeat-tests-with-disposable-data) before repeating workflows that create records. Configure [scheduled private briefings](docs/beta.md#scheduled-local-briefs) on the runner if needed.
+
+## Migrate manual QA cases
+
+Open **Workspace → Migrate QA cases** to start a new batch. To extend an existing setup, open **Documentation → QA migration center**. Try the [sample coffee shop CSV](docs/examples/coffee-cart.csv) with this [walkthrough](docs/README.md#try-a-manual-case), or copy the example in **How to format cases**.
+
+- Import up to 20 files at once and 1,000 cases per queue. Use UTF-8 TXT, Markdown, CSV or TSV (1 MB each), or DOCX, XLSX or searchable PDF (10 MB each). Split PDFs over 100 pages. Use OCR first for scans. Convert legacy DOC and XLS files to the newer formats.
+- For CSV, TSV, Word tables and visible Excel worksheets, include **Steps** and **Expected Result** headers. Optional **ID**, **Title** and **Preconditions** help reviewers. Other columns are ignored. Use one case per row. Separate steps with line breaks or `|` and quote multiline CSV cells. Use literal cell values since formulas are never evaluated. Check Excel values that rely on display formatting.
+- In Word paragraphs, text, Markdown or single-column PDFs, put each label on its own line as below. Keep each PDF case on one page. Unlabeled text is interpreted line by line. Check line breaks and reading order.
+
+```text
+ID: CART-01
+Title: Add coffee
+Steps: Click Add to cart
+Expected Result: $13.75
+```
+
+This produces `click Add to cart | see $13.75`. **Ready** means the scenario passes syntax checks. **Review** flags prerequisites, ambiguous text, missing expectations and unsupported steps. Inspect the source and edit the proposed scenario before confirming. Confirm prerequisites separately in your environment. Identical scenarios are marked **Duplicate**. Cases with the same final check and different actions remain separate.
+
+Choose **Select next batch** to select ready cases matching the current filter, or check individual cases. Choose **Add to campaign**. Each plan can contain 16 scenarios and 12,000 characters including existing requirements. **Added** means the cases were copied to setup. Run results appear separately in the campaign journal. Choose the target, use Local, select **Draft checks**, review and **Save to library** with a distinct batch name. Choose delivery and run when ready. Return to the queue for the next batch.
+
+Parsing happens in the browser. The queue is lost on reload unless you **Save progress** and reopen the downloaded JSON through **Add documents**. The file includes the original case fields and your edits. Use synthetic data and keep exports private. Only the selected scenarios enter requirements. Drafting sends requirements to the local API and to the selected model if you choose a non-Local planner. Review drafts autosave in your browser.
 
 ## Test library
 
@@ -64,11 +85,23 @@ Open [Reports](http://127.0.0.1:4175/#reports) for the current campaign queue, d
 
 ## Start locally
 
+[Install on another computer](docs/installers.md) · [Recover a forgotten password](docs/setup-wizard.md#recover-a-forgotten-owner-password) · [Stage an update](docs/updates.md)
+
+With Node.js 22.13+ installed and Docker Desktop running, double-click **Start QA Buddy.command** on macOS or **Start QA Buddy.cmd** on Windows. On Linux use `npm run start:local`. Keep the start window open. After tests finish, use the matching **Stop QA Buddy** launcher or `npm run stop:local`. See [First-run setup](docs/setup-wizard.md) for external PostgreSQL and troubleshooting.
+
+**First local sign-in** uses username `admin` and password `QA-Buddy-Setup!`. Keep the dashboard on loopback. Replace both credentials immediately to unlock the workspace. A new password needs at least 15 characters. Installations that predate local sign-in require this step once after upgrading. Team installations keep their configured accounts.
+
+**Existing local owners** can sign in as usual after upgrading or choose [Change username and password](docs/setup-wizard.md#change-the-local-sign-in) on the sign-in screen. Your saved tests, history and runner pairings stay in place.
+
+In **Workspace**, choose **Show details** to review the [six readiness checks](docs/setup-wizard.md#check-this-computer). Fix any missing items and choose **Check again**, then **Open guided campaign**. Open **Connections** for [downloads](docs/components.md), [remote runners](docs/pairing.md) and [backup and recovery](docs/maintenance.md).
+
 On your first visit, **Getting started** walks you through a checkout test with no API keys. Choose **Start demo** to open the campaign builder, or **Skip introduction** to dismiss it in this browser. To bring it back, open **Guide → Getting started → Show getting started in Workspace**.
 
-Open **Guide** from any screen to search the built-in manual without leaving your draft. Try “Jira”, “edge:” or “callback”. The guide is served by the local dashboard and works even if the results API is unavailable.
+Open **Guide** from any screen to search the built-in manual without leaving your draft. Try “Jira”, “edge:” or “callback”. The dashboard serves the guide after sign-in.
 
-Use Node 22.13+ and Docker Compose, or supply `DATABASE_URL` for an existing dedicated PostgreSQL database with schema creation privileges. The API creates its tables at startup.
+### Manual development start
+
+If you used the launcher, you can skip these commands. For a manual start, use Node 22.13+ and Docker Compose. To use an existing dedicated PostgreSQL database with schema creation privileges, set `DATABASE_URL` and substitute `npm run setup:local` for `npm run db:up`. The API creates its tables at startup.
 
 ```sh
 npm ci
@@ -83,13 +116,15 @@ On a new Compose installation, `db:up` first runs `npm run setup:local`. It gene
 
 Open [Workspace](http://127.0.0.1:4175). Choose **New campaign → Explore page → Draft checks**. Inspect the suggested storefront checks, choose **Delivery → JSON**, then run. Each round links to per-check results. Download the campaign JSON or reuse its approved plan. Run history also includes standalone Playwright reports.
 
-For an existing installation, stop the old API and run `npm run db:import -- data/pack.db` **once before the first new run**. This reads SQLite without changing it, rounds fractional milliseconds, and imports runs, tests, attempts and artifact references in one transaction. It refuses a nonempty runs table. PostgreSQL is the only runtime store. `docker compose stop` keeps the volume.
+### Only when migrating legacy SQLite history
+
+For a legacy SQLite database, stop the old API, start PostgreSQL and run `npm run db:import -- data/pack.db` **once before the first new run**. This reads SQLite without changing it, rounds fractional milliseconds, and imports runs, tests, attempts and artifact references in one transaction. It refuses a nonempty runs table. PostgreSQL is the only runtime store. `docker compose stop` keeps the volume.
 
 ## Test signed-in applications
 
-Use **Connections → Add an online web application** to register an HTTPS test site and trusted login origins. [Two-factor authentication](docs/authentication.md#when-a-campaign-needs-2fa) pauses saved plans and deployment retests for human verification. Try the Coffee staff Operator simulation to practice without a real device.
+Use **Connections → Applications → Add an online web application** to register an HTTPS test site and trusted login origins. [Two-factor authentication](docs/authentication.md#when-a-campaign-needs-2fa) pauses saved plans and deployment retests for human verification. Try the Coffee staff Operator simulation to practice without a real device.
 
-Open **Connections → Authentication profiles**. Try the built-in Coffee staff demo with Manager and Reader, or create an interactive sign-in for an approved local web app. Select the identities in New campaign and assign role-specific checks with `as reader: absent Manage team`. A lost login pauses the round before tracker delivery. Verify sign-in and resume the same round from the beginning.
+Open **Connections → Applications → Authentication profiles**. Try the built-in Coffee staff demo with Manager and Reader, or create an interactive sign-in for an approved local web app. Select the identities in New campaign and assign role-specific checks with `as reader: absent Manage team`. A lost login pauses the round before tracker delivery. Verify sign-in and resume the same round from the beginning.
 
 [Configure profiles, SSO, MFA, bearer tokens, client certificates and desktop identities](docs/authentication.md). Use synthetic test accounts. Keep credentials out of plans and only expose the dashboard to a trusted local operator.
 
@@ -97,7 +132,7 @@ Open **Connections → Authentication profiles**. Try the built-in Coffee staff 
 
 Copy `.env.example` to `.env` if needed. Restart `npm run dev` and reload **Connections** after changes. Server settings control the available choices; configured means settings are present, not that credentials have been tested. The local planner, demo and JSON need no service credentials.
 
-1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Or paste/import up to 16,000 characters of text or Markdown. Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
+1. **Learn.** Add comma-separated sandbox entry URLs to `PACK_TARGETS`. Explore reads the initial page's accessibility tree, headings and controls without clicking. Local proposes text, control and fragment-link checks; the demo includes curated cart expectations. Paste text or append UTF-8 TXT, Markdown, CSV or TSV in Documentation (1 MB per file, 16,000 characters combined). For bulk import and Office or PDF files, use the [QA migration center](#migrate-manual-qa-cases). Local turns each bullet or line into a visible-text assertion unless it already contains steps. For narrative requirements choose a model. It receives the requirements or accessibility snapshot when drafting.
 2. **Review.** Edit the draft before running. One line starts one clean browser context. Use `|` between steps, exact accessible button/link names (first match), exact input labels and visible text fragments. End with `see`, `absent` or `available` (visible and enabled). Maximum 16 lines, 24 steps per line, 250 characters per step, 12,000 total. Use synthetic values: steps persist in reports.
 3. **Choose coverage.** Standard uses normal clicks. Adversarial uses Enter for named controls and checks narrow rendering in Chromium and Electron. Native windows retain their size. Prefix negative paths, repeated inputs or interrupted flows with `edge:` to run them only in adversarial coverage. Both runs unprefixed lines twice.
 4. **Deliver.** JSON is always stored. Select a tracker separately to create a campaign issue with the target, identifiers, steps and errors. Later rounds append evidence to that issue. Delivery errors remain visible alongside results. Repair dispatch is independent of tracker success.
@@ -150,7 +185,9 @@ Run `npm run release:check` on a clean commit with Git and Gitleaks 8.30.1 insta
 
 ## Verification
 
-`npm test` starts just the demo when necessary. Keep the API running to collect results; export `PACK_API_URL` in the test shell if using another port. For the database integration test, set `PACK_TEST_DATABASE_URL` to a test database where the role can create temporary schemas, then run `npm run test:all`. Without that variable the integration test skips. `npm run test:studio` drives a running dashboard (`PACK_DASHBOARD_URL` override) and leaves a deliberately failed, stopped demo campaign.
+`npm test` starts just the demo when necessary. Keep the API running to collect results. Set `PACK_REPORTER_USER` and `PACK_REPORTER_TOKEN` in the test process to the activated local username and password or a permitted team account and token. Set `PACK_API_URL` if using a different port. For the database integration test, set `PACK_TEST_DATABASE_URL` to a test database where the role can create temporary schemas, then run `npm run test:all`. Without that variable the integration test skips. `npm run test:studio` drives a running dashboard (`PACK_DASHBOARD_URL` override) and leaves a deliberately failed, stopped demo campaign.
+
+Use `npm run test:self -- --regression` to test disposable installations with automatic sign-in and cleanup. To run Studio, beta or migration checks individually against a separate disposable dashboard, supply `QA_BUDDY_TEST_USER` and `QA_BUDDY_TEST_PASSWORD` for its local account.
 
 ## Scripts
 
@@ -161,12 +198,19 @@ Run `npm run release:check` on a clean commit with Git and Gitleaks 8.30.1 insta
 | `npm run test:smoke` | Tests tagged `@smoke` |
 | `npm run test:headed` | Watch the browser |
 | `npm run test:ui` | Playwright UI mode |
+| `npm run start:local` / `npm run stop:local` | Start or stop a launcher-managed installation |
+| `npm run setup:guided` / `npm run setup:check` | Prepare local dependencies or inspect prerequisites |
+| `npm run recover:owner` | Issue a short-lived local owner recovery code on the host |
+| `npm run update:stage` | Verify a source ZIP and prepare a new folder beside the current installation |
+| `npm run package:installer` | Build a [per-user workspace installer](docs/installers.md#build-and-sign-installers) |
+| `npm run test:self` | Test QA Buddy with a second instance and a paired web runner |
 | `npm run dev` | Demo app + results API + dashboard |
 | `npm run runner` | Separate loopback worker for a remote host or VM |
 | `npm run key:capture` | Securely store the Savant API key (Keychain) |
 | `npm run key:capture:file` | Store the Savant key in a 0600 file |
 | `npm run ai:check` | Verify Savant endpoint/model/key setup (never prints the key) |
 | `npm run ai:gateway` | Local Savant gateway on `:4176` |
+| `QA_BUDDY_DISPOSABLE=1 npm run test:migration` | Import, review, save and run four cases against a running disposable dashboard |
 | `npm run test:unit` | Runner, authentication, campaign and gateway tests |
 | `npm run report` | Open the last Playwright HTML report |
 | `npm run install:browsers` | Download Chromium |
@@ -229,12 +273,11 @@ npm run ai:gateway         # http://127.0.0.1:4176/v1/chat/completions
 
 Open **Guide** or press **?** to search the illustrated guide for the current screen. [Learn an application and reuse the evidence](docs/learning.md) covers web, Windows, macOS and Electron inventories, approved navigation, Windows decision memory, business outcomes, shared knowledge and optional Confluence Cloud updates. The normal local installation runs without a model or enterprise settings. Multimodal models can read screenshots directly without Tesseract.
 
-## Windows lane
+## Desktop downloads
 
-Native Windows desktop testing cannot run on macOS. The runner must run in an
-interactive, unlocked desktop session (not as a Windows service). See
-[tests/windows/README.md](tests/windows/README.md) and
-[infra/windows/bootstrap-runner.ps1](infra/windows/bootstrap-runner.ps1).
+For a remote Windows application, use **Connections → Downloads → Download Windows runner**. The portable x64 ZIP includes Node.js, the runner and a self-contained FlaUI agent. Check [the SHA-256](docs/components.md#check-the-archive), extract it on an unlocked Windows test desktop and open README.txt. No SDK, GitHub Actions registration or administrator installation is required on the test desktop. Follow [the pairing steps](docs/pairing.md) to generate a code and verify through an authenticated tunnel. Windows uses **Start Runner.cmd** and Apple silicon Macs use **Start Runner.command**.
+
+For Apple silicon, build on a Mac with the Swift toolchain using `npm run package:macos`, then run `npm run test:macos-package`. For Windows, run `npm run package:windows` with the .NET 10 SDK and project dependencies installed. Run `npm run test:windows-package` to check the resulting archive. See [Windows packaging and verification](tests/windows/README.md) and [remote connections](docs/desktop.md#remote-runner-or-dedicated-vm).
 
 
 Artifact references are local file paths; keep the original files for inspection.

@@ -166,6 +166,8 @@ func screenshot(_ pid: pid_t, _ destination: String) throws {
 
 func handle(_ request: Request) throws {
   switch request.op {
+  case "readiness":
+    write(["ok": true, "accessibility": AXIsProcessTrusted(), "screenCapture": CGPreflightScreenCaptureAccess()])
   case "launch":
     try launch(request.path ?? "")
     write(["ok": true, "pid": Int(launchedProcess!.processIdentifier)])

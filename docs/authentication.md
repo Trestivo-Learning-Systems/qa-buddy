@@ -1,6 +1,8 @@
 # Testing signed-in applications
 
-QA Buddy runs a scenario as one or more test identities. A profile belongs to one approved application. Select no profiles for guest testing. Use a dedicated test tenant with synthetic data and an unlocked, trusted runner. This feature signs into the application under test. The QA Buddy dashboard itself remains a single-user, loopback service.
+For access to QA Buddy itself, see [first-run sign-in](setup-wizard.md#claim-the-local-workspace) or [team accounts](learning.md#shared-knowledge-and-optional-management). Use the steps below for sign-in inside the application under test.
+
+QA Buddy runs a scenario as one or more test identities. A profile belongs to one approved application. Select no profiles for guest testing. Use a dedicated test tenant with synthetic data and an unlocked, trusted runner.
 
 ## Try it in five minutes
 
@@ -20,7 +22,7 @@ To try manual sign-in, configure the state key below. Verify **Manual reader** a
 
 ## Add an online web application
 
-In [Connections](http://127.0.0.1:4175/#connections), open **Add an online web application**. Use an application you are authorized to test, preferably a sandbox.
+In [Connections](http://127.0.0.1:4175/#connections), open **Applications → Add an online web application**. Use an application you are authorized to test, preferably a sandbox.
 
 1. Enter a stable ID such as `orders-stage`, a display name and the full HTTPS start URL. Omit embedded credentials, query strings and fragments.
 2. If authentication uses another provider, enter its exact trusted HTTPS origins, one per line. For example, enter `https://login.example.test` without a path. These extra origins apply during interactive sign-in. Replay remains restricted to the application origin.
@@ -47,6 +49,12 @@ QA Buddy remembers recognized prompts by application and profile, including acro
 
 **Local API.** Read `mfaPending` and `error` on the blocked campaign. POST `{"round":1,"profile":"reviewer"}` to `/api/campaigns/:id/verify` to open a sign-in window. Use the actual pending profile ID and round. The call remains open during sign-in. Read `authChallenge` from `GET /api/studio` for the active local prompt category. A remote worker can report a newly detected category at completion. Once the pending list is empty, POST the current round to `/api/campaigns/:id/resume`. Keep these endpoints private.
 
+## Apps that sign out when a new tab opens
+
+Some single-page applications keep their login in browser `sessionStorage`. If verification succeeds in the visible window but the newly opened test returns to sign-in, check the app's storage requirements. For an approved test application, set `PACK_AUTH_SESSION_ORIGINS=https://app.example.test` in the runner’s private environment, restart the runner, forget the old session and verify again. Separate multiple exact HTTPS origins with commas. HTTP is accepted only for loopback tests. Omit paths and wildcards.
+
+This option is off by default. It includes the application tab’s session entries in the same encrypted file as the rest of the browser state. They may include private application data. Use an isolated test identity and keep identity-provider domains out of this list. Capture is limited to 100 entries and 64 KiB total. Larger sets are skipped. Replay is scoped to the target application. Each fresh test session starts from saved state, so use **Forget session** to discard it when finished. Remove the setting and restart to disable capture and replay. Required human verification still applies.
+
 ## Create an interactive profile
 
 1. On the runner, generate a private key once with `openssl rand -hex 32` or `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Set `PACK_AUTH_STATE_KEY` to that value in the runner's secret store or private, access-restricted `.env`. Do not commit it. Changing the key makes old sessions unreadable.
@@ -58,7 +66,7 @@ QA Buddy remembers recognized prompts by application and profile, including acro
 ]
 ```
 
-3. In **Connections → Create an interactive profile**, select the application. Enter a stable ID such as `reviewer`, a descriptive label and an exact, non-sensitive text marker such as `Reviewer account`. Choose text unique to the correct identity and visible on every tested screen. A generic heading like Home cannot confirm who signed in.
+3. In **Connections → Applications → Create an interactive profile**, select the application. Enter a stable ID such as `reviewer`, a descriptive label and an exact, non-sensitive text marker such as `Reviewer account`. Choose text unique to the correct identity and visible on every tested screen. A generic heading like Home cannot confirm who signed in.
 4. Choose **Verify sign-in**. Complete the normal sign-in and MFA in the runner's browser within three minutes. Never paste a password or a one-time code into a plan. If the login leaves the application origin, list the trusted login origins when registering the site or use the private catalog below.
 5. Select the identity in New campaign or Desktop. Choose Local for discovery. Review generated assertions for sensitive or changing text before saving a campaign.
 
@@ -108,7 +116,7 @@ Add a `profiles` array to an application entry. Include only the methods that ap
 
 For a [desktop application](desktop.md), add an entry such as `"profiles":[{"id":"clerk","method":"existing","verifyText":"Clerk account"}]`. Use separate OS accounts or VMs when applications share a login cache. Leaving a native profile unselected means no identity check, and the app may still be signed in.
 
-For a [remote runner](desktop.md), put the full profile on that runner. Mirror only the public metadata in the API catalog entry, for example `"profiles":[{"id":"manager","label":"QA manager","method":"password"}]`. IDs and methods must agree. Complete interactive sign-in on the runner desktop. Keep the remote worker token separate from application credentials.
+For a [remote runner](desktop.md), put the full profile on that runner. [Paired runners](pairing.md#storage-and-source-runners) share validated public metadata during registration. For manually configured runners, mirror only public metadata in the API catalog entry, for example `"profiles":[{"id":"manager","label":"QA manager","method":"password"}]`. IDs and methods must agree. Complete interactive sign-in on the runner desktop. Keep the remote worker token separate from application credentials.
 
 ## Plans, reporting and recovery
 
@@ -121,7 +129,7 @@ For a [remote runner](desktop.md), put the full profile on that runner. Mirror o
 
 ## Data boundaries
 
-- Interactive state uses AES-256-GCM under `data/auth-state/` on the runner. Replay checks application ID, profile ID and origin. State includes applicable cookies, local storage and IndexedDB. Session storage, hardware-bound sessions and sign-ins requiring a new MFA challenge on every launch may not replay. Protect runner access, keys and backups. [Playwright's authentication guide](https://playwright.dev/docs/auth) explains the sensitivity of saved browser state.
+- Interactive state uses AES-256-GCM under `data/auth-state/` on the runner. Replay checks application ID, profile ID and origin. State includes applicable cookies, local storage and IndexedDB. Tab storage requires the opt-in below. Hardware-bound sessions and sign-ins requiring a new MFA challenge on every launch may not replay. Protect runner access, keys and backups. [Playwright's authentication guide](https://playwright.dev/docs/auth) explains the sensitivity of saved browser state.
 - Authenticated recordings omit preview images and authenticated failures omit screenshots. OCR and template checks still inspect the app locally. PostgreSQL records explicit verify and forget attempts in `auth_events` with target, profile ID, time and outcome.
 - Labels, profile IDs, input steps and assertions may appear in history, JSON, issue trackers and repair messages. Use synthetic data. There is no general-purpose redactor for arbitrary content. Do not put credentials in names, documentation, markers or steps.
 - Use only trusted application origins and an isolated runner. Browser routing is not network isolation. Applications requiring unrestricted third-party requests, service workers or WebSockets may need a dedicated test environment. Anyone with access to the local dashboard can use its configured identities.

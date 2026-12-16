@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="locked">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="/brand-mark.svg" />
@@ -13,6 +13,15 @@
   <link rel="stylesheet" href="/advisor.css" />
   <link rel="stylesheet" href="/intelligence.css" />
   <link rel="stylesheet" href="/navigation.css" />
+  <link rel="stylesheet" href="/migration.css" />
+  <link rel="stylesheet" href="/operations.css" />
+  <section id="account" aria-labelledby="accountHeading">
+    <div class="logo"><img src="/brand-mark.svg" width="46" height="46" alt="" />JCA QA Buddy</div>
+    <article class="card">
+      <div id="accountBody"><h1 id="accountHeading">Connecting to QA Buddy…</h1></div>
+      <p role="alert" id="accountError" hidden></p>
+    </article>
+  </section>
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
@@ -33,6 +42,7 @@
         <button id="moreNav" aria-expanded="false">More ▾</button>
       </nav>
       <button id="help" aria-haspopup="dialog" aria-keyshortcuts="?">Guide <kbd>?</kbd></button>
+      <button class="light" id="signOut" hidden>Sign out</button>
       <span id="health">Connecting…</span>
     </div>
   </header>
@@ -75,8 +85,12 @@
           <h1>Campaign <em>journal</em></h1>
           <p>Follow each plan from the first check to a verified fix.</p>
         </div>
-        <button data-new>＋ New campaign</button>
+        <div class="campaign-start">
+          <button data-new>＋ New campaign</button>
+          <button id="migrate" aria-haspopup="dialog">Migrate QA cases</button>
+        </div>
       </div>
+      <div id="setupWizard" hidden></div>
       <article class="card" id="welcome" hidden>
         <b>GETTING STARTED</b>
         <h2>Check your first cart total</h2>
@@ -131,10 +145,17 @@
     </section>
     <section id="connections" hidden>
       <h1>Connections</h1>
-      <p>
-        Choose a planner and destination per campaign. Set credentials on the API server and restart to update
-        availability.
-      </p>
+      <div class="connection-tabs" role="navigation" aria-label="Connection settings">
+        <a href="#connections" data-pane="applications">Applications</a>
+        <a href="#connections/components" data-pane="components">Downloads</a>
+        <a href="#connections/pairing" data-pane="pairing" hidden>Remote runners</a>
+        <a href="#connections/maintenance" data-pane="maintenance" hidden>Maintenance</a>
+      </div>
+      <article class="card operations" id="components" hidden></article>
+      <article class="card operations" id="pairing" hidden></article>
+      <div class="operations" id="maintenance" hidden></div>
+      <div id="applications">
+      <p>Choose a planner and destination per campaign. Set credentials on the API host and restart to update availability.</p>
       <div id="management" class="card"></div>
       <details class="card" id="connectionServices"><summary>Planners, reporting and runners</summary><div id="services"></div></details>
       <div class="auth-panel" aria-labelledby="auth-heading">
@@ -192,6 +213,7 @@
         <p id="identityMessage" role="status"></p>
         <aside id="authChallenge" class="mfa-notice" role="status" aria-live="polite" hidden></aside>
         <div id="authProfiles"></div>
+      </div>
       </div>
     </section>
     <section id="desktop" hidden>
@@ -299,7 +321,8 @@
         <p>
           <strong>Supervised by default.</strong> Desktop runners only automate the app you launch. Native app
           control requires an unlocked local session and Accessibility permission on macOS or an interactive
-          Windows runner.
+          Windows runner. <a href="#connections/components">Download desktop runners →</a>
+          <a href="#connections/pairing" id="pairDesktop" hidden>Connect a remote runner →</a>
         </p>
       </article>
     </section>
@@ -362,7 +385,11 @@
               placeholder="Coffee beans&#10;click Add to cart | see $13.75"
             ></textarea></label
           ><small>Local treats each line as visible text or a sequence of steps. Use a model for prose.</small
-          ><label>Import text or Markdown<input type="file" accept=".txt,.md" id="file" /></label>
+          ><label>Append QA document<input type="file" accept=".txt,.md,.markdown,.csv,.tsv" id="file" /></label>
+          <small>TXT, Markdown, CSV or TSV · UTF-8 · 1 MB. For tables, only Steps and Expected Result are imported. Local supports 16 scenarios per plan.</small>
+          <small id="importStatus" role="status"></small>
+          <button class="light" type="button" id="migrateDocs" aria-haspopup="dialog">QA migration center</button>
+          <small>Review cases from multiple files, including Word, Excel and PDF.</small>
         </div>
         <div id="knowledgeSetup"></div>
         <label
@@ -603,6 +630,55 @@ upload Evidence = sample.pdf | see Ready</pre
     >
     <a href="/LICENSE" target="_blank" rel="noopener">MIT License · Commercial use permitted ↗</a>
   </footer>
+  <dialog id="migration" aria-labelledby="migrationTitle">
+    <div class="migration-row">
+      <h2 id="migrationTitle">QA migration center</h2>
+      <button class="light" id="closeMigration">Close</button>
+    </div>
+    <p>Review manual tests and add a batch to campaign setup. Files stay in this tab until you reload.
+      Use synthetic data only.</p>
+    <div class="migration-files">
+      <label>Add documents<input type="file" multiple id="migrationFiles" accept=".txt,.md,.markdown,.csv,.tsv,.docx,.xlsx,.pdf,.json" /></label>
+      <small>Word, Excel or searchable PDF up to 10 MB. CSV, TSV, TXT or Markdown up to 1 MB.
+        You can also reopen a saved migration JSON file.</small>
+      <details>
+        <summary>How to format cases</summary>
+        <p>Use one row per case with Steps and Expected Result. Add ID, Title and Preconditions to help review.
+          In text, put each label on a separate line or use one scenario per line.</p>
+        <pre>Title: Add coffee
+Steps: Click Add to cart
+Expected Result: $13.75</pre>
+        <a href="data:text/csv;charset=utf-8,ID%2CTitle%2CPreconditions%2CSteps%2CExpected%20Result%0ACART-1%2CAdd%20coffee%2C%2CClick%20Add%20to%20cart%2C%2413.75%0A" download="qa-template.csv">Download example CSV</a>
+      </details>
+    </div>
+    <p id="migrationNotice" role="status"></p>
+    <div id="migrationReview" hidden>
+      <div class="migration-row">
+        <strong id="migrationCounts"></strong>
+        <button class="light" id="saveMigration">Save progress</button>
+        <button class="light" id="clearMigration">Clear queue</button>
+      </div>
+      <div class="migration-row">
+        <input type="search" id="caseSearch" aria-label="Find cases" placeholder="Search cases or files" />
+        <select id="caseFilter" aria-label="Migration status">
+          <option value="">All cases</option>
+          <option>Ready</option><option>Review</option><option>Duplicate</option><option>Added</option>
+        </select>
+        <button class="light" id="nextBatch">Select next batch</button>
+      </div>
+      <div class="migration-panels">
+        <div id="caseList" aria-label="Cases"></div>
+        <div id="casePreview"></div>
+      </div>
+      <small>Ready means the syntax checks passed. Confirm labels and prerequisites before running.
+        Added cases have been copied to setup. Save progress before reloading to keep the queue.</small>
+      <div class="migration-row">
+        <strong id="batchCount" role="status"></strong>
+        <button class="light" id="clearSelection">Deselect all</button>
+        <button id="applyBatch">Add to campaign</button>
+      </div>
+    </div>
+  </dialog>
   <!-- user guide -->
-  <script type="module" src="/studio.js"></script>
+  <script type="module" src="/entry.js"></script>
 </html>

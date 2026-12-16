@@ -23,7 +23,7 @@ export const visualScope = ({ target, lane, testOptions = {} }) => {
 
 const database = () => import('./db.mjs');
 
-async function table(client) {
+export async function ensureVisualTable(client) {
   await client.query(`CREATE TABLE IF NOT EXISTS visual_baselines (
     scope TEXT NOT NULL, case_id TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL,
     approved_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(scope,case_id)
@@ -103,12 +103,18 @@ export async function compareVisual({ scope, caseId, png }) {
   requireValid(validId(scope) && validId(caseId), 'Invalid visual comparison context.');
   requireValid(Buffer.isBuffer(png), 'Visual comparison requires a PNG.');
   const { db } = await database();
-  await table(db);
+  await ensureVisualTable(db);
   const baseline = (
     await db.query('SELECT sha256,path FROM visual_baselines WHERE scope=$1 AND case_id=$2', [scope, caseId])
   ).rows[0];
   if (!baseline) return { state: 'needs-approval', sha256: createHash('sha256').update(png).digest('hex') };
-  const before = PNG.sync.read(await privateFile(baseline.path));
+  // Upgrades can move a workspace. Only use the content-addressed copy inside this installation.
+  const path = baseline.path.startsWith(root + sep)
+    ? baseline.path
+    : scoped('baselines', scope, baseline.sha256 + '.png');
+  const bytes = await privateFile(path);
+  requireValid(createHash('sha256').update(bytes).digest('hex') === baseline.sha256, 'Visual baseline changed after approval.', 409);
+  const before = PNG.sync.read(bytes);
   const after = PNG.sync.read(png);
   if (before.width !== after.width || before.height !== after.height)
     return {
@@ -144,7 +150,7 @@ export async function approveVisual({ campaignId, round, index }) {
   );
   const { transaction } = await database();
   return transaction(async (client) => {
-    await table(client);
+    await ensureVisualTable(client);
     const current = (await client.query('SELECT state FROM campaigns WHERE id=$1 FOR UPDATE', [campaignId]))
       .rows[0];
     requireValid(current, 'Campaign not found.', 404);

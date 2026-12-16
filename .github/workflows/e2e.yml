@@ -71,6 +71,21 @@ jobs:
       - name: Check UIA2 and UIA3 against the disposable WinForms client
         shell: pwsh
         run: ./tests/windows/learning.ps1 -AgentPath ./artifacts/windows-agent/QABuddy.DesktopAgent.exe
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and test the portable runner download
+        shell: pwsh
+        run: |
+          npm run package:windows
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          npm run test:windows-package
+          if ($LASTEXITCODE -ne 0) { throw 'Archive validation failed' }
+          $dir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          Expand-Archive ./artifacts/downloads/qa-buddy-windows-x64.zip -DestinationPath $dir
+          & "$dir/node.exe" "$dir/launcher.mjs" --check
+          if ($LASTEXITCODE -ne 0) { throw 'Portable runner preflight failed' }
+          ./tests/windows/learning.ps1 -AgentPath "$dir/QABuddy.DesktopAgent.exe"
       - name: Run Windows browser tests
         run: npm test
       - uses: actions/upload-artifact@v4
@@ -113,4 +128,7 @@ jobs:
           merge-multiple: true
       - name: Require a complete local results receipt
         if: always()
+        env:
+          PACK_REPORTER_USER: ${{ secrets.PACK_REPORTER_USER }}
+          PACK_REPORTER_TOKEN: ${{ secrets.PACK_REPORTER_TOKEN }}
         run: node scripts/shards.mjs publish ci-reports 4

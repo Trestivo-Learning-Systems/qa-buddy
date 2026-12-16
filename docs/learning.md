@@ -93,7 +93,7 @@ For optional team permissions point `PACK_TEAM_FILE` at a private JSON file and 
 ]
 ```
 
-The browser uses HTTP Basic authentication. Only use encrypted tunnels or local loopback. Access applies across the whole installation. Viewers can read reports, knowledge and evidence. Testers can contribute notes, record, run JSON campaigns and make one-time decisions. Managers control persistent approvals, authentication settings, protected retests, exceptions and publication. Team notes use the authenticated name. The Playwright reporter accepts `PACK_REPORTER_USER` and `PACK_REPORTER_TOKEN` for team installations. Without a team file the local operator has full access.
+The browser uses HTTP Basic authentication. Only use encrypted tunnels or local loopback. Access applies across the whole installation. Viewers can read reports, knowledge and evidence. Testers can contribute notes, record, run JSON campaigns and make one-time decisions. Managers control persistent approvals, authentication settings, protected retests, exceptions and publication. They also manage [setup checks](setup-wizard.md#check-this-computer), [runner pairing](pairing.md) and [backup and restore](maintenance.md). Team notes use the authenticated name. The Playwright reporter accepts `PACK_REPORTER_USER` and `PACK_REPORTER_TOKEN` for team installations. Without a team file, [activate the local owner](setup-wizard.md) and use that account for the dashboard and reporter.
 
 ### Continuous regression review
 

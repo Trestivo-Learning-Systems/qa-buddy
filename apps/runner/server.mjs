@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
-import { openSession } from './engine.mjs';
+import { openSession, runnerReadiness } from './engine.mjs';
 import { AuthenticationRequired, forgetProfile } from './auth.mjs';
 import { checkStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
@@ -9,6 +9,15 @@ import { requireValid } from '../api/http.mjs';
 const token = process.env.PACK_RUNNER_TOKEN;
 requireValid(token?.length >= 24, 'Set PACK_RUNNER_TOKEN (at least 24 characters).');
 const auth = Buffer.from('Bearer ' + token);
+const pairCode = process.env.PACK_RUNNER_PAIR_CODE;
+const pairAuth = pairCode && /^[A-F0-9]{32}$/.test(pairCode) ? Buffer.from(pairCode) : null;
+const pairStarted = Date.now();
+const requestedPairExpiry = Number(process.env.PACK_RUNNER_PAIR_EXPIRES_AT);
+// A portable runner can pair without a separate clock value. Never grant more than ten minutes.
+const pairExpires = Number.isFinite(requestedPairExpiry)
+  ? Math.min(requestedPairExpiry, pairStarted + 600000)
+  : pairStarted + 600000;
+let paired = false;
 const apps = loadCatalog().filter((app) => !app.public.remote);
 requireValid(apps.length, 'Configure local targets on this runner.');
 let lease,
@@ -78,12 +87,51 @@ const server = createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store');
   try {
+    if (req.method === 'POST' && req.url === '/pair') {
+      const received = Buffer.from(req.headers['x-qa-pair-code'] || '');
+      const app = apps.find(
+        (entry) => entry.id === req.headers['x-qa-app-id'] && entry.kind === req.headers['x-qa-app-kind'],
+      );
+      requireValid(
+        !req.headers.origin &&
+          !paired &&
+          !busy &&
+          !lease &&
+          pairAuth &&
+          pairExpires > Date.now() &&
+          received.length === pairAuth.length &&
+          timingSafeEqual(received, pairAuth) &&
+          app,
+        'Pairing code, expiry or application rejected.',
+        401,
+      );
+      paired = true;
+      process.emit('qa-runner-paired');
+      return res.end(JSON.stringify({ ok: true, runner: 'QA Buddy runner', token }));
+    }
     const received = Buffer.from(req.headers.authorization || '');
     requireValid(
       !req.headers.origin && received.length === auth.length && timingSafeEqual(received, auth),
       'Unauthorized.',
       401,
     );
+    if (req.method === 'POST' && req.url === '/status') {
+      const selected = apps.find((app) => app.id === req.headers['x-qa-app-id']);
+      const issues = selected ? await runnerReadiness(selected) : [];
+      return res.end(
+        JSON.stringify({
+          ok: true,
+          busy: busy || !!lease,
+          issues,
+          targets: apps.map((app) => ({
+            id: app.id,
+            kind: app.kind,
+            templates: app.public.templates,
+            profiles: app.public.profiles,
+          })),
+        }),
+      );
+    }
     requireValid(req.method === 'POST' && req.url === '/session', 'Unknown route.', 404);
     let body = '';
     req.setEncoding('utf8');

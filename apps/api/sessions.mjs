@@ -74,6 +74,7 @@ const registry = [
     },
   },
 ];
+const paired = new Map();
 export const outcomes = loadOutcomes();
 for (const app of registry)
   app.public.outcomes = outcomes
@@ -152,6 +153,62 @@ export function registerSite({ id, label, url, login_origins }) {
   targets.push(target);
   return target;
 }
+export function registerPairedRunner({
+  id,
+  label,
+  kind,
+  endpoint,
+  token,
+  runner = 'Paired runner',
+  connectionReady,
+  profiles = [],
+  templates = [],
+}) {
+  requireValid(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id), 'Use a valid application ID.');
+  requireValid(
+    ['windows', 'macos', 'web', 'electron'].includes(kind),
+    'Choose a supported application type.',
+  );
+  requireValid(typeof token === 'string' && token.length >= 24, 'Runner returned an invalid token.');
+  const target = 'app:' + id;
+  requireValid(!targets.includes(target), 'This application ID is already registered.', 409);
+  const url = new URL(endpoint);
+  requireValid(
+    url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.pathname === '/' && url.port,
+    'Use a loopback tunnel endpoint.',
+  );
+  requireValid(
+    Array.isArray(templates) && templates.every((name) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(name)),
+    'Runner returned invalid templates.',
+  );
+  const info = { target, kind, label, runner, remote: true, templates, profiles, outcomes: [] };
+  registry.push({ id, kind, endpoint: url.href, public: info, paired: true, connectionReady });
+  paired.set(target, { id, label, kind, endpoint: url.href, token, runner, profiles, templates });
+  apps.push(info);
+  targets.push(target);
+  return info;
+}
+export function pairedRunners() {
+  return [...paired.values()];
+}
+export function pairedRunner(target) {
+  return paired.get(target);
+}
+export function unregisterPairedRunner(target) {
+  const index = registry.findIndex((app) => app.public.target === target && app.paired);
+  requireValid(index >= 0, 'Only a runner paired in this session can be disconnected.', 404);
+  const [app] = registry.splice(index, 1);
+  paired.delete(target);
+  apps.splice(
+    apps.findIndex((entry) => entry.target === target),
+    1,
+  );
+  targets.splice(targets.indexOf(target), 1);
+}
+export function runnerActive(target) {
+  const app = registry.find((entry) => entry.public.target === target);
+  return !!app && active.has(runnerKey(target));
+}
 export function lookup(target) {
   const app = registry.find((a) => a.public.target === target);
   requireValid(app, 'Select an approved target.');
@@ -184,12 +241,15 @@ export function authError(profile, challenge) {
 }
 
 async function remote(app, options) {
+  const token = app.paired ? paired.get(app.public.target)?.token : env[app.tokenEnv];
+  requireValid(typeof token === 'string' && token.length >= 24, 'Runner credential is unavailable.', 503);
   const request = async (payload) => {
+    requireValid(!app.connectionReady || app.connectionReady(), 'Managed SSH tunnel is offline. Verify this runner in Connections.', 503);
     const response = await fetch(new URL('/session', app.endpoint), {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(options.verify ? 210000 : 60000),
-      headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + env[app.tokenEnv] },
+      headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify(payload),
     }).catch(() => {
       throw Error('Runner unavailable. Check the tunnel and runner service.');

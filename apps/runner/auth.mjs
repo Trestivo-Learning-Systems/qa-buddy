@@ -101,6 +101,51 @@ function origins(target, profile) {
   }
   return list;
 }
+function sessionStorageAllowed(origin) {
+  const configured = process.env.PACK_AUTH_SESSION_ORIGINS;
+  if (!configured) return false;
+  return configured.split(',').some((value) => {
+    try {
+      const url = new URL(value.trim());
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      return (
+        url.origin === origin &&
+        url.pathname === '/' &&
+        !url.search &&
+        !url.hash &&
+        !url.username &&
+        !url.password &&
+        (url.protocol === 'https:' || (url.protocol === 'http:' && loopback))
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+function sessionEntries(value) {
+  if (!Array.isArray(value) || value.length > 100) return [];
+  let size = 0;
+  const entries = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !entry.every((part) => typeof part === 'string'))
+      return [];
+    size += Buffer.byteLength(entry[0]) + Buffer.byteLength(entry[1]);
+    if (size > 64 * 1024) return [];
+    entries.push(entry);
+  }
+  return entries;
+}
+async function captureSessionStorage(page, origin) {
+  if (!sessionStorageAllowed(origin) || new URL(page.url()).origin !== origin) return [];
+  return sessionEntries(
+    await page.evaluate(() =>
+      Array.from({ length: window.sessionStorage.length }, (_, index) => {
+        const key = window.sessionStorage.key(index);
+        return key === null ? null : [key, window.sessionStorage.getItem(key) || ''];
+      }).filter(Boolean),
+    ),
+  );
+}
 async function save(app, profile, origin, state) {
   const nonce = randomBytes(12),
     cipher = createCipheriv('aes-256-gcm', key(), nonce);
@@ -113,6 +158,8 @@ async function save(app, profile, origin, state) {
     ),
     origins: (state.origins || []).filter((entry) => entry.origin === origin),
   };
+  const storedSession = sessionStorageAllowed(origin) ? sessionEntries(state.sessionStorage) : [];
+  if (storedSession.length) scoped.sessionStorage = storedSession;
   const data = Buffer.concat([
     cipher.update(JSON.stringify({ app: app.id, profile: profile.id, origin, state: scoped })),
     cipher.final(),
@@ -145,7 +192,10 @@ async function load(app, profile, origin) {
       !saved.state
     )
       throw Error();
-    return saved.state;
+    return {
+      storageState: { cookies: saved.state.cookies || [], origins: saved.state.origins || [] },
+      sessionStorage: sessionStorageAllowed(origin) ? sessionEntries(saved.state.sessionStorage) : [],
+    };
   } catch {
     fail('No usable saved session exists. Complete sign-in again.');
   }
@@ -156,6 +206,19 @@ export async function forgetProfile(app, id, forceMfa = false) {
   if (profile.method !== 'interactive' && !profile.mfa && !(profile.method === 'password' && forceMfa))
     fail('Only interactive or second-factor sessions can be forgotten.');
   await rm(file(app, profile), { force: true });
+}
+export async function restoreSessionStorage(page, auth) {
+  const entries = sessionEntries(auth?.sessionStorage);
+  if (!entries.length || !sessionStorageAllowed(auth.target.origin)) return null;
+  // The caller disposes this page-level script immediately after the initial
+  // navigation. Saved sessionStorage is never replayed on a reload or sign-out.
+  return page.addInitScript(
+    ({ origin, values }) => {
+      if (window.top !== window || window.location.origin !== origin) return;
+      for (const [name, value] of values) window.sessionStorage.setItem(name, value);
+    },
+    { origin: auth.target.origin, values: entries },
+  );
 }
 export async function prepareAuthentication(app, profileId, interactive = false, forceMfa = false) {
   const target = new URL(app.path),
@@ -174,8 +237,12 @@ export async function prepareAuthentication(app, profileId, interactive = false,
         passphrase: profile.passphraseEnv ? secret(profile.passphraseEnv) : undefined,
       },
     ];
-  if ((profile.method === 'interactive' || (profile.method === 'password' && profile.mfa)) && !interactive)
-    context.storageState = await load(app, profile, target.origin);
+  let sessionStorage = [];
+  if ((profile.method === 'interactive' || (profile.method === 'password' && profile.mfa)) && !interactive) {
+    const saved = await load(app, profile, target.origin);
+    context.storageState = saved.storageState;
+    sessionStorage = saved.sessionStorage;
+  }
   async function verify(page) {
     const challenge = await challengeKind(page);
     if (challenge) throw challengeError(profile, challenge);
@@ -203,6 +270,7 @@ export async function prepareAuthentication(app, profileId, interactive = false,
     context,
     authorization,
     origins: interactive ? origins(target, profile) : new Set([target.origin]),
+    sessionStorage,
     verify,
   };
 }
@@ -257,7 +325,10 @@ export async function captureInteractive(page, auth, onChallenge) {
       auth.app,
       auth.profile,
       auth.target.origin,
-      await page.context().storageState({ indexedDB: true }),
+      {
+        ...(await page.context().storageState({ indexedDB: true })),
+        sessionStorage: await captureSessionStorage(page, auth.target.origin),
+      },
     );
   } catch (error) {
     if (error instanceof AuthenticationRequired) throw error;

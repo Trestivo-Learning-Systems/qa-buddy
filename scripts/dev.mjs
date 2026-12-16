@@ -24,9 +24,11 @@ for (const service of services) {
   const child = spawn(service.command, service.args, { stdio: ['ignore', 'pipe', 'pipe'] });
   prefixLines(service.name, child.stdout);
   prefixLines(service.name, child.stderr);
-  child.on('exit', (code) => {
+  child.on('exit', (code, signal) => {
     console.log(`${colors[service.name]}[${service.name}]${reset} exited with code ${code}`);
-    shutdown();
+    // The outer launcher can only recover if an unexpected service failure is
+    // distinguishable from a requested Ctrl+C/Stop QA Buddy shutdown.
+    shutdown(stopping ? 0 : 1, signal || code);
   });
   children.push(child);
 }
@@ -37,14 +39,16 @@ console.log(`dashboard: http://127.0.0.1:${process.env.DASHBOARD_PORT || 4175}`)
 console.log('Ctrl+C to stop all services.');
 
 let stopping = false;
-function shutdown() {
+let exitCode = 0;
+function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  exitCode = code;
   for (const child of children) {
     if (!child.killed) child.kill('SIGTERM');
   }
-  setTimeout(() => process.exit(0), 200);
+  setTimeout(() => process.exit(exitCode), 200);
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));

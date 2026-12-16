@@ -1,9 +1,11 @@
+import { signInForCheck } from './dashboard-login.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
 const dashboard = process.env.PACK_DASHBOARD_URL ?? 'http://127.0.0.1:4175';
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+await signInForCheck(page, dashboard);
 page.setDefaultTimeout(15_000);
 
 try {

@@ -89,7 +89,16 @@ async function main() {
   assert(['127.0.0.1', 'localhost'].includes(url.hostname), 'Use the local results API on the merge runner.');
   const res = await fetch(new URL('/api/runs', url), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      ...(process.env.PACK_REPORTER_USER && process.env.PACK_REPORTER_TOKEN
+        ? {
+            authorization:
+              'Basic ' +
+              Buffer.from(process.env.PACK_REPORTER_USER + ':' + process.env.PACK_REPORTER_TOKEN).toString('base64'),
+          }
+        : {}),
+    },
     body: JSON.stringify(payload),
     redirect: 'error',
     signal: AbortSignal.timeout(30000),

@@ -1,6 +1,6 @@
 {
   "name": "jca-qa-buddy",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0-beta.2",
   "private": true,
   "author": "Trestivo Learning Systems LLC d/b/a James Cloud Advisory",
   "license": "MIT",
@@ -38,7 +38,20 @@
     "install:browsers": "playwright install chromium",
     "test:beta": "node scripts/beta-check.mjs",
     "install:matrix": "playwright install chromium firefox webkit",
-    "briefing": "node --env-file-if-exists=.env scripts/briefing.mjs"
+    "briefing": "node --env-file-if-exists=.env scripts/briefing.mjs",
+    "test:migration": "node scripts/migration-check.mjs",
+    "package:installer": "node scripts/package-installer.mjs",
+    "package:windows": "node scripts/package-windows.mjs",
+    "test:windows-package": "node scripts/windows-package-check.mjs",
+    "setup:check": "node scripts/install-local.mjs --check",
+    "setup:guided": "node scripts/install-local.mjs",
+    "recover:owner": "node --env-file-if-exists=.env scripts/recover-owner.mjs",
+    "update:stage": "node scripts/stage-update.mjs",
+    "start:local": "node scripts/launch-local.mjs --guided",
+    "stop:local": "node scripts/launch-local.mjs --stop",
+    "test:self": "node --env-file-if-exists=.env scripts/self-check.mjs",
+    "package:macos": "node scripts/package-macos.mjs",
+    "test:macos-package": "node scripts/macos-package-check.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",
@@ -46,6 +59,9 @@
     "typescript": "^5.7.0"
   },
   "dependencies": {
+    "@zip.js/zip.js": "^2.27.0",
+    "csv-parse": "^6.2.1",
+    "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
     "pngjs": "^7.0.0"
   }

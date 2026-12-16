@@ -18,7 +18,7 @@ const nonempty = (value) => typeof value === 'string' && value.trim().length > 0
 const secretRef = (value) =>
   typeof value === 'string' && /^PACK_AUTH_[A-Z0-9_]+$/.test(value) && value !== 'PACK_AUTH_STATE_KEY';
 
-function publicProfiles({ profiles = [], kind, path, id }, remote) {
+export function publicProfiles({ profiles = [], kind, path, id }, remote) {
   requireValid(Array.isArray(profiles), 'Profiles must be an array for ' + id);
   const seen = new Set();
   return profiles.map((p) => {

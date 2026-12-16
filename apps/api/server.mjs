@@ -1,6 +1,12 @@
+import { components, installComponent } from './components.mjs';
+import { pairing, restorePairings, stopPairingTunnels } from './pairing.mjs';
+import { setupStatus, setupPrepare } from './setup-wizard.mjs';
+import { maintenance } from './maintenance.mjs';
+import { requireValid } from './http.mjs';
 import { startSync } from './confluence.mjs';
 import { db } from './db.mjs';
 import { shareKnowledge } from './knowledge.mjs';
+import { localAccount } from './local-account.mjs';
 import { readTeam, authenticateMember, authorize } from './access.mjs';
 import { intelligence, report as applicationReport } from './intelligence.mjs';
 import { advise } from './advisor.mjs';
@@ -9,16 +15,22 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { learnSystem, approveKnowledge, getKnowledge } from './knowledge.mjs';
 import { coveragePreview } from './planner.mjs';
-import { approveVisual, readVisual } from './visual.mjs';
+import { approveVisual, readVisual, ensureVisualTable } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
 shareKnowledge(db);
+await ensureVisualTable(db);
+// Keep SSH child processes scoped to this API process, including launcher restarts.
+process.once('exit', stopPairingTunnels);
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
+await restorePairings();
 await recover();
 startSync(db, applicationReport);
 import { ingest, listRuns, getRun, flakeScores, testHistory, summary } from './ingest.mjs';
 
 const team = readTeam();
 const PORT = Number(process.env.API_PORT ?? 4174);
+const account = team ? null : await localAccount(db, PORT);
 const MAX_BODY = 50 * 1024 * 1024;
 
 function json(res, status, body) {
@@ -29,17 +41,34 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function body(req) {
+async function body(req, limit = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw Object.assign(new Error('Payload too large'), { status: 413 });
+    if (size > limit) throw Object.assign(new Error('Payload too large'), { status: 413 });
     chunks.push(chunk);
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+
+// A fixed method per action keeps pairing and restore operations off GET routes.
+const operations = new Map([
+  ['/api/components/install', ['POST', (_, input, member) => installComponent(input, member)]],
+  ['/api/setup/status', ['GET', () => setupStatus()]],
+  ['/api/setup/prepare', ['POST', () => setupPrepare()]],
+  ['/api/pairing', ['GET', pairing]],
+  ['/api/pairing/start', ['POST', pairing]],
+  ['/api/pairing/finish', ['POST', pairing]],
+  ['/api/pairing/verify', ['POST', pairing]],
+  ['/api/pairing/disconnect', ['POST', pairing]],
+  ['/api/maintenance', ['GET', maintenance]],
+  ['/api/maintenance/diagnostic', ['GET', maintenance]],
+  ['/api/maintenance/backup', ['POST', maintenance]],
+  ['/api/maintenance/restore-check', ['POST', maintenance]],
+  ['/api/maintenance/restore', ['POST', maintenance]],
+]);
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
@@ -51,13 +80,60 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
     )
       return json(res, 403, { error: 'Use the local dashboard.' });
+    if (path === '/api/account' || path.startsWith('/api/account/')) {
+      if (team) {
+        requireValid(path === '/api/account' && req.method === 'GET', 'Team sign-in is configured.', 403);
+        return json(res, 200, { mode: 'team' });
+      }
+      let input = {};
+      if (req.method === 'POST') {
+        requireValid(
+          req.headers['content-type']?.split(';')[0].trim() === 'application/json',
+          'Send JSON.',
+          415,
+        );
+        input = await body(req, 8192);
+        requireValid(input && typeof input === 'object' && !Array.isArray(input), 'Send a JSON object.');
+      }
+      return json(res, 200, await account.handle(req, res, path, input));
+    }
     const callback = req.method === 'POST' && /^\/api\/campaigns\/[a-f0-9-]{36}\/ready$/.test(path);
     const member =
       callback || path === '/api/health'
         ? { role: 'manager' }
-        : authenticateMember(team, req.headers.authorization);
+        : team
+          ? authenticateMember(team, req.headers.authorization)
+          : await account.authenticate(req);
     if (!['/api/intelligence', '/api/supervise', '/api/campaigns'].includes(path))
       authorize(member, req.method, path);
+    if (
+      (path.startsWith('/api/downloads/') || path === '/api/components') &&
+      (await components(req, res, path, member, json))
+    )
+      return;
+    if (operations.has(path)) {
+      const [method, handle] = operations.get(path);
+      requireValid(member.role === 'manager', 'Only managers can change or inspect this installation.', 403);
+      requireValid(req.method === method, 'Use ' + method + ' for this action.', 405);
+      let input = {};
+      if (method === 'POST') {
+        requireValid(
+          req.headers['content-type']?.split(';')[0].trim() === 'application/json',
+          'Send JSON.',
+          415,
+        );
+        input = await body(req);
+        requireValid(input && typeof input === 'object' && !Array.isArray(input), 'Send a JSON object.');
+      }
+      if (path === '/api/pairing/disconnect') {
+        const active = await db.query(
+          "SELECT 1 FROM campaigns WHERE state->>'target' = $1 AND state->>'status' IN ('testing','reporting') LIMIT 1",
+          [input.target],
+        );
+        requireValid(!active.rowCount, 'Finish the active campaign before disconnecting its runner.', 409);
+      }
+      return json(res, 200, await handle(path, input, member));
+    }
     if (path === '/api/knowledge/get' && req.method === 'GET')
       return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
     if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
@@ -145,6 +221,7 @@ const server = createServer(async (req, res) => {
 
     return json(res, 404, { error: 'Not found' });
   } catch (err) {
+    if (res.headersSent) return res.destroy();
     const status = err?.status ?? (err instanceof SyntaxError ? 400 : 500);
     if (status === 401 && team) res.setHeader('WWW-Authenticate', 'Basic realm="QA Buddy"');
     return json(res, status, { error: err instanceof Error ? err.message : 'Internal error' });

@@ -1,3 +1,4 @@
+import { mountMigration } from './migration.js';
 import { navigate } from './navigation.js';
 import { mountAdvisor } from './advisor.js';
 import { latestTests } from './gaps.js';
@@ -82,6 +83,10 @@ async function api(path, body) {
         }
       : {},
   );
+  if (response.status === 401 && !$('#signOut').hidden) {
+    const account = await fetch('/api/account').then((response) => response.json());
+    if (!account.signedIn) location.reload();
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
   return result;
@@ -267,12 +272,12 @@ function desktopOptions() {
   $('#desktopPathHint').textContent = selected
     ? (selected.remote ? 'Remote session on ' + selected.runner : 'Local session') +
       (selected.templates.length ? ' · Templates: ' + selected.templates.join(', ') : '')
-    : 'Add this app to data/apps.json and restart. See Guide → Configure Windows, macOS, Electron and remote VMs.';
+    : 'Add a remote runner in Connections or configure a local application. See Guide for setup instructions.';
   $('[data-desktop-action="launch"]').disabled = !selected || !!recording;
   document
     .querySelectorAll('#desktopRecorder button, #desktopAction')
     .forEach((el) => (el.disabled = !recording));
-  if (!recording) $('#runnerState').textContent = selected ? 'Ready to open' : 'Setup required';
+  if (!recording) $('#runnerState').textContent = selected ? (selected.remote ? 'Remote · configured' : 'Ready to open') : 'Setup required';
   desktopProfileControls(selected?.target);
   const profile = profilesFor(selected?.target).find((item) => item.id === $('#desktopProfile').value);
   $('#learnOptions').hidden = !selected || !!profile;
@@ -562,6 +567,62 @@ function journal() {
   );
 }
 
+let connectionPane;
+const manager = () => studio.member?.role === 'manager';
+
+async function showConnectionPane(requested) {
+  const allowed = manager() ? ['components', 'pairing', 'maintenance'] : ['components'];
+  const pane = allowed.includes(requested) ? requested : 'applications';
+  for (const link of document.querySelectorAll('.connection-tabs a')) {
+    const id = link.dataset.pane;
+    link.hidden = id !== 'applications' && !allowed.includes(id);
+    if (id === pane) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+    $('#' + id).hidden = id !== pane;
+  }
+  if (connectionPane === pane) return;
+  connectionPane = pane;
+  if (pane === 'applications') return;
+  const host = $('#' + pane);
+  // Keep late asynchronous work on the old subtree when navigating away.
+  const root = document.createElement('div');
+  host.replaceChildren(root);
+  root.textContent = 'Loading…';
+  try {
+    const shared = { api, esc };
+    if (pane === 'components') {
+      const { mountComponents } = await import('./components.js');
+      await mountComponents(root, { ...shared, manager: manager() }).render();
+    } else if (pane === 'pairing') {
+      const { mountPairing } = await import('./pairing.js');
+      await mountPairing(root, { ...shared, refresh: async () => {
+        await render();
+        configureTargets();
+        controls();
+      } }).render();
+    } else {
+      const { mountMaintenance } = await import('./maintenance.js');
+      await mountMaintenance(root, shared);
+    }
+  } catch (error) {
+    root.textContent = error.message;
+  }
+}
+
+let setupMounted = false;
+async function setupWizard() {
+  if (!manager() || setupMounted) return;
+  setupMounted = true;
+  const root = $('#setupWizard');
+  root.hidden = false;
+  try {
+    const { mountSetup } = await import('./setup-wizard.js');
+    await mountSetup(root, { api, esc, startDemo: () => openBuilder() }).refresh();
+  } catch (error) {
+    root.textContent = 'Setup unavailable. ' + error.message;
+  }
+}
+
 function connections() {
   const identity = studio.member?.name ? studio.member.name + ' · ' + studio.member.role : 'Local access';
   $('#management').innerHTML =
@@ -808,7 +869,7 @@ async function render() {
             }
           }
         }
-        if (request === version) $('#health').textContent = '● Runner online';
+        if (request === version) $('#health').textContent = '● API connected';
       } finally {
         root.removeAttribute('aria-busy');
       }
@@ -827,8 +888,12 @@ async function render() {
           refreshAdvisor();
         })
         .catch(() => {});
-    $('#health').textContent = '● Runner online';
-    if (view === 'workspace') workspace(summary);
+    $('#health').textContent = '● API connected';
+    $('#pairDesktop').hidden = !manager();
+    if (view === 'workspace') {
+      workspace(summary);
+      void setupWizard();
+    }
     if (view === 'intelligence') {
       const { renderIntelligence } = await import('./intelligence.js');
       if (request === version)
@@ -845,7 +910,10 @@ async function render() {
         );
     }
     if (view === 'library') await loadLibrary();
-    if (view === 'connections') connections();
+    if (view === 'connections') {
+      connections();
+      void showConnectionPane(id);
+    }
     if (view === 'desktop' && !recording) desktopOptions();
     if (view === 'detail') detail(studio.campaigns.find((item) => item.id === id));
     if (request === version) refreshAdvisor();
@@ -1083,7 +1151,9 @@ $('#reopen').onclick = () => {
 
 function openBuilder(item) {
   advisor.reset();
+  if (!studio) return showError(Error('Connect to the results API before starting a campaign.'));
   setup.reset();
+  $('#importStatus').textContent = '';
   editor.value = '';
   prepareReview(item);
   if (!item) $('#testName').value = '';
@@ -1293,7 +1363,9 @@ $('#visionAsk').onclick = async function () {
 };
 $('#desktopPath').onchange = desktopOptions;
 $('#desktopProfile').onchange = desktopOptions;
-setup.onchange = delivery.onchange = controls;
+setup.onchange = delivery.onchange = () => {
+  if (studio) controls();
+};
 fields.kind.addEventListener('change', () => {
   configureTargets();
   controls();
@@ -1305,9 +1377,41 @@ fields.target.addEventListener('change', () => {
 document
   .querySelectorAll('[name=surface]')
   .forEach((input) => input.addEventListener('change', desktopOptions));
+mountMigration({
+  esc,
+  existing: () => fields.docs.value,
+  apply(text, startNew) {
+    if (!studio) throw Error('Connect to the results API before adding a batch.');
+    if (startNew) openBuilder();
+    fields.source.value = 'docs';
+    fields.docs.value = text;
+    fields.docs.dispatchEvent(new Event('input', { bubbles: true }));
+    controls();
+    $('#importStatus').textContent = 'Batch added. Check the environment and planner before drafting.';
+    fields.docs.focus();
+  },
+});
 $('#file').onchange = async (event) => {
   const file = event.target.files[0];
-  if (file) fields.docs.value = await file.text();
+  if (!file) return;
+  const picker = event.target;
+  const status = $('#importStatus');
+  picker.value = '';
+  picker.disabled = true;
+  try {
+    const { importDocument } = await import('./documents.js');
+    const text = await importDocument(file);
+    const combined = [fields.docs.value.trimEnd(), text].filter(Boolean).join('\n');
+    if (combined.length > fields.docs.maxLength)
+      throw new Error('Adding this file would exceed 16,000 characters. Start a separate batch.');
+    fields.docs.value = combined;
+    fields.docs.dispatchEvent(new Event('input', { bubbles: true }));
+    status.textContent = `Added ${file.name}. Review the requirements before drafting.`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    picker.disabled = false;
+  }
 };
 document.addEventListener('submit', async (event) => {
   if (!event.target.closest('#builder')) return;
@@ -1602,6 +1706,12 @@ document.addEventListener('click', async (event) => {
   }
 });
 window.onhashchange = () => {
+  if (connectionPane && connectionPane !== 'applications') {
+    const previous = $('#' + connectionPane);
+    previous.hidden = true;
+    previous.replaceChildren();
+  }
+  connectionPane = undefined;
   if (location.hash.startsWith('#detail/')) {
     detail.last = undefined;
     $('#detail').textContent = 'Loading campaign…';

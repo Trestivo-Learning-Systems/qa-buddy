@@ -49,6 +49,7 @@ sealed class DesktopAgent : IDisposable
     {
         return command.Op?.Trim().ToLowerInvariant() switch
         {
+            "readiness" => Readiness(command.Path),
             "launch" => await Launch(command.Path, command.Backend),
             "snapshot" => Snapshot(),
             "click" => Click(command.Name),
@@ -60,6 +61,22 @@ sealed class DesktopAgent : IDisposable
             _ => Response.Fail("Unsupported op. Use launch, snapshot, click, fill, enter, screenshot, point, or close."),
         };
     }
+
+    private static Response Readiness(string? path)
+    {
+        RequireAllowedExecutable(path);
+        if (!Environment.UserInteractive) return Response.Fail("An interactive desktop is required.");
+        var desktop = OpenInputDesktop(0, false, 0x0100);
+        if (desktop == IntPtr.Zero) return Response.Fail("The input desktop is unavailable.");
+        CloseDesktop(desktop);
+        return Response.Success();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+
+    [DllImport("user32.dll")]
+    private static extern bool CloseDesktop(IntPtr desktop);
 
     private async Task<Response> Launch(string? path, string? backend)
     {
