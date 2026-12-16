@@ -31,6 +31,11 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS knowledge_events (
+  id BIGSERIAL PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), payload JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS knowledge_target ON knowledge_events(target, id);
 CREATE TABLE IF NOT EXISTS test_identities (
   scope TEXT PRIMARY KEY, identities JSONB NOT NULL
 );

@@ -299,7 +299,7 @@ export async function learn(input) {
       .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
       .filter(Boolean)
       .map((line) =>
-        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:available|click|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
+        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:available|click|choose|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
           line,
         )
           ? line
@@ -334,6 +334,8 @@ export async function execute({
   testOptions = {},
   fixtureId,
   healing,
+  memory,
+  adaptive = false,
 }) {
   const scenarios = validatePlan(script, mode, target, profiles);
   const qualityOptions = normalizeTestOptions(testOptions);
@@ -352,6 +354,7 @@ export async function execute({
             ? await healing(project, scenario)
             : null;
         const observed = {};
+        const defaults = [];
         const start = Date.now();
         const driver = await session(target, execution, mobile, profile, false, qualityOptions);
         let step,
@@ -365,15 +368,30 @@ export async function execute({
           for (const [index, event] of trace.entries()) {
             step = event.step;
             const layout = index === steps.length;
-            if (!layout && execution === 'supervised') await confirmStep(id, step, project);
-            const began = performance.now();
             event.status = 'failed';
+            const runtimeStep = fixtureId ? step.replaceAll('{{caseId}}', fixtureId) : step;
+            const explicit = step.startsWith('choose ');
+            const inspect =
+              explicit || ((adaptive || execution === 'supervised') && step.startsWith('click '));
+            const point =
+              inspect && memory && driver.inspectDecision ? await driver.inspectDecision(runtimeStep) : null;
+            if (explicit && !point) throw Error('This workflow choice requires a local campaign runner.');
+            let answer;
+            if (!layout && (point || execution === 'supervised')) {
+              if (memory) {
+                const prior = trace.slice(0, index).map((s) => s.decision?.choice || null);
+                answer = await memory.decide({ step, project, scenario, index, point, prior });
+                event.decision = { choice: answer.label, policy: answer.policy };
+                if (answer.commit) defaults.push(answer.commit);
+              } else await confirmStep(id, step, project);
+            }
+            const began = performance.now();
             try {
               if (layout) await driver.checkLayout?.();
+              else if (point) await point.perform(answer.choice);
               else {
                 // Keep the reviewed plan and report stable. The disposable
                 // fixture token only exists in the runner command.
-                const runtimeStep = fixtureId ? step.replaceAll('{{caseId}}', fixtureId) : step;
                 const recovery =
                   baseline && /^(click|fill) /.test(step)
                     ? { expected: baseline.identities[index] }
@@ -423,6 +441,8 @@ export async function execute({
         } finally {
           await driver.close();
         }
+        await memory?.observe({ project, scenario, title, trace, error });
+        if (!error) for (const commit of defaults) await commit();
         if (!error && baseline) await baseline.learn(observed);
         tests.push({
           title,

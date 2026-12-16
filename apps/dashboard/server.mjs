@@ -40,6 +40,8 @@ const server = createServer(async (req, res) => {
         '/gaps.js',
         '/advisor.js',
         '/advisor.css',
+        '/intelligence.js',
+        '/intelligence.css',
         '/style.css',
         '/reports.js',
         '/reports.css',

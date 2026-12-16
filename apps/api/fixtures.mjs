@@ -17,7 +17,7 @@ export function fixturePolicy(input, ready = fixtureReady) {
   const method = input.fixture || 'none';
   requireValid(['none', 'disposable', 'managed'].includes(method), 'Unknown test data policy.');
   requireValid(method !== 'managed' || ready, 'Configure a fixture service on the runner.');
-  const changes = /(?:^|[|:\n])\s*(?:click(?:-image)?|fill|upload) /i.test(input.script);
+  const changes = /(?:^|[|:\n])\s*(?:click(?:-image)?|choose|fill|upload) /i.test(input.script);
   requireValid(
     !(changes && (input.limit > 1 || input.profiles?.length) && method === 'none'),
     'Confirm disposable test data or use managed setup and cleanup before repeating actions.',

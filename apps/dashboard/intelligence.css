@@ -1,0 +1,128 @@
+@media (min-width: 1051px) {
+  .bar {
+    gap: 22px;
+  }
+  nav {
+    gap: 17px;
+  }
+}
+#intelligence {
+  overflow-wrap: anywhere;
+}
+#intelligence fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+#intelligence .card {
+  margin: 12px 0;
+  min-width: 0;
+  padding: 18px;
+}
+#intelligence details summary {
+  font-weight: 700;
+  cursor: pointer;
+  color: #16555b;
+}
+#intelligence .entry {
+  flex-wrap: wrap;
+}
+#intelligence .entry span {
+  flex: 1;
+  min-width: 160px;
+}
+#intelligence p,
+#intelligence select,
+#intelligence input:not([type='checkbox']),
+#intelligence textarea {
+  margin: 10px 0;
+}
+#intelligence select,
+#intelligence textarea {
+  display: block;
+  max-width: 100%;
+}
+#intelligence h2 {
+  margin-top: 28px;
+}
+.knowledgeMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 0 12px;
+}
+.knowledgeMetrics strong {
+  display: block;
+  font-size: 30px;
+  color: #166b75;
+}
+.knowledgeMetrics small {
+  display: block;
+}
+.intelTable {
+  overflow: auto;
+  max-height: 420px;
+  margin-top: 14px;
+}
+.intelTable table {
+  width: 100%;
+  font-size: 14px;
+  border-collapse: collapse;
+}
+.intelTable th,
+.intelTable td {
+  padding: 10px;
+  border-bottom: 1px solid #dae4e0;
+  white-space: pre-line;
+  text-align: left;
+  vertical-align: top;
+  min-width: 110px;
+  max-width: 500px;
+}
+.intelTable th {
+  position: sticky;
+  top: 0;
+  background: #edf4ef;
+}
+.flowDiagram {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.flowDiagram span {
+  background: #e2f1ed;
+  padding: 8px 12px;
+  border-radius: 6px;
+}
+.flowDiagram .branch {
+  background: #ffeac4;
+}
+#decisionForm {
+  min-width: 0;
+  flex: 1;
+}
+#decisionForm label {
+  display: block;
+}
+#decisionForm input:not([type='checkbox']),
+#decisionForm select {
+  width: 100%;
+}
+.choiceBranches {
+  display: grid;
+  gap: 4px;
+  border-left: 2px solid #be8728;
+  border-right: 2px solid #be8728;
+  padding: 4px;
+}
+@media (max-width: 720px) {
+  .supervise {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .supervise .actions {
+    min-width: 0;
+  }
+}

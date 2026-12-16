@@ -622,6 +622,16 @@ function deliveryReceipt(result) {
     : label;
 }
 
+function decisionPrompt(p) {
+  return `<div class="supervise"><div id="decisionForm"><b>HUMAN DECISION · ${esc(p.reason)}</b>
+    <strong>${esc(p.step)}</strong><small>${esc(p.lane)} · Scenario ${esc(p.scenario)} · Step ${esc(p.index)}</small>
+    ${p.choices ? `<label>Choose an option<select id="decisionChoice"><option value="">Select before continuing</option>${p.choices.map((choice, i) => `<option value="${i}">${esc(choice)}</option>`).join('')}</select></label>` : ''}
+    ${p.previous ? `<small>Previous default · ${esc(p.previous)}</small>` : ''}
+    <label>Decision note<input id="decisionNote" maxlength="400" placeholder="Reason or exception · no credentials" /></label>
+    ${p.reusable ? '<label><input type="checkbox" id="rememberChoice" /> Make this the default after a passing scenario. A reason is required.</label>' : ''}
+    <small>Otherwise this applies once. Abort if the choice is unclear. The session expires after five minutes.</small></div>
+    <div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>`;
+}
 function detail(item) {
   if (!item) throw new Error('Campaign not found. Return to Workspace.');
   const fingerprint = JSON.stringify([item, studio.callbackReady, studio.pending, studio.authChallenge]);
@@ -639,7 +649,7 @@ function detail(item) {
     ${item.fixtureReceipt ? `<small>Fixture ${esc(item.fixtureReceipt.namespace)} · ${item.fixtureReceipt.cleaned ? 'Cleaned' : 'Check cleanup'}</small>` : ''}
     ${!['testing', 'reporting'].includes(item.status) && item.deliveries?.some((e) => ['error', 'pending'].includes(e.status)) ? `<article class="card"><h2>Tracker delivery needs review</h2><p>Check the tracker for this campaign and round. Retry only if the issue or comment did not arrive.</p><label><input type="checkbox" id="confirmMissing"> I checked and the delivery is missing</label><button data-action="reconcile">Retry delivery</button></article>` : ''}
     ${item.error ? `<pre>${esc(item.error)}</pre>` : ''}
-    ${studio.pending?.campaign === item.id ? `<div class="supervise"><div><b>SUPERVISION REQUIRED</b><strong>${esc(studio.pending.step || 'Approve the next desktop action')}</strong><small>${esc(studio.pending.lane)} · Confirm this step before it runs.</small></div><div class="actions"><button class="light" data-supervise="abort">Abort run</button><button data-supervise="approve">Approve step →</button></div></div>` : ''}
+    ${studio.pending?.campaign === item.id ? decisionPrompt(studio.pending) : ''}
     ${
       item.status === 'auth_required'
         ? `<div class="card auth-blocked"><b>${item.mfaPending?.length ? '2FA REQUIRED' : 'SIGN-IN REQUIRED'}</b><h2>${item.mfaPending?.length ? 'A person needs to complete sign-in' : item.mfaVerified ? '2FA verification is complete' : 'Authentication needs attention'}</h2><p>${item.mfaPending?.length ? 'This saved test is known to require a second factor. Use the runner browser for each identity below. Do not paste a code, push approval, recovery code, or security-key response into QA Buddy.' : item.mfaVerified ? 'Each required identity has been verified. Resume the same round within ten minutes. The saved test will then replay from the beginning.' : 'The runner could not verify a test identity. Verify the profile in Connections, then resume this exact round. No application defect was reported.'}</p>${item.mfaPending?.length ? `<div class="mfa-pending">${item.mfaPending.map((profile) => `<div><strong>${esc(profile)}</strong><small>${studio.authChallenge?.profile === profile && studio.authChallenge.target === item.target ? esc(challengeInstruction(studio.authChallenge)) : 'Open the runner browser and complete the provider prompt.'}</small><button data-action="verify" ${studio.authChallenge ? 'disabled' : ''} data-profile="${esc(profile)}">Open runner and verify 2FA →</button></div>`).join('')}</div>` : ''}<div class="actions"><button class="light" data-action="stop">Stop loop</button><button data-action="resume" ${item.mfaPending?.length ? 'disabled title="Complete every 2FA prompt first"' : ''}>Resume round →</button></div></div>`
@@ -693,6 +703,7 @@ async function render() {
   const [route, id, parent] = location.hash.slice(1).split('/');
   const view = [
     'library',
+    'intelligence',
     'builder',
     'connections',
     'desktop',
@@ -769,6 +780,16 @@ async function render() {
         .catch(() => {});
     $('#health').textContent = '● Runner online';
     if (view === 'workspace') workspace(summary);
+    if (view === 'intelligence') {
+      const { renderIntelligence } = await import('./intelligence.js');
+      if (request === version)
+        await renderIntelligence(api, appCatalog(), (item) => {
+          if (openBuilder(item)) {
+            $('#evidence').textContent = 'Mapped guest navigation · operator-supplied expected text';
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        });
+    }
     if (view === 'library') await loadLibrary();
     if (view === 'connections') connections();
     if (view === 'desktop' && !recording) desktopOptions();
@@ -1200,7 +1221,7 @@ document.addEventListener('submit', async (event) => {
       });
       showCoverage($('#coveragePreview'), preview);
       $('#fixtureFields').hidden =
-        !/(?:^|[|:\n])\s*(?:click(?:-image)?|fill|upload) /i.test(script) && !studio.fixtureReady;
+        !/(?:^|[|:\n])\s*(?:click(?:-image)?|choose|fill|upload) /i.test(script) && !studio.fixtureReady;
       const { count } = await api('learn/validate', {
         script,
         mode: input.mode,
@@ -1226,6 +1247,8 @@ document.addEventListener('submit', async (event) => {
         ...input,
         ...gateInputs(delivery),
         library,
+        adaptive: $('#adaptive').checked,
+        askAgain: $('#askAgain').checked,
         autoHeal: !$('#healingFields').hidden && $('#autoHeal').checked,
         fixture: routing.fixture.value,
         ...knowledge.payload(),
@@ -1295,6 +1318,9 @@ document.addEventListener('click', async (event) => {
     try {
       await api('supervise', {
         token: studio.pending.token,
+        choice: $('#decisionChoice')?.value ? Number($('#decisionChoice').value) : undefined,
+        remember: data.supervise === 'approve' && Boolean($('#rememberChoice')?.checked),
+        note: $('#decisionNote')?.value || '',
         approve: data.supervise === 'approve',
       });
       await render();

@@ -1,3 +1,4 @@
+import { intelligence } from './intelligence.mjs';
 import { advise } from './advisor.mjs';
 import { saveTest, listTests } from './library.mjs';
 import { createServer } from 'node:http';
@@ -48,6 +49,7 @@ const server = createServer(async (req, res) => {
     if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
     const actions = new Map([
       ['/api/library', saveTest],
+      ['/api/intelligence', intelligence],
       ['/api/advisor', advise],
       ['/api/knowledge/learn', learnSystem],
       ['/api/knowledge/get', getKnowledge],

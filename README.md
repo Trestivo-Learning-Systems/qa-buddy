@@ -40,6 +40,12 @@ When a click or fill label disappears, the runner can use a unique equivalent la
 
 To test with a disposable installation, start the API with `PACK_TARGETS=http://127.0.0.1:4577/` and run `node scripts/healing-check.mjs`. The test serves its own temporary application and includes deliberate failures.
 
+## Application knowledge
+
+Open **Knowledge** for autonomous visual navigation of guest web sandboxes, persistent decision history, approved rules, workflow diagrams, the generated application handbook and eight progress metrics. Use `choose Pickup / Delivery | see Order summary` to document a workflow decision. A person can select an exception or teach a narrowly scoped default. Existing supervised checks continue to require human approval.
+
+[Decision scope, discovery limits, documentation and metric definitions](docs/application-knowledge.md).
+
 ## Testing gaps and the test assistant
 
 **Testing gaps** automatically ranks up to five potential omissions in the selected library test, draft, campaign or linked run. Check missing role coverage, previously failing scenarios, unmatched requirements, transaction totals, duplicate submissions, persistence, input validation and untested controls. Saved scenarios come from the latest revisions for the same target and identities. The ranking uses local rules and text matching. A suggestion may already be covered indirectly, and an empty list does not prove complete coverage.

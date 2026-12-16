@@ -151,7 +151,12 @@ export function mountAdvisor({ api, apply, supervise }) {
         live.append(
           node('strong', 'Waiting · ' + step),
           button('Abort run', () => decide(false)),
-          button('Approve step', () => decide(true)),
+          next.pending.choices
+            ? button('Review choices', () => {
+                panel.hidden = true;
+                $('#decisionChoice')?.focus();
+              })
+            : button('Approve step', () => decide(true)),
         );
       }
     }

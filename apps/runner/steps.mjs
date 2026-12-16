@@ -4,6 +4,19 @@ export const assertion = /^(available|see|absent|ocr|image|status) /;
 export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. End with available, see, absent, ocr, image or status.';
 export function validStep(step, app) {
+  if (typeof step === 'string' && step.startsWith('choose ')) {
+    const choices = step.slice(7).split(' / ');
+    return (
+      (!app || (['web', 'electron'].includes(app.kind) && !app.remote)) &&
+      step.length <= 250 &&
+      choices.length >= 2 &&
+      choices.length <= 6 &&
+      new Set(choices).size === choices.length &&
+      choices.every(
+        (label) => !label.includes('{{') && label && label === label.trim() && !/[|\r\n\0]/.test(label),
+      )
+    );
+  }
   if (
     typeof step !== 'string' ||
     step.length > 250 ||

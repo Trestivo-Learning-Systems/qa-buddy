@@ -1,3 +1,4 @@
+import { decisionFor } from './decisions.mjs';
 import { resolveAction } from './healing.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
@@ -280,13 +281,12 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     controls: await browserControls(page),
   });
   const control = (name) =>
-    page
-      .getByRole('button', { name, exact: true })
-      .or(page.getByRole('link', { name, exact: true }));
+    page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true }));
   return {
     verifyIdentity: () =>
       isElectron ? verifyElectronAuthentication(page, app, profile) : authentication.verify(page),
     snapshot,
+    inspectDecision: (step) => decisionFor(page, step, mobile),
     screenshot,
     async checkLayout() {
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
@@ -529,6 +529,14 @@ export async function openSession(
   };
   return {
     snapshot: () => guarded(() => driver.snapshot()),
+    ...(driver.inspectDecision
+      ? {
+          inspectDecision: async (step) => {
+            const point = await guarded(() => driver.inspectDecision(step));
+            return point && { ...point, perform: (index) => guarded(() => point.perform(index)) };
+          },
+        }
+      : {}),
     step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
     checkLayout: () => guarded(() => driver.checkLayout?.()),
     quality: (options) => guarded(() => driver.quality?.(options)),

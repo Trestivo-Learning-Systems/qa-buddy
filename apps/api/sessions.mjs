@@ -348,25 +348,38 @@ let approval;
 export function pending() {
   return approval?.info || null;
 }
-export function supervise({ token, approve }) {
+export function supervise({ token, approve, choice, remember = false, note = '' }) {
   requireValid(
     approval && token === approval.info.token && typeof approve === 'boolean',
     'This step is no longer waiting.',
     409,
   );
-  approval.finish(approve);
+  const { choices, reusable } = approval.info;
+  requireValid(
+    typeof note === 'string' && note.length <= 400,
+    'Keep the decision note under 400 characters.',
+  );
+  requireValid(
+    !approve || !choices || (Number.isInteger(choice) && choice >= 0 && choice < choices.length),
+    'Select a listed choice.',
+  );
+  requireValid(
+    remember === false || (remember === true && approve && reusable && note.trim()),
+    'A reusable default needs an eligible choice and a reason.',
+  );
+  approval.finish(approve, { choice, remember, note: note.trim() });
   return { ok: true };
 }
-export function confirmStep(campaign, step, lane) {
+export function confirmStep(campaign, step, lane, decision = {}) {
   return new Promise((resolve, reject) => {
-    const finish = (ok) => {
+    const finish = (ok, answer) => {
       clearTimeout(timer);
       approval = null;
-      if (ok) resolve();
-      else reject(Object.assign(Error('Supervised run stopped or timed out.'), { stopped: true }));
+      if (ok) resolve(answer);
+      else reject(Object.assign(Error('Supervised run stopped or timed out.'), { stopped: true, answer }));
     };
     const timer = setTimeout(() => finish(false), 300000);
-    approval = { info: { campaign, step, lane, token: randomUUID() }, finish };
+    approval = { info: { campaign, step, lane, ...decision, token: randomUUID() }, finish };
   });
 }
 let recording,

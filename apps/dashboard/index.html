@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/knowledge.css" />
   <link rel="stylesheet" href="/breadth.css" />
   <link rel="stylesheet" href="/advisor.css" />
+  <link rel="stylesheet" href="/intelligence.css" />
   <header>
     <div class="bar">
       <a class="logo" href="#workspace" aria-label="JCA QA Buddy home">
@@ -18,8 +19,9 @@
         <span><span class="brand-prefix">JCA</span> QA Buddy</span>
       </a>
       <nav>
-        <a href="#workspace">Workspace</a><a href="#library">Test library</a><a href="#reports">Reports</a
-        ><a href="#runs">Run history</a><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
+        <a href="#workspace">Workspace</a><a href="#library">Test library</a
+        ><a href="#intelligence">Knowledge</a><a href="#reports">Reports</a><a href="#runs">Run history</a
+        ><a href="#desktop">Desktop</a><a href="#connections">Connections</a>
         <button id="help" aria-haspopup="dialog">Guide</button>
       </nav>
       <span id="health">Connecting…</span>
@@ -27,6 +29,30 @@
   </header>
   <main>
     <div id="error" role="alert" hidden></div>
+    <section id="intelligence" hidden>
+      <h1>Application knowledge</h1>
+      <p>Review decisions, compare evidence and generate documentation for one application.</p>
+      <label>Application<select id="intelTarget"></select></label>
+      <fieldset id="intelActions">
+        <button type="button" class="light" id="refreshIntel">Refresh knowledge</button>
+        <form class="card" id="scanForm">
+          <h2>Visual navigation</h2>
+          <p>
+            Explore rendered guest links on the configured origin. Only GET and HEAD are allowed. Even read
+            requests can change a poorly designed application. Use a disposable sandbox with synthetic data.
+          </p>
+          <label
+            >Maximum screens<input id="scanLimit" type="number" min="1" max="20" value="5" required
+          /></label>
+          <label
+            ><input type="checkbox" id="sandboxScan" required /> This is a disposable test environment.</label
+          >
+          <button>Map screens</button>
+        </form>
+      </fieldset>
+      <p id="intelStatus" role="status"></p>
+      <div id="intelBody"></div>
+    </section>
     <section id="workspace">
       <div class="hero">
         <div>
@@ -361,6 +387,7 @@ available Add to cart
 click Add to cart | see $13.75
 edge: fill Quantity = 0 | click Apply | see Invalid quantity
 reload | absent Loading
+choose Pickup / Delivery | see Order summary
 api GET /api/items | status 200
 upload Evidence = sample.pdf | see Ready</pre
           >
@@ -409,6 +436,18 @@ upload Evidence = sample.pdf | see Ready</pre
         <details>
           <summary>Steps to run</summary>
           <pre id="resolvedSteps"></pre>
+        </details>
+        <details class="knowledge-card">
+          <summary>Human decisions and learning</summary>
+          <label
+            ><input type="checkbox" id="adaptive" /> Pause at ambiguous clicks, dialogs and sensitive button
+            names on local web and Electron runs</label
+          >
+          <label><input type="checkbox" id="askAgain" /> Ask again even when a saved default matches</label>
+          <small
+            >Use choose Pickup / Delivery in a scenario to request an explicit workflow choice. Supervised
+            mode always waits for a person. Exceptions are used once.</small
+          >
         </details>
         <div id="healingFields" hidden>
           <label><input type="checkbox" id="autoHeal" checked /> Auto-heal renamed controls</label>

@@ -97,7 +97,9 @@ function stepList(steps = []) {
       element(
         'span',
         'step-name',
-        (step.step || step.name || 'Unnamed step') + (step.healed ? ' · Auto-healed by stable ID' : ''),
+        (step.step || step.name || 'Unnamed step') +
+          (step.healed ? ' · Auto-healed by stable ID' : '') +
+          (step.decision ? ' · ' + step.decision.choice + ' (' + step.decision.policy + ')' : ''),
       ),
       badge(step.status === 'notRun' ? 'not run' : step.status),
       element('time', '', step.status === 'notRun' ? '—' : duration(step.durationMs ?? step.duration_ms)),

@@ -1,3 +1,4 @@
+import { interventionLog, logEvent } from './interventions.mjs';
 import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
 import { requireValid, send } from './http.mjs';
@@ -197,7 +198,12 @@ async function run(item) {
   const startedAt = new Date().toISOString();
   try {
     const healing = item.autoHeal ? healingStore(item.release.planId) : undefined;
-    const tests = await withFixture(item, (plan) => execute({ ...plan, healing }), send, save);
+    const tests = await withFixture(
+      item,
+      (plan) => execute({ ...plan, healing, memory: interventionLog(item) }),
+      send,
+      save,
+    );
     const counts = await ingest({
       project: item.name,
       startedAt,
@@ -239,6 +245,13 @@ async function run(item) {
       commit: item.release.commit,
       verified: item.release.verified,
     };
+    await logEvent(item.target, 'completed', {
+      campaign: item.id,
+      round: item.round,
+      run: counts.runId,
+      passed: counts.passed,
+      failed: counts.failed,
+    });
     item.results.push(result);
     item.status = 'reporting';
     await save(item);
@@ -310,7 +323,10 @@ async function run(item) {
   } catch (error) {
     item.status = error.authRequired ? 'auth_required' : error.stopped ? 'stopped' : 'error';
     item.error = error.message;
-    if (error.authRequired) gateRound(item);
+    if (error.authRequired) {
+      gateRound(item);
+      await logEvent(item.target, 'auth', { campaign: item.id, round: item.round });
+    }
     await save(item);
   }
 }
@@ -538,6 +554,8 @@ export async function campaigns(method, path, input, authorization) {
       });
       item = {
         ...campaignSettings,
+        adaptive: input.adaptive === true,
+        askAgain: input.askAgain === true,
         autoHeal: Boolean(input.library && release.planId && input.autoHeal === true),
         name,
         script,
@@ -577,6 +595,14 @@ export async function campaigns(method, path, input, authorization) {
       item.status = 'testing';
       delete item.error;
       delete item.mfaVerified;
+    }
+    if (match?.[2] !== 'resume') {
+      await logEvent(
+        item.target,
+        'start',
+        { campaign: item.id, round: item.round, auth: item.status === 'auth_required' },
+        client,
+      );
     }
     await save(item, client);
     return item;
