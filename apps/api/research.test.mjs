@@ -164,3 +164,18 @@ test('unresolved requests for research cannot authorize a click', async () => {
   assert.equal(result.selector, '');
   assert.equal(result.action, 'stop');
 });
+
+test('automatic research cannot override a stopped local search review', async () => {
+  let requests = 0;
+  const engine = researcher({
+    settings, env, local: [],
+    search: async () => {
+      requests++;
+      return [{ source: 'Manual', title: 'Truck scheduling', text: 'Try search' }];
+    },
+    interpret: async () => ({ answer: 'Stopped', selector: null, reviewStopped: true }),
+  });
+  const advice = await engine.decide({ question: context, controls: [] });
+  assert.equal(advice.selector, null);
+  assert.equal(requests, 0);
+});

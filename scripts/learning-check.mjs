@@ -173,7 +173,11 @@ try {
         : { answer: 'Try Pickup', selector: 'Pickup' };
       if (prompt.includes('"question":"Find pickup status"') && !arrived)
         advice = { answer: 'Which tab?', selector: 'Pickup', evidence: 'Orders' };
-      if (prompt.includes(blankGoal)) advice = { answer: 'Open', selector: menu[menuStage][2] };
+      if (prompt.includes(blankGoal)) {
+        if (menuStage !== 1) advice = { answer: 'Open', selector: menu[menuStage][2] };
+        else if (prompt.includes('"choices":[[1,"F2 Search"]]')) advice = { choice: 1 };
+        else advice = { answer: 'Uncertain' };
+      }
       if (prompt.includes('"task":{')) {
         const { task, sources, previousSteps, options } = JSON.parse(
           prompt.slice(prompt.indexOf('{"question":')),
@@ -218,6 +222,16 @@ try {
     assert.equal(payload.reasoning.effort, 'low');
     assert.equal(payload.store, false);
     assert.match(payload.input[0].content[1].image_url, /^data:image/);
+    const prompt = payload.input[0].content[0].text;
+    if (prompt.includes(blankGoal)) {
+      assert.equal(menuStage, 1);
+      return res.end(JSON.stringify({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }));
+    }
+    // An uncertain first task step still needs operator clarification.
+    if (prompt.includes('"path":[]')) {
+      const text = JSON.stringify({ action: 'stop', answer: 'Which field should I use?' });
+      return res.end(JSON.stringify({ output: [{ content: [{ type: 'output_text', text }] }] }));
+    }
     res.end(
       JSON.stringify({
         output: [
@@ -245,7 +259,7 @@ try {
       url: 'http://127.0.0.1:' + reviewerPort + '/v1/responses',
       effort: 'low',
       keyEnv: 'PACK_VISION_KEY_REVIEW',
-      on: ['exception'],
+      on: ['exception', 'uncertain'],
     },
   ]);
   await writeFile(env.PACK_APPS_FILE, JSON.stringify(apps));
@@ -328,6 +342,7 @@ try {
   await page.click('#exploreGoal');
   await page.locator('#routeStatus').filter({ hasText: 'Editor opened' }).waitFor();
   assert.equal(menuStage, 3);
+  assert.match(await page.innerText('#routeSources'), /local search review.*proposed navigation/);
   assert.equal(await page.inputValue('#desktopSteps'), '');
   menuStage = undefined;
   await page.fill('#routeGoal', 'Find pickup status');

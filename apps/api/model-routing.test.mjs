@@ -308,3 +308,135 @@ test('deep local streaming sends a bounded token budget and honors high effort',
   assert.equal(body.max_completion_tokens, undefined);
   assert.equal(body.response_format, undefined);
 });
+
+const directory = {
+  question: 'Open a blank supplier form and stop before saving.',
+  image: 'synthetic',
+  route: { surface: 'windows', reviewOnly: false, path: ['F4 Suppliers'], shortcuts: [] },
+  controls: [
+    {
+      name: 'F3 Search Suppliers',
+      role: 'button',
+      controlType: 'MenuShortcut',
+      automationId: 'itemSuppliers',
+      selector: '@id:itemSuppliers',
+      enabled: true,
+    },
+    {
+      name: 'New...',
+      role: 'button',
+      controlType: 'BlankFormLauncher',
+      automationId: 'btnNew',
+      selector: 'New...',
+      enabled: true,
+    },
+  ],
+};
+
+async function reviewCase(outcome, choice, input = directory) {
+  const original = globalThis.fetch;
+  const calls = [],
+    notices = [];
+  const message = (content) =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
+  globalThis.fetch = async (_, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    if (calls.length === 1) return message({ answer: 'Unsure' });
+    if (calls.length === 2)
+      return outcome === 'conflict'
+        ? message({ answer: 'Untrusted output', selector: 'New...', evidence: 'Heading' })
+        : outcome === 'limit'
+          ? Response.json({ choices: [{ finish_reason: 'length' }] })
+          : new Response(
+              'data: {"choices":[{"delta":{"content":"unfinished"},"finish_reason":"length"}]}\n\n' +
+                (outcome === 'stream-limit' ? 'data: [DONE]\n\n' : ''),
+              { headers: { 'content-type': 'text/event-stream' } },
+            );
+    return message(choice);
+  };
+  try {
+    const advisory = await routeScreens(
+      [models[0], { ...models[0], model: 'second' }],
+      interpretScreen,
+      notices,
+    )(input);
+    return { advisory, calls, notices };
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test('local Windows review rechecks a numbered list after conflict or token limit', async () => {
+  for (const reason of ['conflict', 'limit', 'stream-limit']) {
+    const { advisory, calls, notices } = await reviewCase(reason, { choice: 1 });
+    assert.deepEqual(
+      calls.map((c) => c.model),
+      ['primary', 'second', 'primary'],
+    );
+    assert.equal(advisory.selector, '@id:itemSuppliers');
+    assert.match(notices.at(-1), /proposed navigation/);
+    assert.doesNotMatch(JSON.stringify(calls[2]), /Untrusted output|New\.\.\.|@id:|Heading/);
+    assert.doesNotMatch(notices.join(), /Suppliers|synthetic/);
+  }
+});
+
+test('bad recovery choices stop without another retry', async () => {
+  for (const value of [
+    { choice: 0 },
+    { choice: -1 },
+    { choice: 2 },
+    { choice: '1' },
+    { choice: 1, evidence: 'claimed' },
+    { selector: 'New...' },
+  ]) {
+    const { advisory, calls } = await reviewCase('conflict', value);
+    assert.equal(calls.length, 3);
+    assert.equal(advisory.reviewStopped, true);
+    assert.equal(advisory.selector, null);
+    assert.ok(!advisory.evidence);
+  }
+});
+
+test('no retry for disconnected streams, tasks, review-only, ambiguous or changed screens', async () => {
+  for (const change of [
+    {},
+    { task: {} },
+    { changed: true },
+    { researched: true },
+    { route: { ...directory.route, shortcuts: [['F4', 'Directory']] } },
+    { route: { ...directory.route, surface: 'web' } },
+    { route: { ...directory.route, reviewOnly: true } },
+    { controls: [directory.controls[1]] },
+    { controls: [...directory.controls, directory.controls[0]] },
+    { controls: [directory.controls[0], { ...directory.controls[0], selector: '@id:itemOther', automationId: 'itemOther' }] },
+    { controls: [{ ...directory.controls[0], name: 'F3 Rechercher' }] },
+    { controls: [{ ...directory.controls[0], enabled: false }] },
+  ]) {
+    const { advisory, calls } = await reviewCase(
+      Object.keys(change).length ? 'limit' : 'disconnect',
+      { choice: 1 },
+      { ...directory, ...change },
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(advisory.selector, null);
+  }
+});
+
+test('local menu recovery stays off for hosted reviewers and longer model chains', async () => {
+  for (const chain of [
+    [models[0], models[1]],
+    [models[1], models[0]],
+    [models[0], models[2], models[0]],
+  ]) {
+    const calls = [];
+    await routeScreens(chain, async (input) => {
+      calls.push(input);
+      return calls.length === 1
+        ? { answer: 'Uncertain' }
+        : { answer: 'Conflict', selector: directory.controls[0].selector, evidence: 'Directory' };
+    }, [])(directory);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((input) => !input.searchReview));
+  }
+});

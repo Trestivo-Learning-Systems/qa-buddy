@@ -75,6 +75,7 @@ export async function readVisionStream(response, metrics, start, budget) {
   }
   if (!done && buffer) frame(buffer);
   if (metrics.firstToken != null) metrics.afterFirstToken = elapsed() - metrics.firstToken;
+  metrics.tokenLimit = done && finish === 'length';
   // A disconnected stream must never turn a partial suggestion into an action.
   return {
     choices: [{ finish_reason: done && finish === 'stop' ? 'stop' : 'length', message: { content } }],

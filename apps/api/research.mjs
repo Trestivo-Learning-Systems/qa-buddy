@@ -224,6 +224,7 @@ export function researcher({ settings, local, env, search, interpret, notices = 
     const prompt = { ...input, changed: !!missing, evidence, previousSteps: baseline.map((s) => s.label) };
     const advice = resolveAdvice(await interpret(prompt), evidence);
     if (
+      advice.reviewStopped ||
       !settings.automatic ||
       (!missing &&
         !advice.research &&
