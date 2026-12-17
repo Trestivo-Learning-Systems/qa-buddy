@@ -65,6 +65,13 @@ export function eligibleModels(models, settings) {
   return settings.escalate ? eligible : eligible.slice(0, 1);
 }
 
+export class VisionFailure extends Error {
+  constructor(category) {
+    super('No usable vision response (' + category + ').');
+    this.category = category;
+  }
+}
+
 export function routeScreens(models, interpret, notices) {
   check(models.length, 'No eligible vision model. Check project research mode.');
   return async (input) => {
@@ -74,15 +81,19 @@ export function routeScreens(models, interpret, notices) {
       if (i && !model.on.includes(reason)) continue;
       const label = model.model + (model.effort ? ' (' + model.effort + ')' : '');
       const note = 'Vision · ' + label + ' · ' + reason;
-      let next;
+      const start = performance.now();
+      let next, status;
+      const timing = () => ' · ' + Math.round(performance.now() - start) + ' ms' +
+        (Number.isInteger(status) ? ' · HTTP ' + status : '');
       try {
-        next = await interpret(input, undefined, model);
-      } catch {
-        notices.push(note + ' · unavailable or invalid response');
+        next = await interpret(input, undefined, model, code => { status = code; });
+      } catch (error) {
+        const category = error instanceof VisionFailure ? error.category : 'unavailable';
+        notices.push(note + timing() + ' · ' + category);
         reason = 'unavailable';
         continue;
       }
-      notices.push(note);
+      notices.push(note + timing());
       // A second opinion can explain an observed exception, never clear it or act on it.
       if (answer?.defect) {
         if (next.defect === answer.defect && !next.selector)

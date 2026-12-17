@@ -81,7 +81,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response, this.selectedWindow) ||
-              ((response.controls || ['identity', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+              ((response.controls || ['identity', 'navigate', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (next.op === 'windows' || next.op === 'selectWindow')
@@ -214,7 +214,10 @@ function validWindowsResponse(op, response, selectedWindow) {
     /^\d+$/.test(response.windowToken) &&
     Array.isArray(response.controls) &&
     response.controls.length <= 200 &&
-    response.controls.every(
+    (response.navigation == null ||
+      (op === 'inspect' && Array.isArray(response.navigation) && response.navigation.length <= 512 &&
+        /^[a-f0-9]{64}$/i.test(response.navigationStamp))) &&
+    [...response.controls, ...(response.navigation || [])].every(
       (c) =>
         typeof c?.name === 'string' &&
         typeof c.automationId === 'string' &&
@@ -807,6 +810,9 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
           windowIdentity: response.windowIdentity,
           windowToken: response.windowToken,
           partial: response.partial,
+          coverageReasons: response.coverageReasons,
+          navigation: response.navigation,
+          navigationStamp: response.navigationStamp,
           candidates: response.candidates,
           elapsedMs: response.elapsedMs,
         };
@@ -828,7 +834,13 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
         return detail;
       },
     } : {}),
-    async step(raw) {
+    async step(raw, verification) {
+      if (app.kind === 'windows' && verification?.navigationStamp) {
+        if (!/^click [^|{}\r\n]+$/.test(raw) || !/^[a-f0-9]{64}$/i.test(verification.navigationStamp))
+          throw Error('Invalid verified navigation step.');
+        await agent.call({ op: 'navigate', name: raw.slice(6), expected: verification.navigationStamp });
+        return;
+      }
       if (app.kind === 'windows' && /^(shortcut|submit|activate-fill) /.test(raw)) {
         const command = windowsAction(raw);
         if (!command) throw Error('Use activate-fill Label = value, shortcut F8 -> Panel or submit Button -> Results.');

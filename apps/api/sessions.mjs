@@ -301,7 +301,9 @@ async function remote(app, options) {
     throw Error('Update this runner to enable video capture.');
   }
   return {
-    step: (step) => request({ op: 'step', id, step }),
+    step: (step, verification) => verification?.navigationStamp
+      ? request({ op: 'navigate', id, step, navigationStamp: verification.navigationStamp })
+      : request({ op: 'step', id, step }),
     ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
     ...(app.kind === 'windows' && options.execution === 'supervised' ? {
       windows: async () => (await request({ op: 'windows', id })).choices,

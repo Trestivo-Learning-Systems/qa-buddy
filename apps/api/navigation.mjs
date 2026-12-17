@@ -6,15 +6,8 @@ const safe = (s) => typeof s === 'string' && s.length <= 180 && !/[|{}\x00-\x1f]
 const risk =
   /delete|destroy|submit|pay|transfer|send|approve|confirm|purchase|remove|save|post|commit|apply|exit|close|sign out/i;
 
-// Persist action labels and structural metadata only. Old agents without selector
-// provenance can show evidence but cannot supply a reusable navigation identity.
-export function screenOf({ controls, backend, truncated, windowIdentity, partial }, kind = 'windows') {
-  truncated = truncated || controls.length > 200;
-  if (kind !== 'windows') {
-    controls = controls.map((c) => ({ ...c, enabled: c.enabled !== false, selector: c.name }));
-    backend = kind;
-  }
-  const items = controls.slice(0, 200).map((c) => {
+function normalizedControls(controls) {
+  return controls.map((c) => {
     const action = c.role === 'button';
     const id = safe(c.automationId) ? c.automationId : '';
     const name = action && safe(c.name) ? c.name : '';
@@ -31,6 +24,17 @@ export function screenOf({ controls, backend, truncated, windowIdentity, partial
       selector,
     };
   });
+}
+
+// Persist action labels and structural metadata only. Old agents without selector
+// provenance can show evidence but cannot supply a reusable navigation identity.
+export function screenOf({ controls, backend, truncated, windowIdentity, partial }, kind = 'windows') {
+  truncated = truncated || controls.length > 200;
+  if (kind !== 'windows') {
+    controls = controls.map((c) => ({ ...c, enabled: c.enabled !== false, selector: c.name }));
+    backend = kind;
+  }
+  const items = normalizedControls(controls.slice(0, 200));
   const provider = ['uia2', 'uia3', 'macos', 'electron', 'web'].includes(backend) ? backend : 'legacy';
   const windows = kind === 'windows';
   const context = windows ? [] : controls.filter((c) => c.role === 'text').map((c) => c.name);
@@ -58,8 +62,8 @@ function available(screen) {
       screen.controls.filter((other) => other.selector === c.selector).length === 1,
   );
 }
-function byKey(screen, key) {
-  const matches = available(screen).filter(
+function byKey(screen, key, candidates = available(screen)) {
+  const matches = candidates.filter(
     (c) => c.selector === key || (key.startsWith('@id:') ? key.slice(4) === c.automationId : c.name === key),
   );
   if (matches.length !== 1) return;
@@ -309,6 +313,26 @@ function navigable(c) {
   );
 }
 
+const coverageLabels = {
+  inventoryLimit: 'inventory limited to 200 controls',
+  opaqueRegion: 'custom, grid or document region has incomplete accessibility',
+  depthLimit: 'tree depth limit reached',
+  foreignTree: 'foreign process subtree skipped',
+  navigationLimit: 'navigation index limited to 512 controls',
+};
+
+function navigationIndex(snapshot) {
+  const reasons = snapshot.coverageReasons;
+  if (!snapshot.windowToken || !snapshot.windowIdentity || !['uia2', 'uia3'].includes(snapshot.backend) ||
+      !Array.isArray(reasons) || !reasons.length || !reasons.every(r =>
+        ['inventoryLimit', 'opaqueRegion', 'navigationLimit'].includes(r)) ||
+      (snapshot.partial && !reasons.includes('opaqueRegion')) ||
+      (snapshot.truncated && !reasons.includes('inventoryLimit')) ||
+      !Array.isArray(snapshot.navigation) || snapshot.navigation.length > 512 ||
+      !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)) return;
+  return { controls: normalizedControls(snapshot.navigation) };
+}
+
 export async function exploreGoal({ driver, kind, goal, history, steps, observe, interpret }) {
   requireValid(
     typeof goal === 'string' && goal.trim() && goal.length <= 200,
@@ -321,13 +345,15 @@ export async function exploreGoal({ driver, kind, goal, history, steps, observe,
   const prior = history.filter((h) => h.from === screen.digest);
   const complete = !screen.partial && !screen.truncated && screen.provider !== 'legacy';
   const limit = history.length >= 5 || steps.length >= 23;
-  const choices =
-    complete && !limit
-      ? available(screen).filter(
-          (c) =>
-            navigable(c) && byKey(screen, c.selector) === c && !prior.some((h) => h.selector === c.selector),
-        )
-      : [];
+  const index = pinned && !complete ? navigationIndex(snapshot) : undefined;
+  const source = complete ? screen : index;
+  const candidates = source && !limit ? available(source) : [];
+  const choices = candidates.filter(c => navigable(c) && byKey(source, c.selector, candidates) === c &&
+    !prior.some(h => h.selector === c.selector));
+  const reasons = Array.isArray(snapshot.coverageReasons)
+    ? snapshot.coverageReasons.filter(r => Object.hasOwn(coverageLabels, r)).map(r => coverageLabels[r])
+    : [];
+  const coverage = complete ? '' : reasons.join(', ') || (screen.truncated ? 'truncated inventory' : 'partial or unverified accessibility');
   const advice = await interpret({
     image: (await driver.screenshot()).toString('base64'),
     controls: choices,
@@ -337,13 +363,17 @@ export async function exploreGoal({ driver, kind, goal, history, steps, observe,
       path: history.map(({ name }) => name),
       triedHere: prior.map(({ name }) => name),
       reviewOnly: !choices.length,
+      coverage,
     },
   });
-  const note = (advice.ocr ? 'Image + OCR' : 'Image') + ' · ' + advice.answer;
+  const note = (coverage ? 'Coverage limited (' + coverage + '). ' : '') +
+    (advice.ocr ? 'Image + OCR' : 'Image') + ' · ' + advice.answer;
   const stop = (reason) => ({ guidance: reason + ' ' + note, more: false });
   const live = await driver.snapshot(pinned);
   const updated = screenOf(live, kind);
   if (
+    (index && (snapshot.navigationStamp !== live.navigationStamp ||
+      JSON.stringify(index) !== JSON.stringify(navigationIndex(live)))) ||
     snapshot.windowToken !== live.windowToken ||
     updated.digest !== screen.digest ||
     snapshot.text !== live.text ||
@@ -360,12 +390,12 @@ export async function exploreGoal({ driver, kind, goal, history, steps, observe,
     );
   }
   if (limit) return stop('Route limit reached. Inspect the current screen.');
-  if (!complete) return stop('Incomplete screen. Review the suggested path manually.');
+  if (!source) return stop('Incomplete screen. Review the suggested path manually.');
   const next = choices.find((c) => c.selector === advice.selector);
-  if (!next || !byKey(updated, next.selector))
+  if (!next || !byKey(index || updated, next.selector))
     return stop('No verified navigation choice. Review the screen.');
   const step = 'click ' + next.selector;
-  await driver.step(step);
+  await driver.step(step, index ? { navigationStamp: snapshot.navigationStamp } : undefined);
   steps.push(step);
   const after = await driver.snapshot();
   if (pinned) await verifyTransition(driver, after);

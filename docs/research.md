@@ -52,7 +52,7 @@ Each decision starts with the first eligible model. A useful answer ends the cha
 | changed | The expected control from the saved path is missing. |
 | unavailable | The previous call failed, timed out or returned unusable output. |
 
-Each eligible reviewer is tried at most once per planning pass. Omit on to accept all four triggers. A new research pass with additional evidence can run the chain again. Each model call has a 45-second timeout. Review model names and triggers under the route and in the task report. Each additional hosted call may incur cost. The runner still checks the current screen and requests the same user approvals.
+Each eligible reviewer is tried at most once per planning pass. Omit on to accept all four triggers. A new research pass with additional evidence can run the chain again. Local calls requesting high, xhigh or max effort have a 120-second timeout. Other calls have a 45-second timeout. Route notices report the model, requested effort when set, trigger, elapsed time and HTTP status when available. They distinguish timeout, transport, rejected parameters, HTTP errors, incomplete output, malformed JSON and invalid response format without recording payloads or credentials. If a reviewer fails, QA Buddy keeps the previous guidance while trying any remaining eligible reviewers. Each additional hosted call may incur cost. The runner still checks the current screen and requests the same user approvals.
 
 ## Record a session on the runner
 

@@ -37,6 +37,7 @@ async function dispatch({
   mobile,
   execution,
   step,
+  navigationStamp,
   profile,
   profileMethod,
   verify,
@@ -105,6 +106,12 @@ async function dispatch({
       return session.lookup(step.trim());
     case 'snapshot':
       return session.snapshot();
+    case 'navigate':
+      requireValid(app.kind === 'windows' && typeof step === 'string' && step.startsWith('click ') &&
+        typeof navigationStamp === 'string' && /^[a-f0-9]{64}$/i.test(navigationStamp), 'Invalid navigation proof.');
+      checkStep(step, app.public);
+      await session.step(step, { navigationStamp });
+      return {};
     case 'step': {
       checkStep(step, app.public);
       const result = await session.step(step);

@@ -54,7 +54,7 @@ sealed class DesktopAgent : IDisposable
     private int choiceSequence, choiceBase;
     private string appIdentity = "", stage = "", shape = "";
     private long since;
-    private bool opening, partial;
+    private bool opening, partial, depthLimit, foreignTree, opaqueRegion;
     public string Backend { get; private set; } = "uia3";
     public int Count => instance?.Count ?? lastCount;
     private int lastCount;
@@ -98,6 +98,10 @@ sealed class DesktopAgent : IDisposable
             case "identity": return Identity(command);
             case "snapshot": return Snapshot(false);
             case "inspect": return Snapshot(true);
+            case "navigate":
+                if (string.IsNullOrEmpty(command.Expected) || string.IsNullOrEmpty(command.Name))
+                    throw new Refusal("Refresh navigation choices.");
+                return Read(CheckPin(), true, command);
             case "lookup": return Lookup(command.Name);
             case "contains":
                 if (string.IsNullOrWhiteSpace(command.Name)) throw new Refusal("Expected visible text.");
@@ -338,7 +342,7 @@ sealed class DesktopAgent : IDisposable
         try
         {
             if (opening) throw new Refusal("Complete discovery first.");
-            if (pinned) return Read(CheckPin());
+            if (pinned) return Read(CheckPin(), true);
             pin = null;
             var candidates = App.Candidates();
             if ((candidates.Length > 1 || selectedGroup.Length > 1) && !selectedGroup.SequenceEqual(candidates))
@@ -372,49 +376,88 @@ sealed class DesktopAgent : IDisposable
     private static string Hash(params string?[] fields) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
 
-    private Response Read(Candidate candidate)
+    private Response Read(Candidate candidate, bool inspect = false, Command? navigation = null)
     {
         var window = Resolve(candidate);
-        partial = false;
+        partial = depthLimit = foreignTree = opaqueRegion = false;
         var visible = Visible(window).ToArray();
         var names = visible.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.Count());
         var ids = visible.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Count());
-        var controls = visible.Select(c =>
+        Control Describe(Item c)
         {
             var uniqueId = c.Id.Length > 0 && ids[c.Id] == 1;
             var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 && !c.Name.StartsWith("@id:");
             var selector = uniqueId ? "@id:" + c.Id : uniqueName ? c.Name : null;
             return new Control(c.Name, Role(c.Type), c.Id, c.Type.ToString(),
                 c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth);
-        }).OrderBy(c => c.Role == "text").Take(200).ToArray();
+        }
+        var described = visible.Select(item => (Item: item, Control: Describe(item))).ToArray();
+        var controls = described.Select(t => t.Control).OrderBy(c => c.Role == "text").Take(200).ToArray();
         // WinForms and WPF append process-specific hashes to registered class names.
         var cls = Regex.Replace(window.Properties.ClassName.ValueOrDefault ?? "", @"(\.app\.0\..*|;[0-9a-fA-F-]{36}\]$)", "");
         var identity = Hash(appIdentity, cls, window.Properties.AutomationId.ValueOrDefault,
             JsonSerializer.Serialize(controls.Select(c => new { c.ControlType, c.AutomationId, c.Depth, c.Enabled })));
+        var truncated = visible.Length > controls.Length;
+        var reasons = new List<string>();
+        if (truncated) reasons.Add("inventoryLimit");
+        if (opaqueRegion) reasons.Add("opaqueRegion");
+        if (depthLimit) reasons.Add("depthLimit");
+        if (foreignTree) reasons.Add("foreignTree");
+
+        // Keep the ordinary inventory bounded. Index navigation separately across
+        // the entire pinned window, counting duplicates even in opaque regions.
+        Control[]? choices = null;
+        string? stamp = null;
+        if (inspect && (partial || truncated) && !depthLimit && !foreignTree)
+        {
+            var targets = described.Where(t => !t.Item.Opaque && t.Control.Enabled &&
+                t.Control.Selector is { Length: <= 180 } && t.Item.Name.Length is > 0 and <= 180 &&
+                t.Item.Id.Length <= 180 && t.Item.Type is (ControlType.MenuItem or ControlType.TabItem or
+                    ControlType.TreeItem or ControlType.Hyperlink or ControlType.Button))
+                .OrderBy(t => t.Item.Type == ControlType.Button)
+                .ThenByDescending(t => t.Item.Chrome)
+                .Take(513).ToArray();
+            if (targets.Length > 512) reasons.Add("navigationLimit");
+            choices = targets.Take(512).Select(t => t.Control).ToArray();
+            stamp = Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
+                JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons));
+            if (navigation != null && navigation.Expected == stamp)
+            {
+                var index = Array.FindIndex(choices, c => c.Selector == navigation.Name);
+                if (index >= 0)
+                {
+                    CheckPin();
+                    return Activate(targets[index].Item.Element);
+                }
+            }
+        }
+        if (navigation != null) throw new Refusal("Navigation target changed. Refresh the window.");
         App.Verify(candidate);
-        return new(true, Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
-            Truncated: visible.Length > controls.Length, Partial: partial, WindowIdentity: identity,
+        return new(true, Navigation: choices, NavigationStamp: stamp, CoverageReasons: reasons.ToArray(),
+            Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
+            Truncated: truncated, Partial: partial, WindowIdentity: identity,
             WindowToken: candidate.Cookie.ToString());
     }
 
-    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth);
-    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1)
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque);
+    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false)
     {
-        if (depth > 40) { partial = true; yield break; }
+        if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
         {
             // Refuse foreign subtrees before reading names, IDs or values.
-            if (e.Properties.ProcessId.ValueOrDefault != App.Pid) { partial = true; continue; }
+            if (e.Properties.ProcessId.ValueOrDefault != App.Pid) { partial = foreignTree = true; continue; }
             if (e.Properties.IsPassword.ValueOrDefault) continue;
             var type = e.ControlType;
             if (type is ControlType.TitleBar or ControlType.Window) continue;
+            var uncertain = opaque || type is ControlType.Custom or ControlType.DataGrid or ControlType.Document;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
             if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
-                if (type is ControlType.Custom or ControlType.DataGrid or ControlType.Document) partial = true;
-                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth);
+                if (uncertain) partial = opaqueRegion = true;
+                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain);
             }
-            foreach (var child in Visible(e, bar, depth + 1)) yield return child;
+            foreach (var child in Visible(e, bar, depth + 1, uncertain)) yield return child;
         }
     }
 
@@ -689,4 +732,5 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
-    bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null);
+    bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null,
+    Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null);

@@ -122,3 +122,47 @@ test('guest video retention uses literal failure text, never retains passing mat
   assert.equal(keepVideo(match, 'failed', 'error e.42'), true);
   assert.equal(keepVideo(match, 'passed', 'E.42'), false);
 });
+
+test('local secondary vision reports sanitized outcomes and retains primary guidance on failure', async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  const routes = [models[0], { ...models[2], effort: 'high', key: 'private-key' }];
+  const input = {
+    question: 'Find reports',
+    image: 'private-image',
+    controls: [{ enabled: true, role: 'button', selector: 'Reports', name: 'Reports' }],
+  };
+  const chat = content => Response.json({ choices: [{ message: { content } }] });
+  for (const [expected, respond] of [
+    ['success', () => chat('{"answer":"Open reports","selector":"Reports"}')],
+    ['timeout', () => { throw new DOMException('private-error', 'TimeoutError'); }],
+    ['transport failure', () => { throw Error('private-error'); }],
+    ['HTTP 400 · unsupported effort', () => new Response('unsupported reasoning_effort private', { status: 400 })],
+    ['HTTP 503 · HTTP error', () => new Response('private', { status: 503 })],
+    ['HTTP 200 · malformed JSON', () => chat('{private')],
+    ['HTTP 200 · malformed JSON', () => new Response('private')],
+    ['HTTP 200 · invalid response format', () => chat('{}')],
+    ['HTTP 200 · incomplete model output', () => Response.json({ choices: [{ finish_reason: 'length' }] })],
+  ]) {
+    const notices = [];
+    let effort;
+    globalThis.fetch = async (_, options) => {
+      const body = JSON.parse(options.body);
+      if (body.model === 'primary') return chat('{"answer":"Check the menu"}');
+      effort = body.reasoning_effort;
+      return respond();
+    };
+    const advice = await routeScreens(routes, interpretScreen, notices)(input);
+    assert.equal(effort, 'high');
+    assert.match(notices[1], /specialist \(high\) · uncertain · \d+ ms/);
+    assert.doesNotMatch(notices.join(), /private|Check the menu|Open reports/);
+    if (expected === 'success') {
+      assert.equal(advice.selector, 'Reports');
+      assert.match(notices[1], /HTTP 200/);
+    } else {
+      assert.ok(notices[1].endsWith(expected), notices[1]);
+      assert.equal(advice.answer, 'Check the menu');
+      assert.equal(advice.selector, null);
+    }
+  }
+});

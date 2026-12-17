@@ -208,3 +208,18 @@ test('macOS keeps its untagged protocol', async (t) => {
   await mac.call({ op: 'readiness' });
   await mac.close();
 });
+
+test('pinned Windows navigation requires a bounded index and valid fingerprint', async (t) => {
+  const reply = {
+    backend: 'uia2', pending: false, text: 'Home', controls: [], windowIdentity: 'a'.repeat(64),
+    windowToken: '1', partial: true, coverageReasons: ['opaqueRegion'], navigationStamp: 'b'.repeat(64),
+    navigation: [{ role: 'button', name: 'Menu', automationId: '', enabled: true, selector: 'Menu' }],
+  };
+  const inspect = change => helper(t, 'send({...message,...' + JSON.stringify({ ...reply, ...change }) + '})')
+    .call({ op: 'inspect' });
+  assert.deepEqual((await inspect({})).navigation, reply.navigation);
+  for (const change of [{ navigationStamp: null }, { navigation: [null] },
+    { navigation: Array(513).fill(reply.navigation[0]) }]) {
+    await assert.rejects(inspect(change), /Incomplete Windows response/);
+  }
+});

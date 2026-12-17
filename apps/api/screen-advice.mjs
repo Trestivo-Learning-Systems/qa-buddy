@@ -1,4 +1,4 @@
-import { visionModels } from './model-routing.mjs';
+import { visionModels, VisionFailure } from './model-routing.mjs';
 import { ocrText } from '../runner/visual.mjs';
 import { requireValid } from './http.mjs';
 
@@ -6,6 +6,7 @@ export async function interpretScreen(
   { image, controls, question, route, task, evidence: sources, previousSteps, researched },
   read = ocrText,
   config = visionModels()[0],
+  reportStatus = () => {},
 ) {
   requireValid(config, 'Configure a vision model.');
   const { model, url: endpoint, key, api, effort } = config;
@@ -51,14 +52,16 @@ export async function interpretScreen(
       route,
       task,
       options,
-      controls: controls.map((c) => [c.role, c.controlType, c.name, c.selector]).slice(0, 100),
+      controls: controls.slice(0, route ? 512 : 100).map((c) => [c.role, c.controlType, c.name, c.selector]),
       ocr: ocr?.slice(0, 4000),
     });
+  let failure = 'transport failure';
+  const deep = config.local && ['high', 'xhigh', 'max'].includes(effort);
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(deep ? 120000 : 45000),
       headers,
       body: JSON.stringify(
         api === 'responses'
@@ -79,7 +82,7 @@ export async function interpretScreen(
             }
           : {
               model,
-              ...(effort ? { reasoning_effort: effort, max_completion_tokens: 2400 } : { max_tokens: 600 }),
+              ...(effort ? { reasoning_effort: effort, max_completion_tokens: deep ? 4800 : 2400 } : { max_tokens: 600 }),
 
               ...(endpoint.hostname === '127.0.0.1' && endpoint.port === '11434'
                 ? { response_format: { type: 'json_object' }, temperature: 0 }
@@ -96,12 +99,28 @@ export async function interpretScreen(
             },
       ),
     });
-    if (!response.ok) throw Error();
+    reportStatus(response.status);
+    if (!response.ok) {
+      failure = 'HTTP error';
+      if ([400, 422].includes(response.status)) {
+        const detail = await response.text();
+        if (effort && /reasoning[_ .-]?effort|\beffort\b/i.test(detail)) failure = 'unsupported effort';
+        else if (/unsupported|unknown (field|parameter)|unrecognized|not supported/i.test(detail))
+          failure = 'unsupported parameter';
+      }
+      throw Error();
+    }
     const data = await response.json();
+    failure = 'invalid response format';
+    if (data?.choices?.[0]?.finish_reason === 'length' || data?.status === 'incomplete') {
+      failure = 'incomplete model output';
+      throw Error();
+    }
     const raw =
       api === 'responses'
         ? data.output.flatMap((o) => o.content || []).find((c) => c.type === 'output_text')?.text
         : data.choices[0].message.content;
+    if (typeof raw !== 'string' || !raw.trim()) throw Error();
     const { answer, selector, evidence, action, field, defect, category, research } = JSON.parse(
       raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''),
     );
@@ -128,8 +147,10 @@ export async function interpretScreen(
       ocr: ocr !== null,
       selector: options.includes(selector) && !/[|{}\r\n]/.test(selector) ? selector : null,
     };
-  } catch {
-    throw Error('No usable vision response. Check the configured model and image support.');
+  } catch (error) {
+    if (['AbortError', 'TimeoutError'].includes(error?.name)) failure = 'timeout';
+    else if (error instanceof SyntaxError) failure = 'malformed JSON';
+    throw new VisionFailure(failure);
   }
 }
 
