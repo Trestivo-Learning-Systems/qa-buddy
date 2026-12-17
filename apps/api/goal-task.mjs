@@ -1,3 +1,4 @@
+import { question, resolveQuestion } from './clarification.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { requireValid } from './http.mjs';
 import { screenOf, verifyTransition } from './navigation.mjs';
@@ -111,7 +112,17 @@ function classify(message, category) {
     : 'Needs review';
 }
 
-export async function advanceTask({ task, driver, kind, observe, steps, interpret, approval }) {
+export async function advanceTask({
+  task,
+  driver,
+  kind,
+  observe,
+  steps,
+  interpret,
+  approval,
+  reply,
+  interactive = false,
+}) {
   const pinned = kind === 'windows';
   const snapshot = await driver.snapshot(pinned);
   const screen = screenOf(snapshot, kind);
@@ -119,30 +130,61 @@ export async function advanceTask({ task, driver, kind, observe, steps, interpre
   const finish = (status, guidance) => ({ status, guidance, findings: task.findings });
   const block = (reason) => finish('blocked', reason);
   observe(snapshot);
+  const ask = (reason, buttons = []) =>
+    interactive
+      ? { ...finish('clarification', reason), clarification: question(task, stamp, buttons) }
+      : block(reason);
+  const choices = candidates(snapshot, kind);
+  const buttons = choices.filter((c) => c.role === 'button');
+  // Revising an approval invalidates it before asking the planner for another proposal.
+  if (task.pending && reply != null) {
+    requireValid(
+      !approval && reply.id === task.pending.id && reply.choice == null,
+      'Review the current proposal before responding.',
+    );
+    task.question = {
+      id: task.pending.id,
+      stamp: task.pending.stamp,
+      selectors: [],
+      expires: task.pending.expires,
+    };
+    task.pending = null;
+  }
+  const { changed, selected, hint } = resolveQuestion(task, stamp, buttons, reply);
+  if (changed) return ask('Screen changed. Check the new screen and retry.');
   if (screen.partial || screen.truncated || screen.provider === 'legacy')
-    return block('Incomplete screen. Continue under manual supervision.');
+    return ask('Incomplete screen. Review the application and retry when the controls are visible.');
   if (steps.length > 22) return block('No room left for both outcome checks.');
   if (!task.history.length && snapshot.text?.includes(task.expected))
     return block('The expected record was already visible. Use a fresh synthetic reference.');
-  const choices = candidates(snapshot, kind);
   let decision = task.pending;
   task.pending = null;
   if (decision || approval) {
-    if (!decision || approval !== decision.id || decision.stamp !== stamp)
+    if (!decision || approval !== decision.id || decision.stamp !== stamp || Date.now() >= decision.expires)
       return block('Approval expired or the screen changed. No action taken.');
   } else {
-    const advice = await interpret({
-      image: (await driver.screenshot()).toString('base64'),
-      controls: choices,
-      question: task.goal,
-      task: {
-        destination: task.destination,
-        fields: [...task.fields.keys()].filter((key) => !task.used.has(key)),
-        path: task.history.map((h) => h.label),
-      },
-    });
+    const image = selected ? null : (await driver.screenshot()).toString('base64');
+    let advice;
+    try {
+      advice = selected
+        ? { action: 'click', selector: selected.selector, answer: 'Operator suggestion' }
+        : await interpret({
+            image,
+            controls: choices,
+            question: task.goal,
+            task: {
+              hint,
+              destination: task.destination,
+              fields: [...task.fields.keys()].filter((key) => !task.used.has(key)),
+              path: task.history.map((h) => h.label),
+            },
+          });
+    } catch (error) {
+      if (!error.visionUnavailable) throw error;
+      return ask('Vision is unavailable. Choose a control to review or retry.', buttons);
+    }
     if (fingerprint(await driver.snapshot(pinned)) !== stamp)
-      return block('Screen changed during planning. Review before continuing.');
+      return ask('Screen changed during planning. Review before continuing.');
     const quoted =
       advice.defect &&
       (snapshot.text?.includes(advice.defect) ||
@@ -182,8 +224,7 @@ export async function advanceTask({ task, driver, kind, observe, steps, interpre
     if (advice.defect && !quoted)
       return block('The proposed error could not be matched to the screen. Inspect the application.');
     if (advice.action === 'verify' || expectedRejection) {
-      if (!complete)
-        return block('The workflow is incomplete. Some required fields or actions were skipped.');
+      if (!complete) return ask('The workflow is incomplete. Which required step is next?', buttons);
       for (const text of [task.destination, task.expected]) {
         const step = 'see ' + text;
         try {
@@ -222,16 +263,18 @@ export async function advanceTask({ task, driver, kind, observe, steps, interpre
         ? c.role !== 'input' || !task.fields.has(advice.field) || task.used.has(advice.field)
         : advice.action !== 'click' || c.role !== 'button')
     )
-      return block('No verified next step. Model suggestion for review — ' + advice.answer);
+      return ask('No verified next step. ' + advice.answer, buttons);
     const label = fill
       ? 'Fill ' + c.selector + ' from ' + advice.field
       : 'Click ' + c.name + ' (' + c.selector + ')';
     const step = fill ? 'fill ' + c.selector + ' = ' + task.fields.get(advice.field) : 'click ' + c.selector;
     checkStep(step, { kind });
-    if (steps.length >= 22 || task.history.some((h) => h.stamp === stamp && h.step === step))
-      return block('Repeated action or task limit reached. Inspect before continuing.');
+    if (steps.length >= 22) return block('Task limit reached. Inspect before continuing.');
+    if (task.history.some((h) => h.stamp === stamp && h.step === step))
+      return ask('That action was already tried. Suggest a different step.');
     decision = {
       id: randomUUID(),
+      expires: Date.now() + 300000,
       stamp,
       structure: screen.digest,
       reason: advice.answer.slice(0, 400),

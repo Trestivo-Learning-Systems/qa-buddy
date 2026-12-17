@@ -461,3 +461,15 @@ header nav a[aria-current],
     font-size: 14px;
   }
 }
+
+#routeQuestion {
+  border-left: 4px solid #18766b;
+  background: #f1f8f5;
+  overflow-wrap: anywhere;
+}
+#routeQuestion h3 { margin-top: 0; }
+#routeQuestion label, .issueDiscussion textarea { display: block; margin: 12px 0; }
+#routeQuestion select, #routeQuestion input, .issueDiscussion textarea { width: 100%; min-width: 0; }
+#routeQuestion button, .issueDiscussion button { margin: 4px 6px 4px 0; }
+.issueDiscussion { margin-top: 16px; overflow-wrap: anywhere; }
+.issueDiscussion fieldset { min-width: 0; margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; }

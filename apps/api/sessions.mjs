@@ -301,7 +301,9 @@ async function remote(app, options) {
     throw Error('Update this runner to enable video capture.');
   }
   return {
-    step: (step, verification) => verification?.navigationStamp
+    step: (step, verification) => verification?.shortcutStamp
+      ? request({ op: 'exploreShortcut', id, step, shortcutStamp: verification.shortcutStamp, binding: verification.binding })
+      : verification?.navigationStamp
       ? request({ op: 'navigate', id, step, navigationStamp: verification.navigationStamp })
       : request({ op: 'step', id, step }),
     ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
@@ -611,6 +613,12 @@ export async function record(action, input, actor) {
         steps: [],
       };
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
+    if (action === 'cancelQuestion') {
+      const pending = recording.task?.pending || recording.task?.question || recording.route?.question;
+      requireValid(pending && input.questionId === pending.id, 'Question already closed.', 409);
+      recording.route = recording.task = null;
+      return { cancelled: true };
+    }
     if (action !== 'navigate' || !input.explore) recording.route = null;
     if (action !== 'navigate' || !input.task) recording.task = null;
     clearTimeout(timer);
@@ -667,7 +675,7 @@ export async function record(action, input, actor) {
         ...(inventory ? { inventory, target } : {}),
       };
     }
-    let guidance, scanTiming, more, taskResult, research;
+    let guidance, scanTiming, more, taskResult, research, clarification;
     if (action === 'navigate') {
       requireValid(
         recording.map &&
@@ -708,13 +716,17 @@ export async function record(action, input, actor) {
           interpret: plan?.research.decide || interpretScreen,
         };
         if (recording.task) {
-          taskResult = await advanceTask({ ...options, task: recording.task, approval: input.approval });
+          taskResult = await advanceTask({ ...options, task: recording.task, approval: input.approval, interactive: true, reply: input.reply });
+          clarification = taskResult.clarification;
           guidance = taskResult.guidance;
-          more = ['running', 'approval'].includes(taskResult.status);
+          more = ['running', 'approval', 'clarification'].includes(taskResult.status);
           if (!more) recording.task = null;
         } else if (recording.route) {
-          ({ guidance, more } = await exploreGoal({ ...options, history: recording.route.history }));
-          if (!more) recording.route = null;
+          ({ guidance, more, clarification } = await exploreGoal({
+            ...options, target, history: recording.route.history, route: recording.route, reply: input.reply,
+            notices: research.notices,
+          }));
+          if (!more && !clarification) recording.route = null;
         } else guidance = await navigateRoute(options);
       } catch (e) {
         if (recording.task) {
@@ -786,6 +798,7 @@ export async function record(action, input, actor) {
         id,
         steps,
         guidance,
+        clarification,
         more,
         taskResult,
         research,
@@ -822,7 +835,7 @@ export async function record(action, input, actor) {
           'Last completed step ' + recording.steps.length + '. This recording will not publish a map. ' + error.message,
       };
     }
-    if (action !== 'lookup' && recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
+    if (!['lookup', 'cancelQuestion'].includes(action) && recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
       recording.map = null;
       error.message += ' Learning stopped. This session will not publish a map.';
     }

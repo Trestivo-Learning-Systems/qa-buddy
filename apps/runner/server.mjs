@@ -37,7 +37,7 @@ async function dispatch({
   mobile,
   execution,
   step,
-  navigationStamp,
+  navigationStamp, shortcutStamp, binding,
   profile,
   profileMethod,
   verify,
@@ -106,6 +106,12 @@ async function dispatch({
       return session.lookup(step.trim());
     case 'snapshot':
       return session.snapshot();
+    case 'exploreShortcut':
+      requireValid(app.kind === 'windows' && typeof step === 'string' && step.startsWith('shortcut ') &&
+        typeof shortcutStamp === 'string' && /^[a-f0-9]{64}$/i.test(shortcutStamp) &&
+        typeof binding === 'string' && binding.length <= 180, 'Invalid shortcut proof.');
+      checkStep(step, app.public);
+      return session.step(step, { shortcutStamp, binding });
     case 'navigate':
       requireValid(app.kind === 'windows' && typeof step === 'string' && step.startsWith('click ') &&
         typeof navigationStamp === 'string' && /^[a-f0-9]{64}$/i.test(navigationStamp), 'Invalid navigation proof.');

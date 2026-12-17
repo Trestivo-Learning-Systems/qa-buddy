@@ -81,7 +81,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response, this.selectedWindow) ||
-              ((response.controls || ['identity', 'navigate', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+              ((response.controls || ['identity', 'navigate', 'exploreShortcut', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (next.op === 'windows' || next.op === 'selectWindow')
@@ -97,7 +97,7 @@ export class JsonLineAgent {
           next.resolve(response);
         } else {
           const detail = this.windows && windowsIdentityMessage(response.identityReason);
-          const status = this.windows && ['submit', 'shortcut'].includes(next.op)
+          const status = this.windows && ['submit', 'shortcut', 'exploreShortcut'].includes(next.op)
             ? windowsDestinationMessage(response.destinationStatus) : undefined;
           const message = detail ? detail + ' (' + response.identityReason + ')' : 'Outcome unknown.';
           const reason = status || detail
@@ -189,6 +189,7 @@ function validWindowsResponse(op, response, selectedWindow) {
       info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
   }
   if (op === 'contains') return typeof response.matched === 'boolean';
+  if (op === 'exploreShortcut') return response.matched === true && approved && Number.isSafeInteger(response.scans) && response.scans >= 2;
   if (op === 'shortcut' || op === 'submit') return response.matched === true && approved;
   if (op === 'identity') return typeof response.matched === 'boolean' && approved &&
       (response.identityReason == null || (response.matched
@@ -293,7 +294,7 @@ async function browserControls(page) {
         const style = getComputedStyle(element);
         return style.visibility !== 'hidden' && style.display !== 'none' && element.getClientRects().length;
       })
-      .slice(0, 120)
+      .slice(0, 121)
       .map((element) => ({
         enabled: !element.matches(':disabled,[aria-disabled="true"]'),
         ...(element.matches(
@@ -323,8 +324,7 @@ async function browserControls(page) {
               )
             ? 'button'
             : 'text',
-      }))
-      .filter((control) => control.name),
+      })),
   );
 }
 function parseStep(step) {
@@ -470,13 +470,15 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     const png = await screenshot();
     return { sha256: createHash('sha256').update(png).digest('hex'), bytes: png.length, png };
   };
-  const snapshot = async () => ({
-    text: (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim().slice(0, 16000),
-    controls: await browserControls(page),
-    truncated:
-      (await page.locator(browserControlSelector).count()) > 120,
-    windowIdentity: createHash('sha256').update(page.url().split(/[?#]/)[0]).digest('hex'),
-  });
+  const snapshot = async () => {
+    const visible = await browserControls(page);
+    return {
+      text: (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim().slice(0, 16000),
+      controls: visible.slice(0, 120).filter(control => control.name),
+      truncated: visible.length > 120,
+      windowIdentity: createHash('sha256').update(page.url().split(/[?#]/)[0]).digest('hex'),
+    };
+  };
   const control = (name) =>
     page
       .getByRole('button', { name, exact: true })
@@ -813,6 +815,9 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
           coverageReasons: response.coverageReasons,
           navigation: response.navigation,
           navigationStamp: response.navigationStamp,
+          navigationExcluded: response.navigationExcluded,
+          bindings: response.bindings,
+          shortcutStamp: response.shortcutStamp,
           candidates: response.candidates,
           elapsedMs: response.elapsedMs,
         };
@@ -835,6 +840,14 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
       },
     } : {}),
     async step(raw, verification) {
+      if (app.kind === 'windows' && verification?.shortcutStamp) {
+        const command = windowsAction(raw);
+        if (command?.op !== 'shortcut' || !/^[a-f0-9]{64}$/i.test(verification.shortcutStamp))
+          throw Error('Invalid shortcut verification.');
+        const result = await agent.call({ ...command, op: 'exploreShortcut',
+          value: verification.shortcutStamp, marker: verification.binding });
+        return { matched: result.matched, scans: result.scans };
+      }
       if (app.kind === 'windows' && verification?.navigationStamp) {
         if (!/^click [^|{}\r\n]+$/.test(raw) || !/^[a-f0-9]{64}$/i.test(verification.navigationStamp))
           throw Error('Invalid verified navigation step.');

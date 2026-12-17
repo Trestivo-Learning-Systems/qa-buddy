@@ -108,6 +108,7 @@ sealed class DesktopAgent : IDisposable
                 var match = Visible(Resolve(CheckPin())).Any(c => c.Name.Contains(command.Name, StringComparison.Ordinal));
                 CheckPin();
                 return new(true, Matched: match);
+            case "exploreShortcut":
             case "shortcut":
             case "submit": return await Transition(command);
             case "click": return Activate(FindNamed(command.Name));
@@ -157,7 +158,7 @@ sealed class DesktopAgent : IDisposable
     {
         var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
         if (error is not Refusal) pin = null;
-        if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "submit" || error is UnknownActivation) pin = null;
+        if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
         return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
@@ -408,39 +409,86 @@ sealed class DesktopAgent : IDisposable
         // the entire pinned window, counting duplicates even in opaque regions.
         Control[]? choices = null;
         string? stamp = null;
-        if (inspect && (partial || truncated) && !depthLimit && !foreignTree)
+        var excluded = new Dictionary<string, int>();
+        void Skip(string reason) => excluded[reason] = excluded.GetValueOrDefault(reason) + 1;
+        var bindings = new Dictionary<string, string>();
+        string? shortcutStamp = null;
+        if (inspect && !depthLimit && !foreignTree)
         {
-            var targets = described.Where(t => !t.Item.Opaque && t.Control.Enabled &&
-                t.Control.Selector is { Length: <= 180 } && t.Item.Name.Length is > 0 and <= 180 &&
-                t.Item.Id.Length <= 180 && t.Item.Type is (ControlType.MenuItem or ControlType.TabItem or
-                    ControlType.TreeItem or ControlType.Hyperlink or ControlType.Button))
-                .OrderBy(t => t.Item.Type == ControlType.Button)
-                .ThenByDescending(t => t.Item.Chrome)
-                .Take(513).ToArray();
-            if (targets.Length > 512) reasons.Add("navigationLimit");
-            choices = targets.Take(512).Select(t => t.Control).ToArray();
-            stamp = Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
-                JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons));
-            if (navigation != null && navigation.Expected == stamp)
+            // Read bindings across the whole visible tree, including disabled and
+            // otherwise excluded controls. An empty binding marks a conflict.
+            foreach (var (item, control) in described)
             {
-                var index = Array.FindIndex(choices, c => c.Selector == navigation.Name);
-                if (index >= 0)
+                var key = item.Element.Properties.AcceleratorKey.ValueOrDefault?.Trim().ToUpperInvariant();
+                if (key == null || !Regex.IsMatch(key, @"\AF(?:[1-9]|1[0-2])\z")) continue;
+                bindings[key] = bindings.ContainsKey(key) || !control.Enabled || control.Selector == null ||
+                    item.Opaque || item.DataRegion || control.Role != "button" ? "" : control.Selector;
+            }
+            if (partial || truncated)
+            {
+                var eligible = new List<(Item Item, Control Control)>();
+                foreach (var (item, control) in described)
                 {
-                    CheckPin();
-                    return Activate(targets[index].Item.Element);
+                    var custom = item.Type == ControlType.Custom || item.Opaque;
+                    if (item.DataRegion) { Skip("dataRegion"); continue; }
+                    if (item.Type is not (ControlType.MenuItem or ControlType.TabItem or ControlType.TreeItem or
+                        ControlType.Hyperlink or ControlType.Button or ControlType.Custom)) { Skip("nonAction"); continue; }
+                    if (!control.Enabled) { Skip("disabled"); continue; }
+                    if (item.Name.Length == 0 && item.Id.Length == 0) { Skip("unnamed"); continue; }
+                    if (control.Selector == null || (custom && (item.Id.Length == 0 || ids[item.Id] != 1 ||
+                        (item.Name.Length > 0 && names[item.Name] != 1)))) { Skip("ambiguous"); continue; }
+                    if (control.Selector.Length > 180 || item.Name.Length > 180 || item.Id.Length > 180)
+                    { Skip("oversize"); continue; }
+                    if (custom && !item.Element.Patterns.Invoke.IsSupported) { Skip("noInvoke"); continue; }
+                    eligible.Add((item, custom ? control with { Role = "button", ControlType = "CustomInvoke" } : control));
+                }
+                var targets = eligible.OrderByDescending(t => t.Item.Chrome)
+                    .ThenBy(t => t.Item.Type == ControlType.Button).Take(513).ToArray();
+                if (eligible.Count > 512) excluded["indexLimit"] = eligible.Count - 512;
+                if (targets.Length > 512) reasons.Add("navigationLimit");
+                choices = targets.Take(512).Select(t => t.Control).ToArray();
+                stamp = Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
+                    JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons));
+                if (navigation != null && navigation.Expected == stamp)
+                {
+                    var index = Array.FindIndex(choices, c => c.Selector == navigation.Name);
+                    if (index >= 0)
+                    {
+                        var selected = targets[index];
+                        var element = selected.Item.Element;
+                        // Re-read the exact UIA element immediately before activation.
+                        if (element.Properties.ProcessId.ValueOrDefault != App.Pid ||
+                            element.Properties.IsPassword.ValueOrDefault || element.Properties.IsOffscreen.ValueOrDefault ||
+                            !element.Properties.IsEnabled.ValueOrDefault || element.BoundingRectangle.IsEmpty ||
+                            (element.Name?.Trim() ?? "") != selected.Control.Name ||
+                            (element.Properties.AutomationId.ValueOrDefault?.Trim() ?? "") != selected.Control.AutomationId ||
+                            element.ControlType != selected.Item.Type ||
+                            (selected.Control.ControlType == "CustomInvoke" && !element.Patterns.Invoke.IsSupported))
+                            throw new Refusal("Navigation control changed. No action sent.");
+                        CheckPin();
+                        return Activate(element);
+                    }
                 }
             }
+            try
+            {
+                var focus = App.NavigationFocus(candidate);
+                shortcutStamp = Hash(candidate.Cookie.ToString(), identity, stamp, focus.ToString(),
+                    JsonSerializer.Serialize(bindings), JsonSerializer.Serialize(controls));
+            }
+            catch (Refusal) { Skip("focusUnavailable"); }
         }
         if (navigation != null) throw new Refusal("Navigation target changed. Refresh the window.");
         App.Verify(candidate);
         return new(true, Navigation: choices, NavigationStamp: stamp, CoverageReasons: reasons.ToArray(),
+            NavigationExcluded: excluded, ShortcutStamp: shortcutStamp, Bindings: bindings,
             Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
             Truncated: truncated, Partial: partial, WindowIdentity: identity,
             WindowToken: candidate.Cookie.ToString());
     }
 
-    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque);
-    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false)
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false);
+    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false)
     {
         if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
@@ -450,14 +498,15 @@ sealed class DesktopAgent : IDisposable
             if (e.Properties.IsPassword.ValueOrDefault) continue;
             var type = e.ControlType;
             if (type is ControlType.TitleBar or ControlType.Window) continue;
-            var uncertain = opaque || type is ControlType.Custom or ControlType.DataGrid or ControlType.Document;
+            var data = dataRegion || type is ControlType.DataGrid or ControlType.Document;
+            var uncertain = opaque || data || type == ControlType.Custom;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
             if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
                 if (uncertain) partial = opaqueRegion = true;
-                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain);
+                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain, data);
             }
-            foreach (var child in Visible(e, bar, depth + 1, uncertain)) yield return child;
+            foreach (var child in Visible(e, bar, depth + 1, uncertain, data)) yield return child;
         }
     }
 
@@ -507,11 +556,24 @@ sealed class DesktopAgent : IDisposable
         App.VerifyTarget(owner, selectedGroup);
         if (Matches(command.Expected).Length != 0)
             throw new Refusal("Expected result is already visible. No action sent.");
-        if (command.Op == "shortcut")
+        if (command.Op is "shortcut" or "exploreShortcut")
         {
             if (command.Name == null || !Regex.IsMatch(command.Name, @"\AF(?:[1-9]|1[0-2])\z"))
                 throw new Refusal("Use a single function key F1 through F12.");
-            App.Shortcut(owner, int.Parse(command.Name[1..]), selectedGroup);
+            IntPtr? focus = null;
+            if (command.Op == "exploreShortcut")
+            {
+                focus = App.NavigationFocus(owner);
+                var fresh = Read(CheckPin(), true);
+                if (string.IsNullOrEmpty(command.Value) || command.Value != fresh.ShortcutStamp ||
+                    (fresh.Bindings!.TryGetValue(command.Name, out var binding)
+                        ? binding.Length == 0 || binding != command.Marker
+                        : command.Marker != ""))
+                    throw new Refusal("Shortcut binding or focus changed. No key sent.");
+                if (Matches(command.Expected).Length != 0)
+                    throw new Refusal("Destination already visible. No key sent.");
+            }
+            App.Shortcut(owner, int.Parse(command.Name[1..]), selectedGroup, focus);
         }
         else
         {
@@ -733,4 +795,6 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
     bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null,
-    Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null);
+    Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null,
+    Dictionary<string, int>? NavigationExcluded = null, string? ShortcutStamp = null,
+    Dictionary<string, string>? Bindings = null);

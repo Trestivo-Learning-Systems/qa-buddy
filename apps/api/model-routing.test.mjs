@@ -125,19 +125,34 @@ test('guest video retention uses literal failure text, never retains passing mat
 
 test('local secondary vision reports sanitized outcomes and retains primary guidance on failure', async (t) => {
   const fetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = fetch; });
+  t.after(() => {
+    globalThis.fetch = fetch;
+  });
   const routes = [models[0], { ...models[2], effort: 'high', key: 'private-key' }];
   const input = {
     question: 'Find reports',
     image: 'private-image',
     controls: [{ enabled: true, role: 'button', selector: 'Reports', name: 'Reports' }],
   };
-  const chat = content => Response.json({ choices: [{ message: { content } }] });
+  const chat = (content) => Response.json({ choices: [{ message: { content } }] });
   for (const [expected, respond] of [
     ['success', () => chat('{"answer":"Open reports","selector":"Reports"}')],
-    ['timeout', () => { throw new DOMException('private-error', 'TimeoutError'); }],
-    ['transport failure', () => { throw Error('private-error'); }],
-    ['HTTP 400 · unsupported effort', () => new Response('unsupported reasoning_effort private', { status: 400 })],
+    [
+      'timeout',
+      () => {
+        throw new DOMException('private-error', 'TimeoutError');
+      },
+    ],
+    [
+      'transport failure',
+      () => {
+        throw Error('private-error');
+      },
+    ],
+    [
+      'HTTP 400 · unsupported effort',
+      () => new Response('unsupported reasoning_effort private', { status: 400 }),
+    ],
     ['HTTP 503 · HTTP error', () => new Response('private', { status: 503 })],
     ['HTTP 200 · malformed JSON', () => chat('{private')],
     ['HTTP 200 · malformed JSON', () => new Response('private')],
@@ -165,4 +180,62 @@ test('local secondary vision reports sanitized outcomes and retains primary guid
       assert.equal(advice.selector, null);
     }
   }
+});
+
+test('local streaming timeout keeps only guidance and a subsequent escalation can succeed', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  const notices = [];
+  const input = {
+    image: 'synthetic',
+    question: 'Find reports',
+    changed: true,
+    controls: [{ role: 'button', name: 'Reports', selector: 'Reports', enabled: true }],
+  };
+  const secondary = { ...models[0], model: 'review', effort: 'high' };
+  const decide = routeScreens([models[0], secondary], interpretScreen, notices);
+  let reviews = 0;
+  globalThis.fetch = async (_, options) => {
+    const call = JSON.parse(options.body);
+    assert.equal(call.stream, true);
+    if (call.model !== 'review')
+      return Response.json({
+        choices: [{ message: { content: '{"answer":"Primary advice","selector":"Reports"}' } }],
+      });
+    const attempt = ++reviews;
+    const stream = new ReadableStream({
+      start(controller) {
+        const send = (value) => controller.enqueue(new TextEncoder().encode('data: ' + value + '\n\n'));
+        send(JSON.stringify({ choices: [{ delta: { reasoning: 'private reasoning' } }] }));
+        send(
+          JSON.stringify({ choices: [{ delta: { content: '{"answer":"Review","selector":"Reports"}' } }] }),
+        );
+        if (attempt === 1) return;
+        send(
+          JSON.stringify({
+            choices: [{ finish_reason: 'stop' }],
+            load_duration: 1000000,
+            queue_duration: 2000000,
+            eval_duration: 5000000,
+          }),
+        );
+        send('[DONE]');
+        controller.close();
+      },
+      pull(controller) {
+        if (attempt === 1) controller.error(new DOMException('private timeout', 'TimeoutError'));
+      },
+    });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const failed = await decide(input);
+  assert.equal(failed.answer, 'Primary advice');
+  assert.equal(failed.selector, null);
+  assert.equal(failed.action, 'stop');
+  assert.match(notices.at(-1), /firstToken \d+ ms.*timeout/);
+  assert.equal((await decide(input)).selector, 'Reports');
+  assert.match(notices.at(-1), /load 1 ms.*queue 2 ms.*firstToken \d+ ms.*generation 5 ms.*afterFirstToken/);
+  assert.doesNotMatch(notices.join(), /private|synthetic|Reports/);
 });

@@ -243,12 +243,22 @@ sealed class OwnedDesktop : IDisposable
         return info.Focus;
     }
 
-    public void Shortcut(Candidate owner, int number, Candidate[] group)
+    public IntPtr NavigationFocus(Candidate owner)
+    {
+        VerifyTarget(owner);
+        if (GetWindow(owner.Handle, 4 /* GW_OWNER */) != IntPtr.Zero)
+            throw new Refusal("Close the dialog before using a navigation shortcut.");
+        return FocusedTarget(owner, []);
+    }
+
+    public void Shortcut(Candidate owner, int number, Candidate[] group, IntPtr? expectedFocus = null)
     {
         if (number is < 1 or > 12) throw new Refusal("Use a single function key F1 through F12.");
         foreach (var key in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
             if (GetAsyncKeyState(key) < 0) throw new Refusal("Release modifier keys before the shortcut.");
         var target = FocusedTarget(owner, group);
+        if (expectedFocus != null && (target != expectedFocus || NavigationFocus(owner) != target))
+            throw new Refusal("Focus changed before navigation. No key sent.");
         int vk = 0x70 + number - 1;
         int bits = 1 | ((int)MapVirtualKey((uint)vk, 0) << 16);
         if (!PostMessage(target, 0x100, vk, bits)) throw new Refusal("Could not queue the function key.");

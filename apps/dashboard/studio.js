@@ -1,3 +1,4 @@
+import { askOperator, discussion } from './clarification.js';
 import { workflowPicker, evidenceList } from './research-ui.js';
 import { apiBase, preferences } from './scope.js';
 import { mountMigration } from './migration.js';
@@ -73,7 +74,7 @@ let timer;
 let version = 0;
 let recording;
 let recordingProfile;
-let recordingTimer;
+let recordingTimer, questionController;
 const authStatus = new Map();
 
 function challengeInstruction(challenge = {}) {
@@ -340,6 +341,7 @@ function desktopControl(control) {
 }
 
 function clearRecording() {
+  questionController?.abort();
   clearTimeout(recordingTimer);
   recording = undefined;
   recordingProfile = undefined;
@@ -353,6 +355,7 @@ function clearRecording() {
   $('#savedWorkflow').replaceChildren();
   $('#taskData').value = $('#taskDestination').value = $('#taskExpected').value = '';
   $('#taskRejection').checked = $('#taskSandbox').checked = false;
+  $('#taskDiscussion').replaceChildren();
   $('#taskReport').hidden = $('#taskFindings').hidden = true;
   $('#taskReport').onclick = null;
   $('#routeLabels').value = $('#routeGoal').value = $('#routeStatus').textContent = '';
@@ -386,12 +389,15 @@ function abandon() {
   clearRecording();
 }
 window.addEventListener('pagehide', abandon);
-function renderRecording(state) {
+function armRecordingTimer() {
   clearTimeout(recordingTimer);
   recordingTimer = setTimeout(() => {
     clearRecording();
     showError(Error('Recording expired. Open a new session.'));
   }, 300000);
+}
+function renderRecording(state) {
+  armRecordingTimer();
   document.querySelectorAll('#desktopRecorder button, #desktopAction').forEach((el) => (el.disabled = false));
   if (!state) return;
   recording = state.id ? state : recording;
@@ -876,6 +882,8 @@ function detail(item) {
       )
       .join('')}
     <button class="light" data-copy>Reuse plan</button>`;
+  if (item.error || item.results.some(r => r.failed))
+    discussion($('#detail'), api, studio.issueChannels, 'campaign:' + item.id);
 }
 
 function artifactLinks(artifacts = []) {
@@ -1453,14 +1461,17 @@ async function runRoute(explore, perform = false) {
     findings: [],
     status: 'blocked',
   };
-  let approval;
+  const taskContext = perform ? 'task:' + crypto.randomUUID() : null;
+  let approval, reply;
   const stop = $('#stopRoute');
   let stopped = false;
   stop.hidden = !explore;
   stop.onclick = () => {
     stopped = true;
+    questionController?.abort();
     status.textContent = 'Stopping after the current decision…';
   };
+  $('#taskDiscussion').replaceChildren();
   $('#taskReport').hidden = $('#taskFindings').hidden = true;
   const fields = [
     ...document.querySelectorAll(
@@ -1474,6 +1485,7 @@ async function runRoute(explore, perform = false) {
   $('#desktopRecorder').inert = $('#desktopControls').inert = true;
   try {
     for (let i = 0; i <= (perform ? 44 : 5); i++) {
+      clearTimeout(recordingTimer);
       status.textContent = explore ? 'Inspecting screen ' + (i + 1) + '…' : 'Navigating approved labels…';
       const state = await api('record/navigate', {
         id: current.id,
@@ -1484,8 +1496,8 @@ async function runRoute(explore, perform = false) {
         labels,
         explore: explore && !perform,
         task: perform && (i ? true : task),
-        approval,
-        continueRoute: i > 0,
+        approval, reply,
+        continueRoute: i > 0 || !!reply,
       });
       if (recording !== current) return;
       renderRecording(state);
@@ -1493,27 +1505,39 @@ async function runRoute(explore, perform = false) {
       report.research = state.research;
       report.workflow = state.taskResult?.workflow;
       evidenceList($('#routeSources'),report.research,report.workflow);
-      approval = undefined;
+      approval = reply = undefined;
+      const question = state.clarification || (state.taskResult?.status === 'approval' && {
+        id: state.taskResult.approval, proposal: state.taskResult.label, options: [],
+      });
+      if (question) {
+        const cancelQuestion = () => api('record/cancelQuestion', { id: current.id, questionId: question.id });
+        if (stopped || location.hash !== '#desktop') {
+          await cancelQuestion();
+          status.textContent = 'Stopped before the next step.';
+          return;
+        }
+        status.textContent = state.guidance;
+        questionController = new AbortController();
+        stop.textContent = 'Stop now';
+        reply = await askOperator($('#routeQuestion'), api, studio.issueChannels,
+          question, perform, questionController.signal);
+        questionController = undefined;
+        stop.textContent = 'Stop after current decision';
+        if (!reply || stopped || recording !== current || location.hash !== '#desktop') {
+          if (recording === current) await cancelQuestion();
+          status.textContent = 'Stopped before the next step.';
+          return;
+        }
+        if (reply.approval) {
+          approval = reply.approval;
+          reply = undefined;
+        } else i--; // A clarification does not consume an action slot.
+        continue;
+      }
       if (perform) {
         if (!state.learning) $('#routePanel').hidden = false;
         report.findings = state.taskResult?.findings || [];
         if (!state.more) report.status = state.taskResult?.status || 'blocked';
-        if (state.taskResult?.status === 'approval') {
-          if (
-            stopped ||
-            location.hash !== '#desktop' ||
-            !confirm(
-              'Approve this sandbox action?\n\n' +
-                state.taskResult.label +
-                '\n\nCheck the selected record and active window before continuing.',
-            )
-          ) {
-            status.textContent = 'Stopped before the proposed click.';
-            return;
-          }
-          approval = state.taskResult.approval;
-          continue;
-        }
       }
       if (!state.more) {
         status.textContent = state.guidance;
@@ -1532,6 +1556,8 @@ async function runRoute(explore, perform = false) {
     status.textContent = e.message;
   } finally {
     if (perform && recording === current) {
+      if (['exception', 'blocked', 'failed', 'needs review'].includes(report.status))
+        discussion($('#taskDiscussion'), api, studio.issueChannels, taskContext);
       report.finished = new Date().toISOString();
       report.result = status.textContent;
       $('#taskRejection').checked = $('#taskSandbox').checked = false;
@@ -1557,6 +1583,7 @@ async function runRoute(explore, perform = false) {
     }
     $('#desktopRecorder').inert = $('#desktopControls').inert = false;
     stop.hidden = true;
+    if (recording === current) armRecordingTimer();
     enabled.forEach((el) => (el.disabled = false));
     $('#routeVision').checked = false;
   }

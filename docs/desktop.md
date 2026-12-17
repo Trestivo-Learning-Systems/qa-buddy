@@ -1,5 +1,7 @@
 # Desktop automation
 
+See [Dashboard clarification and optional Slack and Teams threads](issue-feedback.md) for help with an uncertain next step.
+
 Use **Desktop** to inspect and record a workflow. Use **New campaign** to plan from documentation or initial app discovery. Both feed the same PostgreSQL history, issue reporting and [deployment verification loop](../README.md#test-until-fixed).
 
 ## First run without a desktop install
@@ -125,3 +127,17 @@ For [outbound HTTPS](pairing.md#outbound-https-on-a-team-server), the runner ini
 ## Verification
 
 Run `npm run test:unit` with Chromium installed for synthetic browser and remote-runner checks. To include the disposable Electron example, set QA_BUDDY_TEST_ELECTRON to an installed Electron runtime executable and QA_BUDDY_TEST_OCR=1 for its Tesseract check. The sample uses a hidden window. Electron, Tesseract and the OS-specific helpers are not shipped as binaries in the repository.
+
+### Approved navigation shortcuts
+
+Explore with AI can offer a Windows function key for operator confirmation. Configure only documented, read-only navigation commands on the API host. Review the binding in the target application first. No shortcuts are enabled by default.
+
+```sh
+PACK_WINDOWS_SHORTCUTS='{"app:sample":[{"key":"F8","label":"Orders","binding":"@id:OrdersTab","expected":"@id:OrdersPanel"}]}'
+```
+
+Use the exact target ID, a unique F1 through F12 key, a short purpose and a distinct destination selector. When UI Automation exposes an accelerator, set `binding` to its exact source selector. When it exposes none, omit `binding` and use an independently approved application map. A conflicting or disabled binding blocks the key. Restart the API after configuration and update both runner and agent.
+
+In Desktop, verify that the hint and destination match the focused window. Select the shortcut and confirm **Send once**. The model cannot send a key. The runner rechecks the window, modal state, focus, binding and destination absence. It requires two matching destination scans and a stable changed screen before recording the step. An uncertain result ends the route without automatic retry. Inspect the application before taking further action.
+
+For custom navigation controls, inspect the route notices. Index omissions count items the Windows agent did not expose, including ambiguous IDs, disabled controls, data regions and missing Invoke patterns. Filter rejections count exposed controls that failed safety, label, uniqueness or history checks. Counts omit screen text. Verified custom controls require dashboard confirmation. Image coordinates alone cannot authorize a click.

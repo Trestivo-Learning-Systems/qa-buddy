@@ -211,3 +211,70 @@ test('missing dropdown value reports the unavailable option without selecting a 
   assert.match(result.findings[0].observed, /Refrigerated.*Vehicle type/);
   assert.deepEqual(steps, []);
 });
+
+test('dashboard clarification retains the task, validates suggestions and still asks for click approval', async () => {
+  const driver = simulated();
+  const task = beginTask(config);
+  const steps = [];
+  const next = (reply, approval) =>
+    advanceTask({
+      task,
+      driver,
+      steps,
+      approval,
+      reply,
+      kind: 'web',
+      interactive: true,
+      observe() {},
+      interpret: async (input) =>
+        input.task.hint
+          ? { answer: 'Use reference', ...fill('Reference') }
+          : { answer: 'Which step?', action: 'stop' },
+    });
+  const first = await next();
+  assert.equal(first.status, 'clarification');
+  assert.deepEqual(first.clarification.options, ['Submit']);
+  assert.equal((await next({ id: first.clarification.id, hint: 'Fill Reference' })).status, 'running');
+  assert.deepEqual(steps, ['fill Reference = QA-RX-1701']);
+  const second = await next();
+  const propose = await next({ id: second.clarification.id, choice: 0 });
+  assert.equal(propose.status, 'approval');
+  assert.equal(driver.calls.length, 1);
+  assert.equal((await next(undefined, propose.approval)).status, 'running');
+  assert.deepEqual(steps, ['fill Reference = QA-RX-1701', 'click Submit']);
+});
+
+test('navigation questions reject stale and replayed answers and never execute an unverified choice', async () => {
+  const driver = simulated();
+  driver.state.controls.push({ name: 'Reports', role: 'button' });
+  const options = {
+    route: {},
+    driver,
+    kind: 'web',
+    goal: 'Find reports',
+    steps: [],
+    history: [],
+    observe() {},
+    interpret: async () => ({ answer: 'Unsure', evidence: 'Reports', selector: 'Reports' }),
+  };
+  const first = await exploreGoal(options);
+  assert.deepEqual(first.clarification.options, ['Reports']);
+  const reply = { id: first.clarification.id, choice: 0 };
+  driver.state.text = 'Changed';
+  const fresh = await exploreGoal({ ...options, reply });
+  assert.match(fresh.guidance, /changed/);
+  await assert.rejects(exploreGoal({ ...options, reply }), /expired/);
+  assert.deepEqual(driver.calls, []);
+  const current = { id: fresh.clarification.id, choice: 0 };
+  await exploreGoal({ ...options, reply: current });
+  assert.deepEqual(driver.calls, ['click Reports']);
+  await assert.rejects(exploreGoal({ ...options, reply: current }), /expired/);
+});
+
+test('hidden panels do not truncate the visible browser inventory', async (t) => {
+  const driver = await web(
+    t,
+    '<button>Reports</button><div hidden>' + '<button>Hidden</button>'.repeat(121) + '</div>',
+  );
+  assert.equal((await driver.snapshot()).truncated, false);
+});

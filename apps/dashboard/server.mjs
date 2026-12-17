@@ -111,6 +111,7 @@ async function serve(req, res) {
         '/advisor.css',
         '/intelligence.js',
         '/research-ui.js',
+        '/clarification.js',
         '/intelligence.css',
         '/style.css',
         '/reports.js',

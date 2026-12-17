@@ -1,3 +1,4 @@
+import { question, resolveQuestion } from './clarification.mjs';
 import { createHash } from 'node:crypto';
 import { requireValid } from './http.mjs';
 
@@ -309,7 +310,8 @@ function navigable(c) {
     !risk.test(label) &&
     !mutation.test(label) &&
     (/^(MenuItem|TabItem|TreeItem|Hyperlink|link|tab|menu)$/i.test(c.controlType) ||
-      (/^button$/i.test(c.controlType) && navigationLabel.test(c.name)))
+      c.controlType === 'ReviewedIcon' ||
+      (/^(button|CustomInvoke)$/i.test(c.controlType) && navigationLabel.test(c.name)))
   );
 }
 
@@ -323,17 +325,146 @@ const coverageLabels = {
 
 function navigationIndex(snapshot) {
   const reasons = snapshot.coverageReasons;
-  if (!snapshot.windowToken || !snapshot.windowIdentity || !['uia2', 'uia3'].includes(snapshot.backend) ||
-      !Array.isArray(reasons) || !reasons.length || !reasons.every(r =>
-        ['inventoryLimit', 'opaqueRegion', 'navigationLimit'].includes(r)) ||
-      (snapshot.partial && !reasons.includes('opaqueRegion')) ||
-      (snapshot.truncated && !reasons.includes('inventoryLimit')) ||
-      !Array.isArray(snapshot.navigation) || snapshot.navigation.length > 512 ||
-      !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)) return;
-  return { controls: normalizedControls(snapshot.navigation) };
+  if (
+    !snapshot.windowToken ||
+    !snapshot.windowIdentity ||
+    !['uia2', 'uia3'].includes(snapshot.backend) ||
+    !Array.isArray(reasons) ||
+    !reasons.length ||
+    !reasons.every((r) => ['inventoryLimit', 'opaqueRegion', 'navigationLimit'].includes(r)) ||
+    (snapshot.partial && !reasons.includes('opaqueRegion')) ||
+    (snapshot.truncated && !reasons.includes('inventoryLimit')) ||
+    !Array.isArray(snapshot.navigation) ||
+    snapshot.navigation.length > 512 ||
+    !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)
+  )
+    return;
+  const controls = normalizedControls(snapshot.navigation);
+  for (const c of controls) {
+    // A named navigation ID may identify an icon. Do not convert arbitrary IDs into model clicks.
+    if (
+      ['CustomInvoke', 'Button'].includes(c.controlType) &&
+      c.selector === '@id:' + c.automationId &&
+      (!c.name || !navigationLabel.test(c.name))
+    ) {
+      const words = c.automationId.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+      if (navigationLabel.test(words) && !risk.test(words) && !mutation.test(words)) {
+        c.name ||= words;
+        c.controlType = 'ReviewedIcon';
+      }
+    }
+  }
+  return { controls };
 }
 
-export async function exploreGoal({ driver, kind, goal, history, steps, observe, interpret }) {
+// Operator-configured navigation bindings only. No model-provided key, destination or command.
+function approvedKeys(target, snapshot, history, entries) {
+  if (
+    !target ||
+    !snapshot.windowToken ||
+    !snapshot.windowIdentity ||
+    !/^[a-f0-9]{64}$/i.test(snapshot.shortcutStamp) ||
+    !snapshot.bindings ||
+    typeof snapshot.bindings !== 'object' ||
+    Array.isArray(snapshot.bindings) ||
+    !['uia2', 'uia3'].includes(snapshot.backend)
+  )
+    return [];
+  if (!entries) {
+    try {
+      entries = JSON.parse(process.env.PACK_WINDOWS_SHORTCUTS || '{}')[target];
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(entries) || entries.length > 12) return [];
+  return entries.flatMap((entry) => {
+    const { key, label, expected, binding = '' } = entry || {};
+    if (
+      typeof key !== 'string' ||
+      !/^F(?:[1-9]|1[0-2])$/.test(key) ||
+      entries.filter((other) => other?.key === key).length !== 1 ||
+      ![label, expected, binding].every((s) => safe(s) && s === s.trim() && !s.includes(' -> ')) ||
+      !label ||
+      !expected ||
+      expected === '@id:' ||
+      risk.test(label + ' ' + binding) ||
+      mutation.test(label + ' ' + binding) ||
+      history.some((h) => h.key === key)
+    )
+      return [];
+    const bound = Object.hasOwn(snapshot.bindings, key);
+    if (bound ? !binding || snapshot.bindings[key] !== binding : binding !== '') return [];
+    if (snapshot.controls.some((c) => c.name === expected || '@id:' + c.automationId === expected)) return [];
+    return [{ key, expected, binding, name: label, selector: 'shortcut ' + key + ' -> ' + expected }];
+  });
+}
+
+function filters(source, prior, notices, snapshot, limit) {
+  const candidates = !limit && source ? available(source) : [];
+  const rejected = {};
+  const choices = [];
+  function rejectReason(c) {
+    if (limit) return 'limit';
+    if (!c.enabled) return 'disabled';
+    if (!c.selector) return 'noSelector';
+    if (byKey(source, c.selector, candidates) !== c) return 'ambiguous';
+    if (c.controlType === 'CustomInvoke' && (!c.automationId || c.selector !== '@id:' + c.automationId))
+      return 'customIdentity';
+    const label = c.name + ' ' + c.automationId;
+    if (risk.test(label) || mutation.test(label)) return 'unsafe';
+    if (!navigable(c)) return 'navigationLabel';
+    if (prior.some(h => h.selector === c.selector)) return 'alreadyTried';
+  }
+  for (const c of source?.controls || []) {
+    if (c.role !== 'button') continue;
+    const reason = rejectReason(c);
+    if (reason) rejected[reason] = (rejected[reason] || 0) + 1;
+    else choices.push(c);
+  }
+  if (notices) {
+    const counts = (obj, keys) =>
+      keys
+        .filter((k) => Number.isSafeInteger(obj?.[k]) && obj[k] > 0)
+        .map((k) => k + '=' + obj[k])
+        .join(', ') || 'none';
+    const omissions = counts(snapshot.navigationExcluded, [
+      'dataRegion',
+      'nonAction',
+      'disabled',
+      'unnamed',
+      'ambiguous',
+      'oversize',
+      'noInvoke',
+      'indexLimit',
+      'focusUnavailable',
+    ]);
+    notices.push(
+      'Navigation · index omissions: ' +
+        (snapshot.navigationExcluded ? omissions : 'unknown') +
+        ' · filter rejections: ' +
+        counts(rejected, Object.keys(rejected)) +
+        ' · eligible=' +
+        choices.length,
+    );
+  }
+  return choices;
+}
+
+export async function exploreGoal({
+  driver,
+  kind,
+  goal,
+  history,
+  steps,
+  observe,
+  interpret,
+  route,
+  reply,
+  target,
+  shortcuts,
+  notices,
+}) {
   requireValid(
     typeof goal === 'string' && goal.trim() && goal.length <= 200,
     'Describe a goal in up to 200 characters.',
@@ -347,53 +478,120 @@ export async function exploreGoal({ driver, kind, goal, history, steps, observe,
   const limit = history.length >= 5 || steps.length >= 23;
   const index = pinned && !complete ? navigationIndex(snapshot) : undefined;
   const source = complete ? screen : index;
-  const candidates = source && !limit ? available(source) : [];
-  const choices = candidates.filter(c => navigable(c) && byKey(source, c.selector, candidates) === c &&
-    !prior.some(h => h.selector === c.selector));
+  const choices = filters(source, prior, pinned && notices, snapshot, limit);
+  const keys = pinned && source && !limit && route ? approvedKeys(target, snapshot, history, shortcuts) : [];
+  const offered = [...choices, ...keys];
   const reasons = Array.isArray(snapshot.coverageReasons)
-    ? snapshot.coverageReasons.filter(r => Object.hasOwn(coverageLabels, r)).map(r => coverageLabels[r])
+    ? snapshot.coverageReasons.filter((r) => Object.hasOwn(coverageLabels, r)).map((r) => coverageLabels[r])
     : [];
-  const coverage = complete ? '' : reasons.join(', ') || (screen.truncated ? 'truncated inventory' : 'partial or unverified accessibility');
-  const advice = await interpret({
-    image: (await driver.screenshot()).toString('base64'),
-    controls: choices,
-    question: goal,
-    route: {
-      surface: kind,
-      path: history.map(({ name }) => name),
-      triedHere: prior.map(({ name }) => name),
-      reviewOnly: !choices.length,
-      coverage,
-    },
+  const coverage = complete
+    ? ''
+    : reasons.join(', ') ||
+      (screen.truncated ? 'truncated inventory' : 'partial or unverified accessibility');
+  // The browser receives an opaque question ID, never an executable step or a screen fingerprint.
+  const stamp = digest([
+    snapshot.windowToken,
+    screen.digest,
+    snapshot.text,
+    screen.controls,
+    snapshot.navigationStamp,
+    offered,
+    keys.length ? snapshot.shortcutStamp : null,
+    steps.length,
+  ]);
+  const ask = (guidance, offer = true) => ({
+    guidance,
+    more: false,
+    ...(route && !limit ? { clarification: question(route, stamp, offer ? offered : []) } : {}),
   });
-  const note = (coverage ? 'Coverage limited (' + coverage + '). ' : '') +
-    (advice.ocr ? 'Image + OCR' : 'Image') + ' · ' + advice.answer;
+  const { changed, selected, hint } = resolveQuestion(route, stamp, offered, reply);
+  if (changed) return ask('Screen changed. Review the new choices before continuing.');
+  let advice;
+  if (selected) advice = { selector: selected.selector, answer: 'Operator choice' };
+  else {
+    const image = (await driver.screenshot()).toString('base64');
+    try {
+      advice = await interpret({
+        image,
+        controls: choices,
+        question: goal,
+        route: {
+          surface: kind,
+          path: history.map(({ name }) => name),
+          triedHere: prior.map(({ name }) => name),
+          reviewOnly: !choices.length,
+          shortcuts: keys.map(({ key, name }) => [key, name]),
+          coverage,
+          hint,
+        },
+      });
+    } catch (error) {
+      if (!route || !error.visionUnavailable) throw error;
+      return ask('Vision is unavailable. Choose a verified control or retry.');
+    }
+  }
+  const note =
+    (coverage ? 'Coverage limited (' + coverage + '). ' : '') +
+    (selected ? 'Operator choice.' : (advice.ocr ? 'Image + OCR' : 'Image') + ' · ' + advice.answer);
   const stop = (reason) => ({ guidance: reason + ' ' + note, more: false });
   const live = await driver.snapshot(pinned);
   const updated = screenOf(live, kind);
   if (
-    (index && (snapshot.navigationStamp !== live.navigationStamp ||
-      JSON.stringify(index) !== JSON.stringify(navigationIndex(live)))) ||
+    (index &&
+      (snapshot.navigationStamp !== live.navigationStamp ||
+        JSON.stringify(index) !== JSON.stringify(navigationIndex(live)))) ||
     snapshot.windowToken !== live.windowToken ||
     updated.digest !== screen.digest ||
     snapshot.text !== live.text ||
     JSON.stringify(updated.controls) !== JSON.stringify(screen.controls)
   )
-    return stop('Screen changed. Review before continuing.');
+    return ask('Screen changed. Review before continuing.', false);
+  if (selected?.key) {
+    if (reply.confirmKey !== selected.key) return ask('Confirm the visible shortcut and its destination.');
+    const fresh = approvedKeys(target, live, history, shortcuts);
+    if (snapshot.shortcutStamp !== live.shortcutStamp || digest(keys) !== digest(fresh))
+      return stop('Shortcut focus or binding changed. Nothing sent.');
+    const result = await driver.step(selected.selector, {
+      shortcutStamp: live.shortcutStamp,
+      binding: selected.binding,
+    });
+    if (result?.matched !== true || !Number.isSafeInteger(result.scans) || result.scans < 2)
+      return stop('Shortcut result uncertain. Inspect the application. No retry.');
+    const after = await driver.snapshot();
+    await verifyTransition(driver, after);
+    if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)
+      return stop('Shortcut left the screen unchanged. No retry.');
+    steps.push(selected.selector);
+    observe(after, selected.selector);
+    history.push({
+      from: screen.digest,
+      name: selected.name,
+      selector: selected.selector,
+      key: selected.key,
+    });
+    return { guidance: 'Verified the destination after ' + selected.key + '.', more: true };
+  }
+  if (keys.length && !selected && !advice.selector && !advice.evidence)
+    return ask(
+      'If a listed shortcut is visible and matches the intended destination, confirm it below. ' + note,
+    );
   if (advice.evidence) {
     const text = [live.text, ...live.controls.map((c) => c.name)].join('\n');
     const matched = text.split('\n').some((s) => s.includes(advice.evidence)) || advice.ocrMatch;
-    return stop(
-      matched
-        ? 'Possible destination found. Verify “' + advice.evidence + '” and add an assertion.'
-        : 'The destination could not be verified. Inspect the screen.',
-    );
+    if (advice.selector) return ask('The model suggested a click and also claimed arrival. ' + note);
+    if (!matched) return ask('The destination could not be verified. ' + note);
+    return stop('Possible destination found. Verify “' + advice.evidence + '” and add an assertion.');
   }
   if (limit) return stop('Route limit reached. Inspect the current screen.');
-  if (!source) return stop('Incomplete screen. Review the suggested path manually.');
+  if (!source) return ask('Incomplete screen. ' + note);
   const next = choices.find((c) => c.selector === advice.selector);
   if (!next || !byKey(index || updated, next.selector))
-    return stop('No verified navigation choice. Review the screen.');
+    return ask(
+      (keys.length ? 'Review the approved shortcut before sending it. ' : 'No verified navigation choice. ') +
+        note,
+    );
+  if (['CustomInvoke', 'ReviewedIcon'].includes(next.controlType) && !selected)
+    return ask('Confirm this navigation control before invoking it. ' + note);
   const step = 'click ' + next.selector;
   await driver.step(step, index ? { navigationStamp: snapshot.navigationStamp } : undefined);
   steps.push(step);
@@ -402,6 +600,6 @@ export async function exploreGoal({ driver, kind, goal, history, steps, observe,
   observe(after, step);
   history.push({ from: screen.digest, name: next.name, selector: next.selector });
   if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)
-    return stop('No new screen detected after ' + next.name + '. Check the result.');
+    return ask('No new screen detected after ' + next.name + '. Check the result.', false);
   return { guidance: 'Opened ' + next.name + '. ' + note, more: true };
 }

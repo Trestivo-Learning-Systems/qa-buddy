@@ -143,6 +143,8 @@ try {
       let advice = arrived
         ? { answer: 'Pickup is ready', evidence: 'Ready', selector: '' }
         : { answer: 'Try Pickup', selector: 'Pickup' };
+      if (prompt.includes('"question":"Find pickup status"') && !arrived)
+        advice = { answer: 'Which tab?', selector: 'Pickup', evidence: 'Orders' };
       if (prompt.includes('"task":{')) {
         const { task, sources, previousSteps, options } = JSON.parse(
           prompt.slice(prompt.indexOf('{"question":')),
@@ -170,6 +172,8 @@ try {
                 answer: 'Dispatch cannot schedule the requested vehicle type.',
               },
         ][task.path.length];
+        if (!booked && !task.path.length && task.hint !== 'Use the vehicle type field')
+          advice = { action: 'stop', answer: 'Which field should I use?' };
       }
       res.end(
         JSON.stringify({
@@ -249,6 +253,9 @@ try {
     return data;
   }
   const target = 'app:east';
+  assert.deepEqual((await call('studio')).issueChannels, {});
+  await call('studio/issues', {action:'send', provider:'slack'}, 403,
+    'Basic ' + Buffer.from('Reader:' + env.PACK_MEMBER_VIEW).toString('base64'));
   await call('studio', undefined, 401, '');
   await call(
     'intelligence',
@@ -291,6 +298,17 @@ try {
   await page.getByText(/approve sharing for this route first/).waitFor();
   await page.check('#routeVision');
   await page.click('#exploreGoal');
+  await page.waitForSelector('#routeQuestion select');
+  assert.equal(await page.inputValue('#desktopSteps'), '');
+  const cancellation = page.waitForResponse(r => r.url().endsWith('/record/cancelQuestion'));
+  await page.getByRole('button', { name: 'Stop here' }).click();
+  assert.equal((await (await cancellation).json()).cancelled, true);
+  await page.getByText('Stopped before the next step.').waitFor();
+  assert.equal(await page.inputValue('#desktopSteps'), '');
+  await page.check('#routeVision');
+  await page.click('#exploreGoal');
+  await page.selectOption('#routeQuestion select', { label: 'Pickup' });
+  await page.getByRole('button', { name: 'Click selected control' }).click();
   await page.getByText(/Possible destination found/).waitFor();
   assert.match(await page.innerText('#routeHistory'), /Opened Pickup/);
   assert.equal(await page.isChecked('#routeVision'), false);
@@ -333,11 +351,16 @@ try {
   await page.fill('#taskDestination', 'Dispatch schedule');
   await page.fill('#taskExpected', 'Booking confirmed');
   await page.check('#taskSandbox');
-  page.once('dialog', async (dialog) => {
-    assert.match(dialog.message(), /Click Schedule/);
-    await dialog.accept();
-  });
   await page.click('#runTask');
+  await page.fill('#routeQuestion input', 'Use the vehicle type field');
+  await page.getByRole('button', { name: 'Send hint to AI' }).click();
+  await page.getByText(/Click Schedule/, { exact: false }).first().waitFor();
+  const firstProposal = await page.textContent('#routeQuestion strong');
+  await page.fill('#routeQuestion input', 'Review the schedule button again');
+  await page.getByRole('button', { name: 'Send hint to AI' }).click();
+  await page.waitForSelector('#routeQuestion strong');
+  assert.equal(await page.textContent('#routeQuestion strong'), firstProposal);
+  await page.getByRole('button', { name: 'Approve this action' }).click();
   await page.waitForSelector('#taskReport');
   assert.match(
     await page.innerText('#taskFindings'),

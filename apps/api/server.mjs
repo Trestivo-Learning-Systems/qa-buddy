@@ -1,3 +1,4 @@
+import { issueChannels } from './issue-channels.mjs';
 import { components, installComponent } from './components.mjs';
 import { pairing, projectRunner, restorePairings, stopPairingTunnels } from './pairing.mjs';
 import { pairedRunner } from './sessions.mjs';
@@ -43,6 +44,8 @@ const team = readTeam();
 const PORT = Number(process.env.API_PORT ?? 4174);
 const account = team || worker ? null : await localAccount(db, PORT);
 const MAX_BODY = 50 * 1024 * 1024;
+
+const issues = issueChannels();
 
 function json(res, status, body) {
   res.writeHead(status, {
@@ -218,8 +221,13 @@ const server = createServer(async (req, res) => {
         requireValid(!ready.busy, 'Runner busy. Retry after the current run.', 409);
         requireValid(ready.configured, 'The runner no longer has this application.', 409);
       }
+      if (path === '/api/studio/issues' && req.method === 'POST')
+        return json(res, 200, await issues.handle(member, input));
       const result = await campaigns(req.method, path, input, req.headers.authorization, member.name);
-      if (path === '/api/studio') result.member = member;
+      if (path === '/api/studio') {
+        result.member = member;
+        if (member.role === 'manager' && member.admin !== false) result.issueChannels = issues.channels;
+      }
       return json(res, 200, result);
     }
 

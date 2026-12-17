@@ -441,7 +441,7 @@ export async function campaigns(method, path, input, authorization, actor) {
     return profileAction(path.split('/').at(-1), input);
   }
   if (method === 'POST' && path === '/api/supervise') return supervise(input);
-  if (method === 'POST' && /^\/api\/record\/(start|step|stop|interpret|navigate|lookup|windows|selectWindow)$/.test(path)) {
+  if (method === 'POST' && /^\/api\/record\/(start|step|stop|interpret|navigate|cancelQuestion|lookup|windows|selectWindow)$/.test(path)) {
     if (path.endsWith('/start'))
       requireValid(
         !(await db.query("SELECT 1 FROM campaigns WHERE state->>'status' IN ('testing','reporting') LIMIT 1"))

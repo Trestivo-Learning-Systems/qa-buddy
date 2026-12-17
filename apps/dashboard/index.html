@@ -286,9 +286,9 @@
       <details class="card" id="routePanel" hidden>
         <summary>Explore a goal or navigate a reviewed path</summary>
         <label>Feature or task<input id="routeGoal" maxlength="200" placeholder="Find where to view a customer’s order history" /></label>
-        <p>In a disposable guest session, AI can choose up to five navigation clicks from live controls. It can suggest visible shortcuts. Review the destination before entering data or making changes.</p>
+        <p>In a disposable guest session, AI can choose up to five navigation clicks from live controls. If the next step is unclear, answer here or choose a verified control. Review the destination before entering data or making changes.</p>
         <p class="visionDestination"></p>
-        <label><input type="checkbox" id="routeVision" /> Share the goal, decision screens, control labels, task field names, destination, action history, retrieved references and available OCR with the displayed models for this route, including any escalations</label>
+        <label><input type="checkbox" id="routeVision" /> Share the goal, clarification hints, decision screens, control labels, task field names, destination, action history, retrieved references and available OCR with the displayed models for this route, including any escalations</label>
         <div class="actions">
           <button type="button" id="exploreGoal">Explore with AI</button>
         </div>
@@ -311,6 +311,8 @@
         <label>Approved labels for a reviewed path only<textarea id="routeLabels" rows="2" placeholder="Orders&#10;Order history"></textarea></label>
         <button type="button" class="light" id="runRoute">Navigate approved labels only</button>
         <p role="status" id="routeStatus"></p>
+        <section class="card" id="routeQuestion" hidden aria-label="Clarify the next step"></section>
+        <div id="taskDiscussion"></div>
         <ol id="routeHistory"></ol>
         <div id="routeSources"></div>
         <pre id="taskFindings" hidden></pre>

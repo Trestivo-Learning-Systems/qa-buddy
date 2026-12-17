@@ -83,13 +83,30 @@ export function routeScreens(models, interpret, notices) {
       const note = 'Vision · ' + label + ' · ' + reason;
       const start = performance.now();
       let next, status;
-      const timing = () => ' · ' + Math.round(performance.now() - start) + ' ms' +
-        (Number.isInteger(status) ? ' · HTTP ' + status : '');
+      const metrics = {};
+      const timing = () =>
+        ' · ' +
+        Math.round(performance.now() - start) +
+        ' ms' +
+        (Number.isInteger(status) ? ' · HTTP ' + status : '') +
+        ['load', 'queue', 'prompt', 'firstToken', 'generation', 'afterFirstToken']
+          .filter((k) => Number.isSafeInteger(metrics[k]) && metrics[k] >= 0)
+          .map((k) => ' · ' + k + ' ' + metrics[k] + ' ms')
+          .join('');
       try {
-        next = await interpret(input, undefined, model, code => { status = code; });
+        next = await interpret(
+          input,
+          undefined,
+          model,
+          (code) => {
+            status = code;
+          },
+          metrics,
+        );
       } catch (error) {
         const category = error instanceof VisionFailure ? error.category : 'unavailable';
         notices.push(note + timing() + ' · ' + category);
+        if (answer) answer = { ...answer, selector: null, action: 'stop', evidence: '' };
         reason = 'unavailable';
         continue;
       }
@@ -110,7 +127,10 @@ export function routeScreens(models, interpret, notices) {
       else if (!i && input.changed) reason = 'changed';
       else break;
     }
-    if (!answer) throw Error('No usable response from eligible vision models.');
+    if (!answer)
+      throw Object.assign(Error('No usable response from eligible vision models.'), {
+        visionUnavailable: true,
+      });
     return answer;
   };
 }

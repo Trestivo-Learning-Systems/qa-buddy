@@ -223,3 +223,13 @@ test('pinned Windows navigation requires a bounded index and valid fingerprint',
     await assert.rejects(inspect(change), /Incomplete Windows response/);
   }
 });
+
+test('explorer shortcut requires two destination scans on the approved Windows backend', async t => {
+  const reply = {backend:'uia2', candidates:1, matched:true, scans:2};
+  for (const change of [{scans:1},{matched:false},{candidates:2},{backend:'uia3'}]) {
+    const agent=helper(t,'send({...message,...'+JSON.stringify({...reply,...change})+'})');
+    await assert.rejects(agent.call({op:'exploreShortcut'}),/Incomplete Windows response/);
+  }
+  const agent=helper(t,'send({...message,...'+JSON.stringify(reply)+'})');
+  assert.equal((await agent.call({op:'exploreShortcut'})).matched,true);
+});
