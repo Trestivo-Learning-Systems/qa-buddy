@@ -34,8 +34,16 @@ async function check(backend, mode) {
   process.env.QA_BUDDY_FIXTURE_MODE = mode;
   process.env.QA_BUDDY_FIXTURE_ACTIONS = actions;
   const app = { id: 'fixture', kind: 'windows', path, backend, profiles };
-  const modal = ['owned-modal', 'expired-modal', 'missing-owner', 'duplicate-owner'].includes(mode);
-  const auth = modal || ['handoff', 'wrong-account', 'crowded', 'two-window'].includes(mode);
+  const modal = [
+    'owned-modal',
+    'expired-modal',
+    'missing-owner',
+    'duplicate-owner',
+    'intermediate-modal',
+    'expired-intermediate',
+  ].includes(mode);
+  const modeless = ['two-window', 'owned-modeless', 'unowned-modeless'].includes(mode);
+  const auth = modal || modeless || ['handoff', 'wrong-account', 'crowded'].includes(mode);
   process.env.QA_BUDDY_WINDOWS_HANDOFF_MS = '7500';
   if (mode === 'wrong-account') {
     await assert.rejects(openSession(app, { profile: 'operator' }), (e) => e.authRequired === true);
@@ -47,7 +55,7 @@ async function check(backend, mode) {
   }
   const session = await openSession(app, auth ? { profile: 'operator', execution: 'supervised' } : {});
   try {
-    if (mode === 'two-window') {
+    if (modeless) {
       await assert.rejects(
         session.step('shortcut F8 -> @id:OrdersPanel'),
         /Window set changed|Active window changed|outcome unknown/,
@@ -60,18 +68,33 @@ async function check(backend, mode) {
         /Active window changed/,
       );
       const active = (await session.windows()).find((c) => c.active);
-      await session.selectWindow(active.number);
-      assert((await session.lookup('@id:OrdersPanel')).enabled);
+      if (mode === 'unowned-modeless') {
+        await assert.rejects(
+          session.selectWindow(active.number),
+          (error) => error.authRequired && error.identityReason === 'ownerLink',
+        );
+      } else {
+        await session.selectWindow(active.number);
+        assert((await session.lookup('@id:OrdersPanel')).enabled);
+      }
       assert.equal(await readFile(actions, 'utf8'), 'F');
       return;
     }
     if (modal) {
       const submit = session.step('submit @id:Primary -> @id:ResultsPanel');
-      if (mode === 'owned-modal') {
+      if (mode === 'owned-modal' || mode === 'intermediate-modal') {
         const timing = await submit;
         assert(timing.scans >= 2 && timing.scanMs >= 0);
         assert((await session.lookup('@id:Add')).enabled);
-      } else await assert.rejects(submit, (error) => error.authRequired === true);
+      } else {
+        const failure = {
+          'expired-modal': 'expired',
+          'missing-owner': 'ownerMissing',
+          'duplicate-owner': 'ownerAmbiguous',
+          'expired-intermediate': 'ownerExpired',
+        }[mode];
+        await assert.rejects(submit, (error) => error.authRequired && error.identityReason === failure);
+      }
       assert.equal(await readFile(actions, 'utf8'), '1');
       return;
     }
@@ -176,6 +199,10 @@ try {
           'ambiguous',
           'custom',
           'two-window',
+          'owned-modeless',
+          'unowned-modeless',
+          'intermediate-modal',
+          'expired-intermediate',
           'owned-modal',
           'expired-modal',
           'missing-owner',

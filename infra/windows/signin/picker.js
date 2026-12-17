@@ -52,6 +52,21 @@
     tile.closest('a,[role=link]') ||
     tile.parentElement?.closest(buttons) ||
     tile.querySelector('input,textarea,select,button,a,[role=button],[role=link]');
+  // External ID can put each button in its own wrapper with no stable ID.
+  // Require the same visible chooser heading and the same page region.
+  function underPickerHeading(tile, alternative) {
+    const region = 'main,[role=main],dialog,[role=dialog],form,[role=region]';
+    if (tile.closest(region) !== alternative.closest(region)) return false;
+    const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')].filter(visible);
+    const preceding = (button) =>
+      headings.filter((h) => h.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1);
+    const heading = preceding(tile);
+    if (!heading || heading !== preceding(alternative) || heading.closest(region) !== tile.closest(region))
+      return false;
+    return [heading.innerText, heading.getAttribute('aria-label')].some((s) =>
+      /^(?:pick|choose|select) an account$/.test(normalize(s).replace(/\s+/g, ' ')),
+    );
+  }
   function state() {
     if (location.href !== original) return { code: 'changed' };
     if (!focused()) return { code: 'focus' };
@@ -67,6 +82,19 @@
     const other = candidates.filter((item) =>
       [item.innerText, item.getAttribute('aria-label')].some((s) => normalize(s) === 'use another account'),
     );
+    // A "Use another account" link may identify the chooser but is never clicked.
+    const alternatives = [
+      ...new Set([
+        ...other,
+        ...[...document.querySelectorAll('a,[role=link]')].filter(
+          (item) =>
+            visible(item) &&
+            [item.innerText, item.getAttribute('aria-label')].some(
+              (s) => normalize(s) === 'use another account',
+            ),
+        ),
+      ]),
+    ];
     const matches = candidates.filter(labelMatches);
     if (matches.length > 1) return { code: 'ambiguous' };
     const [tile] = matches;
@@ -85,7 +113,8 @@
           item !== tile &&
           (item.parentElement === tile.parentElement ||
             tile.closest('main,[role=main],[role=list],[role=group]')?.contains(item)),
-      );
+      ) ||
+      (alternatives.length === 1 && alternatives[0] !== tile && underPickerHeading(tile, alternatives[0]));
     // A tile with a secondary menu is not a single safe activation target.
     if (nested(tile)) return { code: 'nested' };
     if (!recognized) return { code: 'container' };

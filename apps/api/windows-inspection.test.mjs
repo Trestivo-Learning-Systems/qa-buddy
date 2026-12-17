@@ -199,7 +199,14 @@ test(
         await writeFile(path, 'badselection');
         const rejected = await record('start', { target, profiles: ['sso'] });
         await record('windows', { id: rejected.id });
-        await assert.rejects(record('selectWindow', { id: rejected.id, choice: 2 }), (e) => e.authRequired);
+        await assert.rejects(
+          record('selectWindow', { id: rejected.id, choice: 2 }),
+          (e) =>
+            e.authRequired &&
+            e.identityReason === 'ownerThread' &&
+            e.message.includes('different UI thread') &&
+            !e.message.includes('Verified operator'),
+        );
         await assert.rejects(record('step', { id: rejected.id, step: 'snapshot' }), /Recording expired/);
         await writeFile(path, 'focus');
         const focus = await start();

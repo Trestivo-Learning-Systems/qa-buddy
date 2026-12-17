@@ -65,7 +65,14 @@ test('a timed out response cannot satisfy another request, fresh sessions can re
   await retry.close();
 });
 test('Windows identity replies require one window, the requested backend and a boolean match', async (t) => {
-  for (const change of [{ matched: 'yes' }, { windowToken: '' }, { candidates: 2 }, { backend: 'uia3' }]) {
+  for (const change of [
+    { matched: 'yes' },
+    { windowToken: '' },
+    { candidates: 2 },
+    { backend: 'uia3' },
+    { identityReason: 'expired' },
+    { identityReason: 'PRIVATE' },
+  ]) {
     const reply = { backend: 'uia2', candidates: 1, matched: true, windowToken: '2', ...change };
     const agent = helper(t, 'send({...message,...' + JSON.stringify(reply) + '})');
     await assert.rejects(agent.call({ op: 'identity', marker: 'private' }), /Incomplete Windows response/);

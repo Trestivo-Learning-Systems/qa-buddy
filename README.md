@@ -292,7 +292,7 @@ Open **Guide** or press **?** to search the illustrated guide for the current sc
 
 For Windows clients that start with a dialog, use **Knowledge → Inspect opening window** on a disposable desktop. Keep the approved window in front. Review the control IDs, coverage gaps and changes before sharing. Upgrade the API, dashboard and complete runner ZIP together. See [Windows verification](tests/windows/README.md#interactive-legacy-client-check).
 
-For custom WinForms menus and placeholder fields, [inspect UI Automation patterns and verify the resulting panel](docs/desktop.md#windows-controls-and-verified-transitions). Use **Desktop → Choose window** when a new window opens mid-session. Windows sign-in 1.2.1 adds separate **Local diagnostics** for account labels, picker containers, nested controls and focus.
+For custom WinForms menus and placeholder fields, [inspect UI Automation patterns and verify the resulting panel](docs/desktop.md#windows-controls-and-verified-transitions). Use **Desktop → Choose window** when a new window opens mid-session. Windows sign-in 1.2.2 recognizes account buttons in separate wrappers under a picker heading and provides separate **Local diagnostics** for account labels, picker containers, nested controls and focus.
 
 ## Desktop downloads
 

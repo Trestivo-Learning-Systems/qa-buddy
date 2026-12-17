@@ -48,6 +48,7 @@ sealed class DesktopAgent : IDisposable
     private Candidate? pin, stable, chosen;
     private Candidate[] offered = [], selectedGroup = [], windowOffer = [];
     private Candidate? verifiedOwner;
+    private (Candidate Root, Candidate Child, Candidate? Via)? identityPath;
     private bool ownerConfirmed;
     private long offerUntil;
     private int choiceSequence, choiceBase;
@@ -270,6 +271,9 @@ sealed class DesktopAgent : IDisposable
         {
             if (pin is not Candidate current || opening) throw new Refusal("Take a fresh snapshot before continuing.");
             ValidateSet(App.Candidates(), current);
+            if (identityPath is { } path && path.Child == current &&
+                App.VerifyOwner(path.Root, current, selectedGroup) != path.Via)
+                throw new OwnerFailure("ownerChanged");
             return current;
         }
         catch { pin = null; throw; }
@@ -290,26 +294,27 @@ sealed class DesktopAgent : IDisposable
         var window = Resolve(current);
         partial = false;
         var visible = Visible(window).ToArray();
-        var matched = IdentityCheck.Matches(visible.Select(c => (c.Type.ToString(), c.Name)),
-            command.Marker, command.Expired, unique: windows.Length > 1);
-        // Never bootstrap a sign-in from a hidden or unrelated window. Only
-        // re-read the previously proven direct owner, before and after each step.
-        var direct = matched;
-        if (!matched && !opening && ownerConfirmed && windows.Length == 1 &&
-            verifiedOwner is Candidate owner && owner != current &&
-            !visible.Any(c => c.Name.Contains(command.Marker, StringComparison.Ordinal)) &&
-            !IdentityCheck.Expired(visible.Select(c => c.Name), command.Expired))
+        string Evidence(IEnumerable<Item> fields) =>
+            IdentityCheck.Evidence(fields.Select(c => (c.Type.ToString(), c.Name)), command.Marker, command.Expired);
+        identityPath = null;
+        var reason = Evidence(visible);
+        bool direct = reason == "matched";
+        if (reason == "missing" && !opening && ownerConfirmed &&
+            verifiedOwner is Candidate owner && owner != current)
         {
             try
             {
-                App.VerifyModal(owner, current);
-                var ownerView = ResolveOwned(owner);
-                matched = IdentityCheck.Matches(Visible(ownerView).Select(c => (c.Type.ToString(), c.Name)),
-                    command.Marker, command.Expired, unique: true);
-                App.VerifyModal(owner, current);
+                var via = App.VerifyOwner(owner, current, selectedGroup);
+                var intermediate = via is Candidate link ? Evidence(Visible(ResolveOwned(link))) : "missing";
+                var root = Evidence(Visible(ResolveOwned(owner)));
+                if (App.VerifyOwner(owner, current, selectedGroup) != via)
+                    throw new OwnerFailure("ownerChanged");
+                reason = IdentityCheck.FromOwner(root, intermediate, via.HasValue);
+                if (reason is "ownerMatched" or "chainMatched") identityPath = (owner, current, via);
             }
-            catch (WindowChanged) { matched = false; }
+            catch (OwnerFailure failure) { reason = failure.Reason; }
         }
+        bool matched = direct || reason is "ownerMatched" or "chainMatched";
         ValidateSet(App.Candidates(), current);
         if (direct)
         {
@@ -323,7 +328,7 @@ sealed class DesktopAgent : IDisposable
             opening = false;
         }
         return new(true, Matched: matched, WindowToken: current.Cookie.ToString(),
-            Partial: partial, Truncated: visible.Length > 200, Selected: windows.Length > 1);
+            Partial: partial, Truncated: visible.Length > 200, Selected: windows.Length > 1, IdentityReason: reason);
     }
 
     private Response Snapshot(bool pinned)
@@ -467,13 +472,18 @@ sealed class DesktopAgent : IDisposable
             if (button.ControlType != ControlType.Button || !button.Patterns.Invoke.IsSupported)
                 throw new Refusal("Submit requires an enabled, invokable button.");
             App.VerifyTarget(owner, selectedGroup);
-            Activate(button, settle: false);
+            try { Activate(button, settle: false); }
+            catch (UnknownActivation)
+            {
+                // A blocking WinForms modal can outlive the message timeout.
+                // Only observe the requested result. Never invoke again.
+            }
         }
         // Start observation within five seconds. A slow traversal can finish
         // later and earn one confirmation pass. Bound the entire operation
         // below the 25 s protocol timeout. Never submit the command a second time.
         var budget = new ConfirmationBudget(started, Elapsed);
-        Candidate? seen = null;
+        (Candidate Window, Candidate? Via)? seen = null;
         while (budget.CanStart(Elapsed, seen != null))
         {
             await Task.Delay(150);
@@ -487,24 +497,28 @@ sealed class DesktopAgent : IDisposable
             if (CheckDestination(owner) != current) throw new WindowChanged();
             if (visible && seen == current && budget.WithinLimit(Elapsed))
                 return new(true, Matched: true, ScanMs: budget.ScanMs, Scans: budget.Scans,
-                    Selected: selectedGroup.Length > 1, WindowToken: current.Cookie.ToString());
+                    Selected: selectedGroup.Length > 1, WindowToken: current.Window.Cookie.ToString());
             seen = visible ? current : null;
         }
         throw new Refusal($"Result not confirmed. Outcome unknown. {budget.Scans} scans took {budget.ScanMs} ms. Inspect before retrying.");
     }
 
-    private Candidate CheckDestination(Candidate owner)
+    private (Candidate Window, Candidate? Via) CheckDestination(Candidate owner)
     {
         var windows = App.Candidates();
-        if (selectedGroup.Length == 0 && windows.Length == 1 && windows[0] != owner)
+        if (windows.Length == 1 && windows[0] != owner)
         {
-            App.VerifyModal(owner, windows[0]);
+            var via = App.VerifyOwner(owner, windows[0], []);
+            // An owned modal disables the modeless group. Discard its old
+            // approval. Resuming in multiple windows requires a fresh choice.
+            chosen = null;
+            selectedGroup = [];
             pin = windows[0];
-            return windows[0];
+            return (windows[0], via);
         }
         ValidateSet(windows, owner);
         pin = owner;
-        return owner;
+        return (owner, null);
     }
 
     private Response Activate(AutomationElement element, bool settle = true)
@@ -611,6 +625,7 @@ sealed class DesktopAgent : IDisposable
         selectedGroup = offered = windowOffer = [];
         verifiedOwner = null;
         ownerConfirmed = false;
+        identityPath = null;
         if (instance == null) return;
         lastCount = instance.Count;
         Cleanup = "unverified";
@@ -636,4 +651,4 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
-    bool Selected = false, long? ScanMs = null, int? Scans = null);
+    bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null);

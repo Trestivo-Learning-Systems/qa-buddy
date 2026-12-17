@@ -9,6 +9,7 @@ import { join, resolve, sep } from 'node:path';
 import { matchTemplate, ocrText } from './visual.mjs';
 import {
   AuthenticationRequired,
+  windowsIdentityMessage,
   captureInteractive,
   prepareAuthentication,
   restoreSessionStorage,
@@ -180,6 +181,9 @@ function validWindowsResponse(op, response, selectedWindow) {
   if (op === 'contains') return typeof response.matched === 'boolean';
   if (op === 'shortcut' || op === 'submit') return response.matched === true && approved;
   if (op === 'identity') return typeof response.matched === 'boolean' && approved &&
+      (response.identityReason == null || (response.matched
+        ? ['matched', 'ownerMatched', 'chainMatched'].includes(response.identityReason)
+        : !!windowsIdentityMessage(response.identityReason))) &&
       typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (response.pending === true)
     return (
@@ -627,8 +631,17 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
       (view.truncated ? ' including controls beyond the first 200' : '');
     return view;
   };
+  let lastIdentityReason;
   const requireMatch = (view) => {
-    if (view.matched !== true) throw new AuthenticationRequired();
+    const detail = windowsIdentityMessage(view.identityReason);
+    if (view.matched === true && !detail) {
+      lastIdentityReason = undefined;
+      return;
+    }
+    lastIdentityReason = detail ? view.identityReason : undefined;
+    const error = new AuthenticationRequired(detail);
+    if (detail) error.identityReason = lastIdentityReason;
+    throw error;
   };
   try {
     if (wait && (!/^\d+$/.test(wait) || Number(wait) < 1000 || Number(wait) > 180000))
@@ -643,6 +656,10 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
     else if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
     const closed = await agent.close().catch(() => null);
+    if (wait && error.authRequired && lastIdentityReason) {
+      error.identityReason = lastIdentityReason;
+      error.message += ' ' + windowsIdentityMessage(lastIdentityReason);
+    }
     if (wait && error.authRequired)
       console.warn('Windows sign-in stopped. ' + coverage +
         '. Check native focus and the exact visible UI Automation label. Cleanup ' + (closed?.cleanup || 'unverified') + '.');

@@ -31,7 +31,7 @@ Use only the actual shortcut and identifiers for your disposable application.
   see Results loaded
 
 Shortcut and submit require a newly visible result in the approved window
-or its directly owned modal. Two matching scans confirm success. A slow
+or a verified modal. Two matching scans confirm success. A slow
 scan started within five seconds can finish and get a confirmation pass.
 Activate-fill respects the Windows uppercase-only style. Ordinary fill
 remains available. Never repeat an uncertain submission without inspecting.
@@ -40,8 +40,11 @@ If a command opens a second enabled window, go to Desktop and choose
 Choose window. Focus the intended window on the Windows desktop, refresh
 the list and select its in-front number within 60 seconds. A changed set
 requires a new selection. The runner checks ownership and focus again.
-A signed-in session also requires the identity on the chosen window.
-A sole modal can use a newly verified label on its disabled direct owner.
+If the label is missing on a second form, the original must be its direct
+owner and these two must be the only eligible windows. A sole modal may
+have one intermediate owner. All modal owners must be visible and disabled.
+The helper checks process, thread, ownership and the original identity
+again. Share only the failure category, never account labels or URLs.
 Window choices are supervised and do not become automatic replay steps.
 
 Optional Microsoft sign-in in the Windows default browser
@@ -58,7 +61,7 @@ Optional Microsoft sign-in in the Windows default browser
      Temporary Add-on and select signin\firefox\manifest.json. Allow site
      access for the Microsoft sign-in host used by your app. Reload after
      a browser restart. When upgrading, reload the extension from the new
-     folder and check that its version is 1.2.1 or later.
+     folder and check that its version is 1.2.2 or later.
    Use the files from this verified ZIP. Follow browser policy. If add-ons
    are blocked, complete the entire sign-in by hand.
 3. Before each launch open QA Buddy Windows sign-in in the browser toolbar.

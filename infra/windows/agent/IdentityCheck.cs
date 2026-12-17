@@ -2,23 +2,31 @@
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
 {
-    public static bool Expired(IEnumerable<string> labels, string? expired) =>
-        !string.IsNullOrWhiteSpace(expired) && labels.Any(s => s.Contains(expired, StringComparison.Ordinal));
-
-    public static bool Matches(IEnumerable<(string Type, string Name)> visible, string expected, string? expired,
-        bool unique = false)
+    public static string FromOwner(string owner, string intermediate, bool viaIntermediate)
     {
-        if (string.IsNullOrWhiteSpace(expected)) return false;
+        if (intermediate == "expired" || owner == "expired") return "ownerExpired";
+        if (intermediate == "ambiguous" || owner == "ambiguous") return "ownerAmbiguous";
+        if (owner != "matched") return "ownerMissing";
+        return viaIntermediate ? "chainMatched" : "ownerMatched";
+    }
+
+    public static string Evidence(IEnumerable<(string Type, string Name)> visible, string expected, string? expired)
+    {
+        if (string.IsNullOrWhiteSpace(expected)) return "missing";
         int count = 0;
+        bool conflicting = false;
         foreach (var (type, name) in visible)
         {
             if (!string.IsNullOrWhiteSpace(expired) && name.Contains(expired, StringComparison.Ordinal))
-                return false;
-            // An editable value, selection or an arbitrary top-level title cannot prove identity.
+                return "expired";
             if (type is "Text" or "Button" or "MenuItem" or "Hyperlink" or "StatusBar")
+            {
                 if (name.Trim().Equals(expected.Trim(), StringComparison.Ordinal)) count++;
+                else if (name.Contains(expected, StringComparison.Ordinal)) conflicting = true;
+            }
         }
-        return unique ? count == 1 : count > 0;
+        if (count > 1 || conflicting) return "ambiguous";
+        return count == 1 ? "matched" : "missing";
     }
 }
 

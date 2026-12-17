@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AuthenticationRequired } from './auth.mjs';
+import { AuthenticationRequired, windowsIdentityMessage } from './auth.mjs';
 import { waitForWindowsIdentity } from './engine.mjs';
+
+test('only fixed identity diagnostic codes can reach a protected session', () => {
+  for (const code of [
+    'expired',
+    'missing',
+    'ambiguous',
+    'ownerMissing',
+    'ownerExpired',
+    'ownerThread',
+    'ownerProcess',
+    'ownerState',
+    'ownerChanged',
+    'ownerLink',
+  ])
+    assert(windowsIdentityMessage(code));
+  for (const raw of ['PRIVATE user', 'constructor', '__proto__', 'https://example.test', null])
+    assert.equal(windowsIdentityMessage(raw), undefined);
+});
 
 test('a browser handoff loses focus and invalidates the earlier window marker', async () => {
   const windows = ['1', null, '2', 'gone', 'rebuilding', '3', '3', '3', '3'];

@@ -113,19 +113,22 @@ internal static class Program
                 next.Activate();
             };
         }
-        if (Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window")
+        if (Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window"
+            or "owned-modeless" or "unowned-modeless" or "intermediate-modal" or "expired-intermediate")
         {
             status.Text = "Verified operator";
-            if (Mode == "two-window")
+            if (Mode is "two-window" or "owned-modeless" or "unowned-modeless")
             {
                 form.KeyPreview = true;
                 form.KeyDown += (_, e) => {
                     if (e.KeyCode != Keys.F8) return;
                     Record("F");
                     var other = new Form { Text = Title, Name = "Destination" };
-                    other.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
+                    if (Mode == "two-window")
+                        other.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
                     other.Controls.Add(new Button { Text = "Panel", Name = "OrdersPanel", Top = 60 });
-                    other.Show();
+                    if (Mode == "owned-modeless") other.Show(form);
+                    else other.Show();
                     other.Activate();
                 };
             }
@@ -142,7 +145,17 @@ internal static class Program
                     modal.Controls.Add(add);
                     if (Mode == "expired-modal")
                         modal.Controls.Add(new Label { Text = "Session expired", Top = 90, AutoSize = true });
-                    modal.ShowDialog(form);
+                    if (Mode is "intermediate-modal" or "expired-intermediate")
+                    {
+                        using var intermediate = new Form { Text = Title, Name = "Intermediate" };
+                        intermediate.Controls.Add(new Label {
+                            Text = Mode == "expired-intermediate" ? "Session expired" : "Search",
+                            AutoSize = true
+                        });
+                        intermediate.Show(form);
+                        modal.ShowDialog(intermediate);
+                    }
+                    else modal.ShowDialog(form);
                 };
             }
         }

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
 import { checkStep, assertion } from '../runner/steps.mjs';
+import { windowsIdentityMessage } from '../runner/auth.mjs';
 import { requireValid } from './http.mjs';
 
 import { showChallenge, clearChallenge, rememberChallenge, promptText, promptKind } from './mfa.mjs';
@@ -231,7 +232,12 @@ export function selectedProfiles(target, profiles = []) {
 export function factors(target, profiles = []) {
   return (lookup(target).public.profiles || []).filter((p) => p.mfa && profiles.includes(p.id));
 }
-export function authError(profile, challenge) {
+export function authError(profile, challenge, identityReason) {
+  const reason = windowsIdentityMessage(identityReason);
+  if (reason)
+    return Object.assign(Error('Windows authentication required. ' + reason), {
+      authRequired: true, status: 409, profile, identityReason,
+    });
   return Object.assign(
     Error(
       challenge
@@ -256,7 +262,7 @@ async function remote(app, options) {
     const result = await response.json();
     if (result.challenge) options.onChallenge?.(promptKind(result.challenge));
     if (result.authRequired)
-      throw authError(options.profile, result.challenge && promptKind(result.challenge));
+      throw authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason);
     if (!response.ok && app.kind === 'windows' && result.focusRequired === true)
       throw Object.assign(Error(result.error || 'Focus the approved window.'), {
         focusRequired: true,
@@ -341,7 +347,7 @@ export async function session(
     } catch (e) {
       if (e.challenge) onChallenge(e.challenge);
       await saved;
-      if (e.authRequired) throw authError(profile, detected || info?.challenge);
+      if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason);
       throw e;
     }
   }
@@ -398,7 +404,7 @@ export async function session(
     active.delete(slot);
     clearChallenge();
     await saved;
-    if (e.authRequired) throw authError(profile, detected || info?.challenge);
+    if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason);
     if (profile)
       throw Object.assign(
         Error('Cannot open the protected application. Check the target, runner and profile configuration.'),

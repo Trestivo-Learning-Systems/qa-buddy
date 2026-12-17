@@ -4,6 +4,25 @@ import { resolve } from 'node:path';
 
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const secretPattern = /^PACK_AUTH_[A-Z0-9_]+$/;
+// Only these locally defined categories can cross the protected session
+// boundary. Never show raw provider text, identity labels or window titles.
+const identityFailures = new Map([
+  ['missing', 'The identity label is missing.'],
+  ['ambiguous', 'The identity label is ambiguous or conflicting.'],
+  ['expired', 'The current window shows an expired session.'],
+  ['ownerMissing', 'The verified owner no longer shows the identity label.'],
+  ['ownerAmbiguous', 'An owner has ambiguous or conflicting identity evidence.'],
+  ['ownerExpired', 'An owner shows an expired session.'],
+  ['ownerSet', 'The owned window set is ambiguous.'],
+  ['ownerThread', 'An owner is on a different UI thread.'],
+  ['ownerProcess', 'The owner process could not be confirmed.'],
+  ['ownerLink', 'The window is not linked to the verified owner.'],
+  ['ownerState', 'The owner enabled state differs from the expected window relationship.'],
+  ['ownerHidden', 'An owner is hidden or minimized.'],
+  ['ownerChanged', 'The original owner or intermediate window changed.'],
+]);
+export const windowsIdentityMessage = (reason) => identityFailures.get(reason);
+
 export class AuthenticationRequired extends Error {
   constructor(message = 'Authentication is required before this campaign can run.', challenge) {
     super(message);

@@ -168,18 +168,44 @@ sealed class OwnedDesktop : IDisposable
         Verify(owner);
     }
 
-    // The foreground modal must be the sole eligible window. Its previously
-    // verified, disabled owner must still exist with its original process cookie.
-    public void VerifyModal(Candidate owner, Candidate modal)
+    // Only follow an actual GW_OWNER link back to a previously verified
+    // window. A supervised modeless destination must be its direct child.
+    // A sole modal may have one disabled intermediate owner on the same UI thread.
+    public Candidate? VerifyOwner(Candidate owner, Candidate child, Candidate[] group)
     {
-        VerifyTarget(modal);
-        var thread = GetWindowThreadProcessId(owner.Handle, out var pid);
-        if (thread == 0 || pid != Pid || owner == modal ||
-            GetWindowThreadProcessId(modal.Handle, out _) != thread ||
-            GetProp(owner.Handle, property) != owner.Cookie || !IsWindowVisible(owner.Handle) ||
-            IsIconic(owner.Handle) || IsWindowEnabled(owner.Handle) ||
-            GetWindow(modal.Handle, 4 /* GW_OWNER */) != owner.Handle)
-            throw new WindowChanged();
+        VerifyTarget(child, group);
+        bool modal = group.Length == 0;
+        if (!modal && (group.Length != 2 || !group.Contains(owner)))
+            throw new OwnerFailure("ownerSet");
+        var thread = GetWindowThreadProcessId(child.Handle, out var childPid);
+        if (thread == 0 || childPid != Pid) throw new OwnerFailure("ownerProcess");
+        void VerifyLink(IntPtr handle)
+        {
+            uint ownerThread = GetWindowThreadProcessId(handle, out var pid);
+            if (ownerThread == 0 || pid != Pid) throw new OwnerFailure("ownerProcess");
+            if (ownerThread != thread) throw new OwnerFailure("ownerThread");
+            if (!IsWindowVisible(handle) || IsIconic(handle)) throw new OwnerFailure("ownerHidden");
+            if (IsWindowEnabled(handle) == modal) throw new OwnerFailure("ownerState");
+        }
+
+        if (owner == child || GetProp(owner.Handle, property) != owner.Cookie)
+            throw new OwnerFailure("ownerChanged");
+        VerifyLink(owner.Handle);
+        var parent = GetWindow(child.Handle, 4 /* GW_OWNER */);
+        if (parent == owner.Handle) return null;
+        if (!modal || parent == IntPtr.Zero || parent == child.Handle)
+            throw new OwnerFailure("ownerLink");
+        VerifyLink(parent);
+        if (GetWindow(parent, 4) != owner.Handle) throw new OwnerFailure("ownerLink");
+        // A short-lived intermediate form may already have been disabled
+        // before the first enumeration. Bind it before reading its tree.
+        var cookie = GetProp(parent, property);
+        if (cookie == IntPtr.Zero)
+        {
+            cookie = new IntPtr(++sequence);
+            if (!SetProp(parent, property, cookie)) throw new OwnerFailure("ownerChanged");
+        }
+        return new Candidate(parent, cookie);
     }
 
     public bool UppercaseEdit(Candidate owner, IntPtr handle)
@@ -345,4 +371,8 @@ sealed class OwnedDesktop : IDisposable
 class Refusal(string reason) : Exception(reason);
 sealed class WindowSetChanged() : Refusal("Window set changed. Use supervised window selection and take a fresh snapshot. Inspect any pending result before retrying.");
 sealed class WindowChanged() : Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
+sealed class OwnerFailure(string reason) : Refusal("Windows owner verification failed (" + reason + "). Inspect before retrying.")
+{
+    public string Reason { get; } = reason;
+}
 sealed class UnknownActivation() : Refusal("Windows activation outcome unknown. Inspect the result before retrying.");

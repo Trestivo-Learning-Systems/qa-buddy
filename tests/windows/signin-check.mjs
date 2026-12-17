@@ -170,6 +170,33 @@ try {
   await check(external, '<a href="#">' + alternate + '</a>' + other);
   await diagnostics('nested controls');
   await check(external, '<div role="button" aria-label="wrong-' + account + '">Other</div>' + other);
+  const wrapped = (heading, extra = '') =>
+    '</main><section>' +
+    heading +
+    '<div><div>' +
+    alternate +
+    '</div></div>' +
+    extra +
+    '<div>' +
+    other +
+    '</div></section><main>';
+  const pickerHeading = '<h1>Pick an account</h1>';
+  await check(external, wrapped('<h1>Manage accounts</h1>'));
+  await check(external, wrapped('<h1 hidden>Pick an account</h1>'));
+  await check(external, wrapped(pickerHeading, '<h2>Other options</h2>'));
+  await check(external, wrapped(pickerHeading, '<input type="password">'));
+  await diagnostics('Challenge');
+  await check(external, wrapped(pickerHeading, tile(account)));
+  await diagnostics('Multiple matching');
+  await check(external, wrapped(pickerHeading), ['Test identity']);
+  await check(external, wrapped(pickerHeading));
+  await arm(host);
+  await check(external, wrapped(pickerHeading).replace(other, '<a href="#">Use another account</a>'), [
+    'Test identity',
+  ]);
+  await arm(host + '/' + tenantId);
+  await check(byId, wrapped('<div role="heading">Choose an account</div>'), ['Test identity']);
+  await arm(host);
   const byLabel = '<button type="button" aria-labelledby="identity">Choose</button>' + other;
   await check(
     external,

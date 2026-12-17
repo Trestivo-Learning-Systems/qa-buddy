@@ -66,6 +66,7 @@ require('node:readline')
             selected,
             windowToken: selected ? '2' : '1',
             matched: marker === 'Verified operator' && (!selected || mode === 'multi'),
+            identityReason: !selected ? 'matched' : mode === 'multi' ? 'ownerMatched' : 'ownerThread',
           });
       } else if (mode === 'handoff' && screen === 'b' && !paused) {
         paused = true;
