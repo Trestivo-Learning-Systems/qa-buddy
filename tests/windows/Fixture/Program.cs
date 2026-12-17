@@ -3,13 +3,15 @@ internal static class Program
     const string Title = "QA sample";
     static readonly string Mode = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_MODE") ?? "main";
 
+    static void Record(string action)
+    {
+        var path = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_ACTIONS");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, action);
+    }
+
     static void CountActions(Control control)
     {
-        if (control is Button)
-            control.Click += (_, _) => {
-                var path = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_ACTIONS");
-                if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, "1");
-            };
+        if (control is Button) control.Click += (_, _) => Record("1");
         foreach (Control child in control.Controls) CountActions(child);
     }
 
@@ -39,8 +41,21 @@ internal static class Program
         var status = new Label { Name = "Status", Text = Mode == "decoy" ? "decoy" : "Ready", AutoSize = true };
         var primary = new Button { Name = "Primary", Text = "Open" };
         var details = new Button { Name = "Details", Text = "Details" };
+        bool placeholder = Mode == "custom";
+        var results = new Label { Name = "ResultsPanel", Text = "Results loaded", Visible = false, AutoSize = true };
+        if (placeholder)
+        {
+            search.Text = "Type here";
+            search.MouseDown += (_, _) => { placeholder = false; Record("M"); };
+            search.KeyPress += (_, _) => placeholder = false;
+        }
         primary.Click += (_, _) => {
             if (Mode == "uncertain") Thread.Sleep(1800);
+            if (Mode == "custom")
+            {
+                if (!placeholder && search.Text == "QA123") results.Visible = true;
+                return;
+            }
             status.Text = "Matched " + search.Text;
         };
         details.Click += (_, _) => ShowDialog(form);
@@ -54,7 +69,7 @@ internal static class Program
             status
         });
         CountActions(form);
-        if (Mode == "crowded")
+        if (Mode is "crowded" or "custom")
         {
             // Put the identity beyond the 200-control display inventory.
             form.Width = 730;
@@ -70,6 +85,33 @@ internal static class Program
             status.Text = "Verified operator";
             status.Location = new Point(165, 500);
             form.Controls.Add(status);
+        }
+        if (Mode is "custom" or "watcher")
+        {
+            var group = new GroupBox { Name = "OrdersGroup", Text = "Custom menu", Left = 470, Top = 484, Width = 203, Height = 55 };
+            var label = new Label { Name = "OrdersLabel", Text = "Open orders", Top = 22, Left = 5, AutoSize = true };
+            var orders = new Label { Name = "OrdersPanel", Text = "Orders opened", AutoSize = true, Visible = false };
+            group.Controls.Add(label);
+            form.Controls.Add(group);
+            panel.Controls.AddRange(new Control[] { orders, results });
+            label.Click += (_, _) => { Record("L"); orders.Visible = true; };
+            form.KeyPreview = true;
+            form.KeyDown += (_, e) => {
+                if (e.KeyCode == Keys.F8) { Record("F"); orders.Visible = true; }
+            };
+            if (Mode == "watcher") form.Shown += (_, _) =>
+                File.WriteAllText(Environment.GetEnvironmentVariable("QA_BUDDY_WATCHER_READY")!, "ready");
+        }
+        if (Mode is "replaced" or "extra")
+        {
+            primary.Click += (_, _) => {
+                var next = new Form { Text = Title, Name = "Replacement", KeyPreview = true };
+                next.Controls.Add(new Button { Text = "Next", Name = "Next" });
+                next.KeyDown += (_, _) => Record("X");
+                if (Mode == "replaced") form.Hide();
+                next.Show();
+                next.Activate();
+            };
         }
         if (Mode is "handoff" or "wrong-account")
         {

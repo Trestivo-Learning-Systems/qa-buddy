@@ -76,6 +76,21 @@ click-image save | ocr Saved
 
 Windows learning omits automatic screenshots, and Windows failures omit shared PNGs. On an explicit visual check, the agent asks the pinned window to render itself. Some applications cannot supply that image. A Windows image click requires exactly one enabled accessible button under the match. No coordinate or keyboard fallback is sent. For other surfaces, screenshots cover the app window or browser viewport and failed steps attempt a PNG capture under data/evidence on the API host. The journal and run details link to the image. Trackers and webhooks receive failure text and references, not PNG bytes. Remove old images separately from database backups; screenshots can include sensitive content. Only use trusted local accounts and sandbox data.
 
+## Windows controls and verified transitions
+
+In **Desktop → Inspect a Windows control**, enter an exact visible name or `@id:AutomationId`. This read-only check reports the enabled state, control type and UI Automation patterns, even if the first 200 controls omit the target. It uses the pinned foreground window. Ambiguous names, password fields and controls in another process are unavailable. Seeing a label does not mean it can be invoked. For an ordinary button use `click`. For a custom label with no activation pattern, check the application's documented shortcut.
+
+The following is a synthetic example. Replace all selectors and the key with those for the approved test app.
+
+```text
+shortcut F8 -> @id:OrdersPanel | activate-fill @id:SearchInput = QA123 | submit @id:SearchButton -> @id:ResultsPanel | see Results loaded
+```
+
+- `shortcut` accepts a single F1 through F12 key. It addresses the focused control in the one approved foreground window. No modifier combinations, global keystrokes or inferred shortcuts are used.
+- `activate-fill` first clicks an unobscured, writable WinForms text edit and then checks that the value was retained. Use it for placeholder behavior that ordinary `fill` cannot trigger. Use synthetic values only.
+- `submit` invokes one enabled button. Both `submit` and `shortcut` require the target after `->` to be absent initially and then uniquely visible in the same window on two consecutive checks within five seconds. Use a panel ID or a new label. Finish the scenario with an independent assertion on the result. A separate dialog or a panel that is already visible needs its own reviewed workflow.
+- An uncertain outcome stops the step. Review the actual state before refreshing or restarting. No automatic retry is made. A fresh campaign could repeat earlier steps, so reset the fixture first.
+
 ## Remote runner or dedicated VM
 
 **Portable runners.** In **Connections → Downloads**, choose Windows x64 or Apple silicon macOS. Verify the checksum, extract the whole folder and follow README.txt. Use [Remote runners](pairing.md) to register the application, generate a code and verify the connection. Windows defaults to UIA3. Choose UIA2 for a legacy client. Keep the test desktop unlocked. See [dialog discovery, Stop and review](learning.md#windows-opening-windows-and-review).

@@ -91,15 +91,37 @@ sealed class DesktopAgent : IDisposable
             case "identity": return Identity(command);
             case "snapshot": return Snapshot(false);
             case "inspect": return Snapshot(true);
+            case "lookup": return Lookup(command.Name);
+            case "contains":
+                if (string.IsNullOrWhiteSpace(command.Name)) throw new Refusal("Expected visible text.");
+                var match = Visible(Resolve(CheckPin())).Any(c => c.Name.Contains(command.Name, StringComparison.Ordinal));
+                CheckPin();
+                return new(true, Matched: match);
+            case "shortcut":
+            case "submit": return await Transition(command);
             case "click": return Activate(FindNamed(command.Name));
+            case "activate-fill":
             case "fill":
                 if (command.Value == null) throw new Refusal("Fill requires a value.");
                 var field = FindNamed(command.Name);
                 if (!field.Patterns.Value.IsSupported || field.Properties.IsPassword.ValueOrDefault)
                     throw new Refusal("No safe value operation is available.");
+                if (command.Op == "activate-fill")
+                {
+                    var handle = field.Properties.NativeWindowHandle.ValueOrDefault;
+                    if (field.ControlType != ControlType.Edit || field.Patterns.Value.Pattern.IsReadOnly)
+                        throw new Refusal("Activate-fill requires a writable edit.");
+                    App.ActivateEdit(CheckPin(), handle);
+                    field = FindNamed(command.Name);
+                    if (field.Properties.NativeWindowHandle.ValueOrDefault != handle || field.ControlType != ControlType.Edit ||
+                        field.Properties.IsPassword.ValueOrDefault || !field.Patterns.Value.IsSupported)
+                        throw new Refusal("Edit changed before filling. Inspect the result.");
+                }
                 var value = field.Patterns.Value.Pattern;
                 CheckPin();
                 value.SetValue(command.Value);
+                if (command.Op == "activate-fill" && value.Value != command.Value)
+                    throw new Refusal("Edit did not retain the requested value. Inspect before retrying.");
                 return new(true);
             case "screenshot":
                 App.Print(CheckPin(), RequireAllowedScreenshot(command.Path));
@@ -116,7 +138,7 @@ sealed class DesktopAgent : IDisposable
     {
         var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
         if (error is not Refusal) pin = null;
-        if (op is "screenshot" or "point" || error is UnknownActivation) pin = null;
+        if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
         return new(false, Error: reason, FocusRequired: error is WindowChanged);
@@ -302,21 +324,78 @@ sealed class DesktopAgent : IDisposable
         }
     }
 
-    private AutomationElement FindNamed(string? name)
+    private Item[] Matches(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) throw new Refusal("A visible control name is required.");
         var key = name.Trim();
-        var matches = Visible(Resolve(CheckPin()))
+        return Visible(Resolve(CheckPin()))
             .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
                 ? c.Id.Length > 0 && c.Id == key[4..] : c.Name == key)
-            .Select(c => c.Element).Take(2).ToArray();
+            .Take(2).ToArray();
+    }
+
+    private Item Unique(string? name)
+    {
+        var matches = Matches(name);
         return matches.Length switch
         {
-            1 when matches[0].Properties.IsEnabled.ValueOrDefault => matches[0],
-            1 => throw new Refusal("That control is disabled."),
+            1 => matches[0],
             0 => throw new Refusal("No visible control with that exact name was found. Use snapshot first."),
             _ => throw new Refusal("More than one control matched. Use a unique AutomationId."),
         };
+    }
+
+    private AutomationElement FindNamed(string? name)
+    {
+        var element = Unique(name).Element;
+        if (!element.Properties.IsEnabled.ValueOrDefault) throw new Refusal("That control is disabled.");
+        return element;
+    }
+
+    private Response Lookup(string? name)
+    {
+        var item = Unique(name);
+        var patterns = item.Element.GetSupportedPatterns().Select(p => p.Name).Distinct().Order().ToArray();
+        var info = new LookupResult(item.Type.ToString(), item.Element.Properties.IsEnabled.ValueOrDefault, patterns);
+        CheckPin();
+        return new(true, Detail: info);
+    }
+
+    private async Task<Response> Transition(Command command)
+    {
+        var owner = CheckPin();
+        App.VerifySole(owner);
+        if (Matches(command.Expected).Length != 0)
+            throw new Refusal("Expected result is already visible. No action sent.");
+        if (command.Op == "shortcut")
+        {
+            if (command.Name == null || !Regex.IsMatch(command.Name, @"\AF(?:[1-9]|1[0-2])\z"))
+                throw new Refusal("Use a single function key F1 through F12.");
+            App.Shortcut(owner, int.Parse(command.Name[1..]));
+        }
+        else
+        {
+            var button = FindNamed(command.Name);
+            if (button.ControlType != ControlType.Button || !button.Patterns.Invoke.IsSupported)
+                throw new Refusal("Submit requires an enabled, invokable button.");
+            App.VerifySole(owner);
+            Activate(button);
+        }
+        // Only repeat observation. Never repeat an input, even on timeout.
+        var deadline = Elapsed + 5000;
+        bool seen = false;
+        while (Elapsed < deadline)
+        {
+            await Task.Delay(150);
+            App.VerifySole(owner);
+            var results = Matches(command.Expected);
+            if (results.Length > 1) throw new Refusal("Result is ambiguous. Inspect before retrying.");
+            bool visible = results.Length == 1 && results[0].Type != ControlType.Edit;
+            App.VerifySole(owner);
+            if (visible && seen && Elapsed <= deadline) return new(true, Matched: true);
+            seen = visible;
+        }
+        throw new Refusal("Result did not appear. Outcome unknown. Inspect the window before retrying.");
     }
 
     private Response Activate(AutomationElement element)
@@ -437,11 +516,12 @@ sealed class DesktopAgent : IDisposable
 
 sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend,
     int? RequestId = null, bool Poll = false, int? Choice = null,
-    string? Marker = null, string? Expired = null, bool Pinned = false);
+    string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null);
+sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns);
 sealed record Choice(int Number, bool Active);
 sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth);
 sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
-    bool? Matched = null, bool FocusRequired = false);
+    bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null);

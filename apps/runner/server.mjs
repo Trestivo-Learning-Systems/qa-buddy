@@ -89,6 +89,10 @@ async function dispatch({
     case 'inspect':
       requireValid(app.kind === 'windows', 'Unsupported native probe.');
       return session.snapshot(true);
+    case 'lookup':
+      requireValid(app.kind === 'windows' && session.lookup && typeof step === 'string' &&
+        step.trim() && step.length <= 240 && !/[\0\r\n|]/.test(step), 'Enter an exact Windows control name or @id.');
+      return session.lookup(step.trim());
     case 'snapshot':
       return session.snapshot();
     case 'step':

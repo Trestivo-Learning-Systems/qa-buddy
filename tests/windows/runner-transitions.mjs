@@ -1,5 +1,7 @@
 // Run on an unlocked test desktop with the published helper and disposable fixture.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -42,6 +44,39 @@ async function check(backend, mode) {
   }
   const session = await openSession(app, auth ? { profile: 'operator' } : {});
   try {
+    if (mode === 'replaced' || mode === 'extra') {
+      await session.step('click @id:Primary');
+      await assert.rejects(
+        session.step('shortcut F8 -> @id:OrdersPanel'),
+        /fresh snapshot|Window set changed|unchanged/,
+      );
+      await delay(250);
+      assert.equal(await readFile(actions, 'utf8'), '1');
+      return;
+    }
+    if (mode === 'custom') {
+      const view = await session.snapshot();
+      assert(view.truncated && !view.controls.some((c) => c.automationId === 'OrdersGroup'));
+      assert((await session.lookup('@id:OrdersGroup')).enabled);
+      assert(Array.isArray((await session.lookup('Open orders')).patterns));
+      assert((await session.lookup('@id:Primary')).patterns.some((p) => /invoke/i.test(p)));
+      await assert.rejects(session.lookup('Open'), /More than one/);
+      await assert.rejects(session.lookup('Secret field'), /No visible control/);
+      await session.step('available @id:OrdersGroup');
+      await session.step('shortcut F8 -> @id:OrdersPanel');
+      await session.step('see Orders opened');
+      await session.step('fill @id:SearchInput = QA123');
+      await assert.rejects(session.step('submit @id:Primary -> @id:ResultsPanel'), /Outcome unknown/);
+      await assert.rejects(session.step('submit @id:Primary -> @id:ResultsPanel'), /fresh snapshot/);
+      assert.equal(await readFile(actions, 'utf8'), 'F1');
+      await session.snapshot();
+      await session.step('activate-fill @id:SearchInput = QA123');
+      await session.step('submit @id:Primary -> @id:ResultsPanel');
+      await session.step('see Results loaded');
+      await assert.rejects(session.step('submit @id:Primary -> @id:ResultsPanel'), /already visible/);
+      assert.equal(await readFile(actions, 'utf8'), 'F1M1');
+      return;
+    }
     if (mode === 'uncertain') {
       await session.step('fill @id:SearchInput = once');
       await assert.rejects(session.step('click @id:Primary'), /outcome unknown/);
@@ -76,12 +111,36 @@ async function check(backend, mode) {
     assert.equal((await session.close()).cleanup, 'closed');
   }
 }
+const ready = join(scratch, 'ready');
+const watcherActions = join(scratch, 'watcher-actions');
+const watcher = spawn(path, [], {
+  env: {
+    ...process.env,
+    QA_BUDDY_FIXTURE_MODE: 'watcher',
+    QA_BUDDY_WATCHER_READY: ready,
+    QA_BUDDY_FIXTURE_ACTIONS: watcherActions,
+  },
+  stdio: 'ignore',
+});
 try {
+  for (let i = 0; i < 100 && !(await readFile(ready).catch(() => null)); i++) await delay(100);
+  assert.equal(await readFile(ready, 'utf8'), 'ready');
   for (const backend of ['uia3', 'uia2']) {
     const modes = process.argv.slice(3);
     for (const mode of modes.length
       ? modes
-      : ['modal', 'main', 'uncertain', 'handoff', 'wrong-account', 'crowded', 'ambiguous']) {
+      : [
+          'modal',
+          'main',
+          'uncertain',
+          'handoff',
+          'wrong-account',
+          'crowded',
+          'ambiguous',
+          'custom',
+          'replaced',
+          'extra',
+        ]) {
       try {
         await check(backend, mode);
         console.log('PASS', backend, mode);
@@ -91,6 +150,13 @@ try {
       }
     }
   }
+  assert.equal(watcher.exitCode, null);
+  await assert.rejects(readFile(watcherActions), { code: 'ENOENT' });
 } finally {
+  if (watcher.exitCode == null) {
+    const closed = once(watcher, 'exit');
+    watcher.kill();
+    await closed;
+  }
   await rm(scratch, { recursive: true, force: true });
 }

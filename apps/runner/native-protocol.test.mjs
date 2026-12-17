@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JsonLineAgent } from './engine.mjs';
+import { windowsAction, validStep } from './step-syntax.mjs';
 
 function helper(t, reply, options = { kind: 'windows', backend: 'uia2' }) {
   const code = `
@@ -68,6 +69,45 @@ test('Windows identity replies require one window, the requested backend and a b
     const reply = { backend: 'uia2', candidates: 1, matched: true, windowToken: '2', ...change };
     const agent = helper(t, 'send({...message,...' + JSON.stringify(reply) + '})');
     await assert.rejects(agent.call({ op: 'identity', marker: 'private' }), /Incomplete Windows response/);
+  }
+});
+
+test('Windows shortcut and submit need a target and a distinct result argument', () => {
+  for (const step of [
+    'shortcut F1 -> Orders',
+    'shortcut F12 -> @id:Panel',
+    'submit Search -> Results',
+    'activate-fill Search = QA123',
+  ]) {
+    assert(validStep(step, { kind: 'windows' }));
+    for (const kind of ['web', 'macos', 'electron']) assert(!validStep(step, { kind }));
+  }
+  for (const step of [
+    'shortcut F0 -> X',
+    'shortcut F13 -> X',
+    'shortcut Ctrl+F -> X',
+    'shortcut F2',
+    'shortcut F8 -> ',
+    'shortcut F2 -> @id:',
+    'submit @id:X',
+    'submit Open -> A -> B',
+    'activate-fill Password = value',
+    'activate-fill @id: = 0',
+    'activate-fill Search = a|b',
+  ]) {
+    assert(!validStep(step, { kind: 'windows' }), step);
+  }
+  assert.deepEqual(windowsAction('activate-fill Search = a = b'), {
+    op: 'activate-fill',
+    name: 'Search',
+    value: 'a = b',
+  });
+});
+
+test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
+  for (const op of ['shortcut', 'submit', 'lookup', 'contains']) {
+    const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');
+    await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
   }
 });
 

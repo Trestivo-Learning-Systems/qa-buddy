@@ -158,6 +158,69 @@ sealed class OwnedDesktop : IDisposable
             throw new WindowChanged();
     }
 
+    public void VerifySole(Candidate owner)
+    {
+        var windows = Candidates();
+        if (windows.Length != 1 || windows[0] != owner)
+            throw new Refusal("Expected one unchanged Windows application window. Inspect before retrying.");
+        Verify(owner);
+    }
+
+    // Address the verified WinForms control's message queue, never the global
+    // keyboard. WinForms processes command keys before dispatching a message.
+    private IntPtr FocusedTarget(Candidate owner)
+    {
+        VerifySole(owner);
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        uint thread = GetWindowThreadProcessId(owner.Handle, out var pid);
+        if (thread == 0 || pid != Pid || !GetGUIThreadInfo(thread, ref info) ||
+            info.Active != owner.Handle || info.Focus == IntPtr.Zero || info.MenuOwner != IntPtr.Zero ||
+            info.Capture != IntPtr.Zero || (info.Focus != owner.Handle && !IsChild(owner.Handle, info.Focus)) ||
+            GetWindowThreadProcessId(info.Focus, out pid) != thread || pid != Pid ||
+            !IsWindowEnabled(info.Focus) || !IsWindowVisible(info.Focus))
+            throw new Refusal("Focus an enabled control in the approved window first.");
+        Verify(owner);
+        return info.Focus;
+    }
+
+    public void Shortcut(Candidate owner, int number)
+    {
+        if (number is < 1 or > 12) throw new Refusal("Use a single function key F1 through F12.");
+        foreach (var key in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            if (GetAsyncKeyState(key) < 0) throw new Refusal("Release modifier keys before the shortcut.");
+        var target = FocusedTarget(owner);
+        int vk = 0x70 + number - 1;
+        int bits = 1 | ((int)MapVirtualKey((uint)vk, 0) << 16);
+        if (!PostMessage(target, 0x100, vk, bits)) throw new Refusal("Could not queue the function key.");
+        if (FocusedTarget(owner) != target || !PostMessage(target, 0x101, vk, bits | unchecked((int)0xC0000000)))
+            throw new UnknownActivation();
+    }
+
+    // Some legacy edits keep placeholder state until a click. Only opt-in
+    // activate-fill can send this pair to an unobscured WinForms edit HWND.
+    public void ActivateEdit(Candidate owner, IntPtr target)
+    {
+        var name = new StringBuilder(256);
+        if (target == IntPtr.Zero || GetClassName(target, name, name.Capacity) == 0 ||
+            !name.ToString().StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase) ||
+            !GetClientRect(target, out var rect) || rect.Right is <= 0 or > 32767 || rect.Bottom is <= 0 or > 32767)
+            throw new Refusal("Activate-fill requires an accessible WinForms edit.");
+        var point = new Point(rect.Right / 2, rect.Bottom / 2);
+        int coords = (point.Y << 16) | point.X;
+        if (!ClientToScreen(target, ref point)) throw new Refusal("Cannot locate the approved edit.");
+        foreach (uint message in new uint[] { 0x201, 0x202 })
+        {
+            VerifySole(owner);
+            GetWindowThreadProcessId(target, out var pid);
+            if (pid != Pid || !IsChild(owner.Handle, target) || !IsWindowEnabled(target) ||
+                !IsWindowVisible(target) || WindowFromPoint(point) != target || (GetWindowLong(target, -16) & 0x20) != 0)
+                throw new Refusal("Edit ownership, visibility or password state changed. Inspect before retrying.");
+            if (SendMessageTimeout(target, message, message == 0x201 ? 1 : 0, coords, 3, 800, out _) == IntPtr.Zero)
+                throw new UnknownActivation();
+        }
+        if (FocusedTarget(owner) != target) throw new Refusal("Edit did not receive focus. Nothing filled.");
+    }
+
     public void Print(Candidate candidate, string path)
     {
         Verify(candidate);
@@ -210,6 +273,20 @@ sealed class OwnedDesktop : IDisposable
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public int Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint type);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr h, ref Point point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
     private delegate bool EnumWindow(IntPtr handle, IntPtr param);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr param);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect rect);
@@ -242,4 +319,4 @@ sealed class OwnedDesktop : IDisposable
 
 class Refusal(string reason) : Exception(reason);
 sealed class WindowChanged() : Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
-sealed class UnknownActivation() : Refusal("Button activation outcome unknown. Inspect the result before retrying.");
+sealed class UnknownActivation() : Refusal("Windows activation outcome unknown. Inspect the result before retrying.");

@@ -292,6 +292,8 @@ Open **Guide** or press **?** to search the illustrated guide for the current sc
 
 For Windows clients that start with a dialog, use **Knowledge → Inspect opening window** on a disposable desktop. Keep the approved window in front. Review the control IDs, coverage gaps and changes before sharing. Upgrade the API, dashboard and complete runner ZIP together. See [Windows verification](tests/windows/README.md#interactive-legacy-client-check).
 
+For custom WinForms menus and placeholder fields, [inspect UI Automation patterns and verify the resulting panel](docs/desktop.md#windows-controls-and-verified-transitions). The Windows sign-in extension now includes **Local diagnostics** for stalled Microsoft account pickers.
+
 ## Desktop downloads
 
 For a remote Windows application, use **Connections → Downloads → Download Windows runner**. The portable x64 ZIP includes Node.js, the runner and a self-contained FlaUI agent. Check [the SHA-256](docs/components.md#check-the-archive), extract it on an unlocked Windows test desktop and open README.txt. No SDK, GitHub Actions registration or administrator installation is required on the test desktop. Follow [the pairing steps](docs/pairing.md) to generate a code and verify over outbound HTTPS or a tunnel. For a [self-signed test server](docs/central.md#self-signed-lab-certificate), **Open Dashboard** and **Start Runner** each offer a temporary exception after fingerprint confirmation. Windows uses **Start Runner.cmd** and Apple silicon Macs use **Start Runner.command**.

@@ -9,7 +9,7 @@ let mode,
 require('node:readline')
   .createInterface({ input: process.stdin })
   .on('line', (line) => {
-    const { requestId, op, path, poll, choice, name, backend: provider, marker } = JSON.parse(line);
+    const { requestId, op, path, poll, choice, name, backend: provider, marker, expected } = JSON.parse(line);
     if (op === 'launch') {
       mode = readFileSync(path, 'utf8');
       backend = provider;
@@ -17,7 +17,17 @@ require('node:readline')
     const reply = { op, requestId, ok: true, candidates: 1, backend, elapsedMs: 501 };
     if (op === 'close') reply.cleanup = mode === 'unclean' ? 'unverified' : 'closed';
     else if (op === 'launch' && poll) reply.pending = true;
-    else if (op === 'identity') {
+    else if (op === 'lookup') {
+      if (name === '@id:Open' || name === 'Outside' || name === '@id:Outside')
+        reply.detail = { controlType: 'Button', enabled: true, patterns: ['Invoke'] };
+      else Object.assign(reply, { ok: false, error: 'No unique visible control.' });
+    } else if (op === 'contains') reply.matched = name === 'Off-list text';
+    else if (op === 'shortcut' || op === 'submit') {
+      reply.matched =
+        expected === '@id:ResultsPanel' && (op === 'shortcut' ? name === 'F8' : name === '@id:SearchButton');
+    } else if (op === 'activate-fill') {
+      if (name !== '@id:SearchInput') Object.assign(reply, { ok: false, error: 'Wrong edit.' });
+    } else if (op === 'identity') {
       identityReads++;
       if (identityReads === 1) {
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
@@ -50,7 +60,7 @@ require('node:readline')
     } else if (op === 'inspect' && mode === 'corrupt') {
       return console.log('A PRIVATE startup diagnostic');
     } else if (op === 'click') {
-      if (name === '@id:Open') screen = 'b';
+      if (name === '@id:Open' || name === '@id:Outside') screen = 'b';
       else if (name === '@id:Cancel') screen = 'a';
       else Object.assign(reply, { ok: false, error: 'Unknown control' });
     } else if (op === 'screenshot') {
@@ -62,6 +72,7 @@ require('node:readline')
         text: 'PRIVATE field value',
         windowIdentity: screen.repeat(64),
         partial: mode === 'partial',
+        truncated: mode === 'crowded',
         windowToken: screen === 'a' ? '1' : '2',
         controls: [
           {

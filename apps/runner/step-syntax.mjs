@@ -1,7 +1,31 @@
 export const assertion = /^(available|see|absent|ocr|image|status|outcome) /;
+// Explicit Windows actions. No inferred shortcut, modifier, key sequence or
+// unverified submission. A transition must name the expected new control.
+export function windowsAction(step) {
+  if (typeof step !== 'string' || step.length > 250 || /[|\r\n\0]/.test(step)) return;
+  const split = step.indexOf(' ');
+  const op = step.slice(0, split);
+  const rest = step.slice(split + 1);
+  if (split <= 0) return;
+  if (op === 'activate-fill') {
+    if (!validStep('fill ' + rest)) return;
+    const index = rest.indexOf(' = ');
+    const name = rest.slice(0, index);
+    if (!name.trim() || name.trim() !== name || name === '@id:' || name.includes('=')) return;
+    return { op, name, value: rest.slice(index + 3) };
+  }
+  if (op !== 'shortcut' && op !== 'submit') return;
+  const targets = rest.split(' -> ');
+  if (targets.length !== 2 || targets.some((s) => !s.trim() || s.trim() !== s || s === '@id:')) return;
+  const [name, expected] = targets;
+  if (op === 'shortcut' && !/^F(?:[1-9]|1[0-2])$/.test(name)) return;
+  return { op, name, expected };
+}
 export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome or status.';
 export function validStep(step, app) {
+  if (typeof step === 'string' && /^(shortcut|submit|activate-fill) /.test(step))
+    return (!app || app.kind === 'windows') && !!windowsAction(step);
   if (typeof step === 'string' && step.startsWith('outcome ')) {
     const match =
       /^outcome ([A-Za-z0-9][A-Za-z0-9_.-]{0,79}) (?:[A-Za-z0-9][A-Za-z0-9_.-]{0,79}|\{\{caseId\}\})$/.exec(

@@ -41,6 +41,7 @@ test(
     const { pairing } = await import('./pairing.mjs');
     const { intelligence } = await import('./intelligence.mjs');
     const { record } = await import('./sessions.mjs');
+    const { learn, targets } = await import('./planner.mjs');
     const { db } = await import('./db.mjs');
     t.after(() => db.end());
     const agent = native ? resolve(root, agentPath) : join(folder, 'double.cjs');
@@ -89,6 +90,12 @@ test(
       try {
         await once(runner.stdout, 'data');
         await pairing('/api/pairing/finish', { code });
+        const draft = async (target, docs) =>
+          (await learn({ target, docs, agent: 'Local', mode: 'standard', source: 'docs' })).script;
+        const verified = 'submit @id:SearchButton -> @id:ResultsPanel | see Results loaded';
+        assert.equal(await draft(target, verified), verified);
+        assert.equal(await draft(target, 'Submit the form'), 'see Submit the form');
+        assert.equal(await draft(targets[0], 'submit Button -> Panel'), 'see submit Button -> Panel');
         const send = (action, details = {}) => intelligence({ target, action, ...details });
         const inspect = async (mode, discoveryId = randomUUID()) => {
           if (!native) await writeFile(path, mode);
@@ -153,6 +160,9 @@ test(
           record('start', { target, sandbox: true, learnPath: true, discoveryId: randomUUID() });
         await writeFile(path, 'handoff');
         const signedIn = await record('start', { target, profiles: ['sso'] });
+        assert.deepEqual((await record('lookup', { id: signedIn.id, name: '@id:Open' })).patterns, [
+          'Invoke',
+        ]);
         assert.equal(signedIn.image, null);
         assert.doesNotMatch(JSON.stringify(signedIn), /Verified operator/);
         const transition = await record('step', { id: signedIn.id, step: 'click @id:Open' });
@@ -176,6 +186,25 @@ test(
         assert.deepEqual(refreshed.steps, ['click @id:Open']);
         assert.equal(refreshed.controls[0].selector, '@id:Cancel');
         await record('stop', { id: focus.id });
+        await writeFile(path, 'crowded');
+        const busy = await start();
+        const inspectControl = (name) => record('lookup', { id: busy.id, name });
+        assert.deepEqual(await inspectControl('Outside'), {
+          controlType: 'Button',
+          enabled: true,
+          patterns: ['Invoke'],
+        });
+        await assert.rejects(inspectControl('Other'), /unique visible/);
+        const perform = (step) => record('step', { id: busy.id, step });
+        assert.deepEqual((await perform('snapshot')).steps, []);
+        await perform('available @id:Outside');
+        await perform('see Off-list text');
+        assert.equal((await perform('click @id:Outside')).controls[0].selector, '@id:Cancel');
+        await perform('shortcut F8 -> @id:ResultsPanel');
+        await perform('activate-fill @id:SearchInput = QA123');
+        await perform('submit @id:SearchButton -> @id:ResultsPanel');
+        await assert.rejects(perform('absent Off-list text'), /Text is present/);
+        await record('stop', { id: busy.id });
         await writeFile(path, 'noisy');
         const first = await start();
         assert.equal(first.image, null);

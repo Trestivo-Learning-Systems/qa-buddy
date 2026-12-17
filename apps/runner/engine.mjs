@@ -1,4 +1,5 @@
 import { decisionFor } from './decisions.mjs';
+import { windowsAction } from './step-syntax.mjs';
 import { resolveAction } from './healing.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
@@ -78,7 +79,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response) ||
-              ((response.controls || next.op === 'identity') && response.backend !== this.backend))
+              ((response.controls || ['identity', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
@@ -156,6 +157,14 @@ export class JsonLineAgent {
 
 function validWindowsResponse(op, response) {
   if (op === 'close') return ['closed', 'none'].includes(response.cleanup);
+  if (op === 'lookup') {
+    const info = response.detail;
+    return typeof info?.controlType === 'string' && typeof info.enabled === 'boolean' &&
+      Array.isArray(info.patterns) && info.patterns.length <= 64 &&
+      info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
+  }
+  if (op === 'contains') return typeof response.matched === 'boolean';
+  if (op === 'shortcut' || op === 'submit') return response.matched === true && response.candidates === 1;
   if (op === 'identity') return typeof response.matched === 'boolean' && response.candidates === 1 &&
       typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (response.pending === true)
@@ -692,12 +701,31 @@ async function nativeSession(app, { mobile, profile, discovery }) {
       };
     },
     screenshot,
+    ...(app.kind === 'windows' ? {
+      async lookup(name) {
+        const { detail } = await agent.call({ op: 'lookup', name });
+        return detail;
+      },
+    } : {}),
     async step(raw) {
+      if (app.kind === 'windows' && /^(shortcut|submit|activate-fill) /.test(raw)) {
+        const command = windowsAction(raw);
+        if (!command) throw Error('Use activate-fill Label = value, shortcut F8 -> Panel or submit Button -> Results.');
+        await agent.call(command);
+        return;
+      }
       const { action, value } = parseStep(raw);
       if (action === 'reload') throw new Error('reload is only supported for web and Electron sessions');
       if (action === 'click' || action === 'available') {
         const state = await this.snapshot(action === 'click');
         if (app.kind === 'windows' && state.backend) {
+          if (state.truncated) {
+            // Uniqueness must include controls that were omitted from the inventory.
+            const info = await this.lookup(value);
+            if (!info.enabled) throw Error('That Windows control is disabled.');
+            if (action === 'click') await agent.call({ op: 'click', name: value });
+            return;
+          }
           const matches = state.controls.filter((c) =>
             value.startsWith('@id:') ? c.automationId && '@id:' + c.automationId === value : c.name === value,
           );
@@ -718,7 +746,9 @@ async function nativeSession(app, { mobile, profile, discovery }) {
       }
       if (action === 'see' || action === 'absent') {
         const state = await this.snapshot();
-        const found = state.text.includes(value) || state.controls.some((c) => c.name.includes(value));
+        const found = app.kind === 'windows' && state.truncated
+          ? (await agent.call({ op: 'contains', name: value })).matched
+          : state.text.includes(value) || state.controls.some((c) => c.name.includes(value));
         if (action === 'see' && !found) throw new Error(`Text not found: ${value}`);
         if (action === 'absent' && found) throw new Error(`Text is present: ${value}`);
         return;
@@ -810,6 +840,7 @@ export async function openSession(
   };
   return {
     snapshot: (pinned = false) => guarded(() => driver.snapshot(app.kind === 'windows'), !pinned),
+    ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
     ...(driver.inspectDecision
       ? {
           inspectDecision: async (step) => {

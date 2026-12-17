@@ -35,7 +35,7 @@ try {
   const fake = await context.newPage();
   const url = authority + '?' + params;
   let markup;
-  await context.route('**/*', (route) =>
+  await context.route(/^https?:\/\//, (route) =>
     route.fulfill({
       status: 200,
       contentType: 'text/html',
@@ -55,6 +55,13 @@ try {
       await fake.waitForFunction(() => window.clicked.length > 0, undefined, { timeout: 4000 });
     await fake.waitForTimeout(550);
     assert.deepEqual(await fake.evaluate(() => window.clicked), expected);
+  }
+  async function diagnostics(pattern) {
+    await popup.reload();
+    await popup.locator('#events').filter({ hasText: pattern }).waitFor({ state: 'attached', timeout: 3000 });
+    const events = await popup.innerText('#events');
+    for (const secret of [account, client, 'https:', 'ciamlogin.com', 'client_id', 'login_hint'])
+      assert(!events.toLowerCase().includes(secret));
   }
   async function arm(tenant = 'organizations', valid = true) {
     await popup.bringToFront();
@@ -142,9 +149,76 @@ try {
   ])
     await arm(invalid, false);
   await check(external, tile(account));
+  const other = '<button type="button">Use another account</button>';
+  const alternate = '<button type="button" aria-label="Sign in as ' + account + '">Test identity</button>';
+  await arm(host);
+  await diagnostics('No picker script');
+  await check(byId, alternate + other);
+  await diagnostics('Request rejected');
+  await check(external, alternate + other + tile(account));
+  await diagnostics('Multiple matching');
+  await check(external, alternate + other + '<input type="password">');
+  await diagnostics('Challenge');
+  await check(external, '<button type="button">Remove ' + account + '</button>' + other);
+  await check(external, '<div role="button" aria-label="wrong-' + account + '">Other</div>' + other);
+  const byLabel = '<button type="button" aria-labelledby="identity">Choose</button>' + other;
+  await check(
+    external,
+    '<span id="identity">' + account + '</span>' + byLabel.replace('Choose', 'other@example.test'),
+  );
+  await check(external, '<span id="identity">' + account + '</span>' + byLabel, ['Choose']);
+  await diagnostics('One selection sent');
+  await arm(host);
+  await check(external, '</main><section>' + alternate + other + '</section><main>', ['Test identity']);
+  await diagnostics('One selection sent');
+  await check(external, alternate + other);
+  await arm(host);
+  markup = '';
+  await fake.bringToFront();
+  await fake.goto(external);
+  await fake.waitForTimeout(300);
+  await popup.bringToFront();
+  await fake.evaluate(
+    () =>
+      (document.querySelector('main').innerHTML =
+        '<button type="button" aria-label="tester@example.test">Choose test account</button>'),
+  );
+  await popup.waitForTimeout(650);
+  await diagnostics('focus');
+  assert.deepEqual(await fake.evaluate(() => window.clicked), []);
+  await fake.bringToFront();
+  await fake.waitForFunction(() => window.clicked.length === 1, undefined, { timeout: 4000 });
+  await arm(host);
+  markup = '';
+  await fake.bringToFront();
+  await fake.goto(external);
+  await fake.evaluate(() => {
+    const holder = document.querySelector('main');
+    holder.removeAttribute('id');
+    setTimeout(() => {
+      holder.innerHTML =
+        '<div role="button" data-testid="account-tile">tester@example.test</div>' +
+        '<button type="button">Use another account</button>';
+    }, 16000);
+  });
+  await fake.waitForTimeout(400);
+  await diagnostics('layout not recognized');
+  await fake.waitForFunction(() => window.clicked.length === 1, undefined, { timeout: 21000 });
+  assert.deepEqual(await fake.evaluate(() => window.clicked), [account]);
+  await arm(host);
+  await worker.evaluate(async () => {
+    const { grant } = await chrome.storage.session.get('grant');
+    await chrome.storage.session.set({ grant: { ...grant, until: Date.now() + 1400 } });
+  });
+  await check(external, '<div>Unknown</div>');
+  await fake.waitForTimeout(1200);
+  await diagnostics('timed out');
+  await popup.click('#cancel');
+  await popup.locator('#status').filter({ hasText: 'Disarmed' }).waitFor();
+  assert.equal(await popup.locator('#events li').count(), 0);
   console.log(
     channel,
-    'extension passed workforce and CIAM authority, one-time selection, scope, challenge, replay, expiry and disarm checks.',
+    'extension passed workforce/CIAM, alternate and delayed buttons, focus, diagnostics, challenge, duplicate, timeout, replay and disarm checks.',
   );
 } finally {
   await context?.close();

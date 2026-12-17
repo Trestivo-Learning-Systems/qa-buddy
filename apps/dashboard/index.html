@@ -300,6 +300,18 @@
           <button class="light" data-desktop-action="record">Record next step</button>
           <button data-desktop-action="stop-record">Finish &amp; review</button>
         </div>
+        <details id="windowsLookup" hidden>
+          <summary>Inspect a Windows control</summary>
+          <p>Find one control in this window, including controls beyond the first 200. Inspection does not record an action.</p>
+          <label>Exact control name or AutomationId
+            <input id="windowsSelector" placeholder="@id:SearchInput" maxlength="240" autocomplete="off" />
+          </label>
+          <button class="light" type="button" data-desktop-action="lookup">Inspect control</button>
+          <p role="status" id="windowsDetail"></p>
+          <small>Use only a documented shortcut, such as <code>shortcut F8 -&gt; @id:OrdersPanel</code>.
+            For a placeholder edit try <code>activate-fill Search = QA123</code>.
+            To verify a new result, use <code>submit Search button -&gt; @id:ResultsPanel</code>.</small>
+        </details>
         <label
           >Action to record<input
             id="desktopAction"

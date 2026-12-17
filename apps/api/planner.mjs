@@ -17,6 +17,7 @@ import {
   factors,
 } from './sessions.mjs';
 import { validStep, assertion, syntax } from '../runner/steps.mjs';
+import { windowsAction } from '../runner/step-syntax.mjs';
 export { targets, apps };
 const env = process.env;
 const agents = {
@@ -122,7 +123,7 @@ export function planSafety(script) {
     warnings.push(
       'This plan can change data or uses a sensitive-looking field. Use a disposable test tenant and synthetic values.',
     );
-  if (/\b(fill|click)\b/.test(text) && !/\b(reset|cleanup|fixture)\b/.test(text))
+  if (/\b(fill|click|shortcut|submit)\b/.test(text) && !/\b(reset|cleanup|fixture)\b/.test(text))
     warnings.push(
       'This plan has state-changing steps. Confirm the test data is unique or reset outside QA Buddy before replaying.',
     );
@@ -339,13 +340,14 @@ export async function learn(input) {
       .split('\n')
       .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
       .filter(Boolean)
-      .map((line) =>
-        /^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?(?:outcome|available|click|choose|fill|see|absent|ocr|image|click-image) |^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?reload(?:\s*\||$)/i.test(
-          line,
-        )
-          ? line
-          : `see ${line}`,
-      )
+      .map((line) => {
+        const body = line.replace(/^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?/i, '');
+        if (/^(?:outcome|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
+          return line;
+        // Keep ordinary requirements like "Submit the form" as text.
+        if (app.kind === 'windows' && windowsAction(body.split('|', 1)[0].trim())) return line;
+        return `see ${line}`;
+      })
       .join('\n');
   }
   if (agent !== 'Local') {

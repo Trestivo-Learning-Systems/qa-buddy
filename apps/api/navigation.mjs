@@ -165,6 +165,9 @@ export async function windowsDecision(driver, step, protectedSession = false) {
   const explicit = step.startsWith('choose ');
   const requested = explicit ? step.slice(7).split(' / ') : [step.slice(6)];
   const candidates = requested.map((key) => byKey(screen, key));
+  // A truncated view cannot justify choosing a substitute for an exact click.
+  // Let the native runner resolve it against the complete pinned window.
+  if (!explicit && screen.truncated) return null;
   if (!explicit && candidates[0]) return null;
   if (explicit)
     requireValid(

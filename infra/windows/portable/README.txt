@@ -17,6 +17,25 @@ The helper closes the instance it launched, including any unsaved changes in
 that instance. It will not follow a launcher into another process. A toolbar
 or shell alone does not verify the contents of an embedded application.
 
+Custom WinForms navigation
+
+In Desktop open Inspect a Windows control. Enter the exact accessible name
+or @id:AutomationId to inspect a single control, including controls past the
+first 200. Review the UI Automation patterns before choosing an action.
+A control without an activation pattern may have a documented function key.
+Use only the actual shortcut and identifiers for your disposable application.
+
+  shortcut F8 -> @id:OrdersPanel
+  activate-fill @id:SearchInput = QA123
+  submit @id:SearchButton -> @id:ResultsPanel
+  see Results loaded
+
+Shortcut and submit need one unchanged foreground window and a result that
+was absent before the action. They check the same window for up to five
+seconds. Activate-fill clicks an unobscured WinForms text edit before setting
+its value. Ordinary fill remains available. If a result is uncertain, inspect
+the window and choose Refresh controls. Do not assume a submission failed.
+
 Optional Microsoft sign-in in the Windows default browser
 
 1. Use a dedicated Windows account and browser profile with a cached test
@@ -31,7 +50,7 @@ Optional Microsoft sign-in in the Windows default browser
      Temporary Add-on and select signin\firefox\manifest.json. Allow site
      access for the Microsoft sign-in host used by your app. Reload after
      a browser restart. When upgrading, reload the extension from the new
-     folder and check that its version is 1.1.0 or later.
+     folder and check that its version is 1.2.0 or later.
    Use the files from this verified ZIP. Follow browser policy. If add-ons
    are blocked, complete the entire sign-in by hand.
 3. Before each launch open QA Buddy Windows sign-in in the browser toolbar.
@@ -51,6 +70,12 @@ Optional Microsoft sign-in in the Windows default browser
    Complete passwords, MFA, consent and unrecognized pages yourself. Return
    to the launched native app. Disarm to clear the browser settings, including
    after silent sign-in. Verification and each test can launch separate apps.
+
+If selection stalls, reopen the extension and read Local diagnostics before
+disarming. The history shows whether the script started, the request matched,
+focus was lost, a challenge was detected or the layout was unfamiliar.
+Keep the picker in front for up to 30 seconds. Share only the diagnostic
+messages. Do not share screenshots of account details or sign-in URLs.
 
 Only a recognized Microsoft v2 code request with PKCE and a local desktop
 callback can select one matching account. No browser action proves sign-in.

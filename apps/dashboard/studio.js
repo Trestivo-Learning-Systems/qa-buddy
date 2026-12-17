@@ -334,6 +334,9 @@ function clearRecording() {
   $('#learnPath').checked = false;
   $('#learnPath').disabled = $('#desktopProfile').disabled = false;
   $('#desktopControls').textContent = 'No active session.';
+  $('#windowsLookup').hidden = true;
+  $('#windowsLookup').open = false;
+  $('#windowsSelector').value = $('#windowsDetail').textContent = '';
   $('#desktopSession .muted').textContent = 'Inspect the application before acting.';
   $('#desktopSteps').value = '';
   $('#desktopAction').value = '';
@@ -362,6 +365,8 @@ function renderRecording(state) {
   document.querySelectorAll('#desktopRecorder button, #desktopAction').forEach((el) => (el.disabled = false));
   if (!state) return;
   recording = state.id ? state : recording;
+  $('#windowsLookup').hidden = !state.id || !['uia2', 'uia3'].includes(state.backend) || !!state.paused;
+  $('#windowsDetail').textContent = '';
   $('#runnerState').textContent = state.id ? '● Supervised session open' : '○ Runner not started';
   $('#runnerState').classList.toggle('online', Boolean(state.id));
   $('#learnPath').disabled = $('#desktopProfile').disabled = !!state.id;
@@ -444,6 +449,8 @@ async function startDesktop() {
   }
   renderRecording(state);
 }
+
+$('#windowsSelector').oninput = () => { $('#windowsDetail').textContent = ''; };
 
 async function recordDesktopStep(step) {
   if (!recording?.id) throw new Error('Open a supervised session first.');
@@ -1549,6 +1556,21 @@ document.addEventListener('click', async (event) => {
     try {
       if (data.desktopAction === 'launch') await startDesktop();
       if (data.desktopAction === 'snapshot') await recordDesktopStep('snapshot');
+      if (data.desktopAction === 'lookup') {
+        const current = recording;
+        const name = $('#windowsSelector').value.trim();
+        $('#windowsDetail').textContent = '';
+        if (!name) throw Error('Enter an exact name or @id:AutomationId.');
+        const detail = await api('record/lookup', { id: current.id, name });
+        if (current !== recording) return;
+        if (detail.paused) renderRecording(detail);
+        else if (name === $('#windowsSelector').value.trim()) {
+          $('#windowsDetail').textContent = [
+            detail.controlType, detail.enabled ? 'Enabled' : 'Disabled',
+            detail.patterns.length ? 'UIA patterns · ' + detail.patterns.join(', ') : 'No UIA patterns reported',
+          ].join(' · ');
+        }
+      }
       if (data.desktopAction === 'record') {
         const step = $('#desktopAction').value.trim();
         if (!step) throw new Error('Describe the visible step to record, or select a discovered control.');

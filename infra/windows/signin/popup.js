@@ -7,6 +7,18 @@ async function update(action) {
     const result = await api.runtime.sendMessage({ action, ...fields });
     if (!result?.status) throw Error();
     message.textContent = result.status;
+    const events = result.events?.length
+      ? result.events
+      : (action === 'arm' && result.status.startsWith('Armed')) || result.settings
+        ? ['No picker script reported yet. Check site access and the sign-in page.']
+        : [];
+    document.querySelector('#events').replaceChildren(
+      ...events.map((event) => {
+        const item = document.createElement('li');
+        item.textContent = event;
+        return item;
+      }),
+    );
     if (action === 'status' && result.settings)
       for (const [name, value] of Object.entries(result.settings))
         form.elements.namedItem(name).value = value;

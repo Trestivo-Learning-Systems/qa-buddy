@@ -629,6 +629,11 @@ async function checkWindowsInspection(controller, page) {
   await writeFile(path, 'focus');
   await page.check('#learnPath');
   await page.click('[data-desktop-action="launch"]');
+  await page.click('#windowsLookup summary');
+  await page.fill('#windowsSelector', '@id:Open');
+  await page.click('[data-desktop-action="lookup"]');
+  await page.locator('#windowsDetail').filter({ hasText: 'Invoke' }).waitFor();
+  assert.equal(await page.inputValue('#desktopSteps'), '');
   await page.click('[data-record-step="click @id:Open"]');
   await page.locator('#recordState').filter({ hasText: 'Paused' }).waitFor();
   assert(await page.isDisabled('#desktopAction'));

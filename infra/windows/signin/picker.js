@@ -1,69 +1,127 @@
-// Runs only in the isolated top frame of an Entra authorize page. No field
-// interaction. Unknown markup, multiple matches or a changed document stop here.
+// Only examine visible account buttons on an approved, focused authorize page.
+// No field interaction. Unknown pages and ambiguous selections stay manual.
 (async () => {
+  if (window.top !== window) return;
   const api = globalThis.browser || chrome;
   const original = location.href;
-  if (window.top !== window || document.visibilityState !== 'visible') return;
-  const grant = await api.runtime.sendMessage({ action: 'check' });
+  const check = () => api.runtime.sendMessage({ action: 'check' });
+  let grant = await check();
   if (!grant) return;
-  const deadline = Math.min(grant.until, Date.now() + 15000);
-  const current = () =>
-    location.href === original &&
-    document.visibilityState === 'visible' &&
-    document.hasFocus() &&
-    Date.now() < deadline;
+  const id = grant.id;
+  const deadline = Math.min(grant.until, Date.now() + 30000);
+  let last;
+  async function note(code) {
+    if (last === code) return;
+    last = code;
+    await api.runtime.sendMessage({ action: 'note', id, code });
+  }
+  const focused = () => document.visibilityState === 'visible' && document.hasFocus();
   function visible(element) {
-    const bounds = element.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
     return (
-      bounds.width > 0 &&
-      bounds.height > 0 &&
+      rect.width > 0 &&
+      rect.height > 0 &&
       getComputedStyle(element).visibility === 'visible' &&
-      !element.closest('[hidden],[inert],[aria-hidden=true],[aria-disabled=true],[disabled]')
+      !element.closest('[hidden],[inert],[aria-hidden=true]') &&
+      (!element.checkVisibility || element.checkVisibility({ opacityProperty: true }))
     );
   }
-  function match() {
+  const buttons = 'button,[role="button"]';
+  const containers =
+    '#tilesHolder,.tile-container,#accountPicker,[data-test-id="account-picker"],[data-testid="account-picker"]';
+  const normalize = (text) => (text || '').trim().toLowerCase();
+  function labelMatches(tile) {
+    const refs = tile.getAttribute('aria-labelledby')?.trim();
+    const labels = [tile.getAttribute('aria-label'), tile.innerText];
+    if (refs) {
+      for (const id of refs.split(/\s+/)) {
+        const nodes = document.querySelectorAll('#' + CSS.escape(id));
+        if (nodes.length !== 1 || !visible(nodes[0])) return false;
+        labels.push(nodes[0].innerText);
+      }
+    }
+    const text = labels.map(normalize).join(' ');
+    // A complete email in an accessible label can follow a display name.
+    // A suffix, prefix or second email must never be treated as the test identity.
+    if (/\b(?:remove|forget|delete|accept|consent|allow|approve|sign out|manage)\b/.test(text)) return false;
+    const tokens = (s) => s.split(/[\s,;<>()[\]]+/).filter((word) => word.includes('@'));
+    const emails = tokens(text);
+    return emails.length > 0 && emails.every((email) => email === grant.account);
+  }
+  function state() {
+    if (location.href !== original) return { code: 'changed' };
+    if (!focused()) return { code: 'focus' };
     if (
-      !current() ||
       [
         ...document.querySelectorAll(
-          'input:not([type=hidden]),textarea,button[type=submit],#idSIButton9,#idBtn_Accept,.consentPage',
+          'input:not([type=hidden]),textarea,select,[role=textbox],[contenteditable=true],button[type=submit],button:not([type])[form],form button:not([type]),#idSIButton9,#idBtn_Accept,.consentPage',
         ),
       ].some(visible)
     )
-      return;
-    const matches = [];
-    for (const tile of document.querySelectorAll('div.table[role="button"],div.tile[role="button"]')) {
-      const picker = tile.closest('#tilesHolder, .tile-container, [data-test-id="account-picker"]');
-      if (!picker && tile.getAttribute('data-test-id')?.toLowerCase() !== grant.account) continue;
-      if (
-        !visible(tile) ||
-        tile.querySelector('input,textarea,button,a') ||
-        ![...tile.querySelectorAll('div,span,small')].some(
-          (label) =>
-            !label.childElementCount &&
-            visible(label) &&
-            label.textContent.trim().toLowerCase() === grant.account,
-        )
-      )
-        continue;
-      matches.push(tile);
-    }
-    if (matches.length !== 1) return;
-    const tile = matches[0];
+      return { code: 'challenge' };
+    const candidates = [...document.querySelectorAll(buttons)].filter(visible);
+    const other = candidates.filter((item) =>
+      [item.innerText, item.getAttribute('aria-label')].some((s) => normalize(s) === 'use another account'),
+    );
+    const matches = candidates.filter(labelMatches);
+    if (matches.length > 1) return { code: 'ambiguous' };
+    const [tile] = matches;
+    if (!tile) return { code: document.querySelector(containers) || other.length ? 'missing' : 'markup' };
+    const recognized =
+      tile.closest(containers) ||
+      normalize(tile.getAttribute('data-test-id')) === grant.account ||
+      other.some(
+        (item) =>
+          item !== tile &&
+          (item.parentElement === tile.parentElement ||
+            tile.closest('main,[role=main],[role=list],[role=group]')?.contains(item)),
+      );
+    if (
+      !recognized ||
+      tile.closest('a,[role=link]') ||
+      tile.querySelector('input,textarea,select,button,a,[role=button]')
+    )
+      return { code: 'markup' };
+    if (tile.closest('[aria-disabled=true],[disabled]')) return { code: 'blocked' };
     const rect = tile.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    if (hit && tile.contains(hit)) return tile;
+    return hit && tile.contains(hit) ? { tile } : { code: 'blocked' };
   }
   const sleep = () => new Promise((done) => setTimeout(done, 200));
-  let previous;
-  while (Date.now() < deadline && location.href === original) {
-    const tile = match();
-    if (tile && previous === tile) {
-      const result = await api.runtime.sendMessage({ action: 'consume', id: grant.id });
-      if (result?.once && current() && match() === tile) tile.click();
-      return;
+  try {
+    let previous;
+    while (Date.now() < deadline) {
+      if (location.href !== original) return await note('changed');
+      if (grant.waiting && focused()) {
+        const refreshed = await check();
+        if (refreshed?.id !== id) return;
+        grant = refreshed;
+        last = undefined;
+      }
+      const { tile, code } = grant.waiting ? { code: 'focus' } : state();
+      if (code) {
+        await note(code);
+        if (['challenge', 'ambiguous', 'changed'].includes(code)) return;
+      }
+      if (tile && previous === tile) {
+        const result = await api.runtime.sendMessage({ action: 'consume', id });
+        // Browser tab activity can lag the document's focus flags. Only retry
+        // observation if the background explicitly confirms no grant was used.
+        if (result?.waiting) {
+          previous = undefined;
+          await sleep();
+          continue;
+        }
+        if (!result?.once) return;
+        if (Date.now() >= deadline || state().tile !== tile) return await note('cancelled');
+        tile.click();
+        return await note('clicked');
+      }
+      previous = tile;
+      await sleep();
     }
-    previous = tile;
-    await sleep();
+    await note('timeout');
+  } catch {
+    await note('failed');
   }
 })().catch(() => {});

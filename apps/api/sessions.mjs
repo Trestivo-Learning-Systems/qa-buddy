@@ -278,6 +278,7 @@ async function remote(app, options) {
   const { id } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
   return {
     step: (step) => request({ op: 'step', id, step }),
+    ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
     snapshot: (pinned = false) => request({ op: pinned ? 'inspect' : 'snapshot', id }),
     ...(options.discovery ? { discover: (choice) => request({ op: 'discover', id, choice }) } : {}),
     checkLayout: () => request({ op: 'checkLayout', id }),
@@ -366,6 +367,7 @@ export async function session(
       ...(app.kind === 'windows'
         ? { inspectDecision: (step) => guarded(() => windowsDecision(driver, step, !!profile)) }
         : {}),
+      ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
       step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
       snapshot: (pinned = false) => guarded(() => driver.snapshot(pinned)),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
@@ -570,6 +572,15 @@ export async function record(action, input) {
     const { driver, target, id, steps } = recording;
     if (recording.paused && action !== 'stop' && !(action === 'step' && input.step === 'snapshot'))
       throw Error('Focus the approved window and use Refresh controls before another action.');
+    if (action === 'lookup') {
+      requireValid(lookup(target).kind === 'windows' && driver.lookup && typeof input.name === 'string' &&
+        input.name.trim() && input.name.length <= 240 && !/[\0\r\n|]/.test(input.name),
+        'Enter an exact Windows control name or @id.');
+      const detail = await driver.lookup(input.name.trim());
+      requireValid(typeof detail?.controlType === 'string' && typeof detail.enabled === 'boolean' &&
+        Array.isArray(detail.patterns), 'Update the Windows runner before inspecting controls.');
+      return { controlType: detail.controlType, enabled: detail.enabled, patterns: detail.patterns };
+    }
     if (action === 'interpret') {
       requireValid(
         input.consent === true &&
@@ -676,7 +687,7 @@ export async function record(action, input) {
       throw err;
     }
   } catch (error) {
-    if (error.focusRequired && recording && recording.id === input.id && action === 'step') {
+    if (error.focusRequired && recording && recording.id === input.id && ['step', 'lookup'].includes(action)) {
       recording.paused = true;
       recording.map = recording.preview = null;
       recording.text = '';
@@ -686,7 +697,7 @@ export async function record(action, input) {
           'Last completed step ' + recording.steps.length + '. This recording will not publish a map. ' + error.message,
       };
     }
-    if (recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
+    if (action !== 'lookup' && recording?.map && input.id === recording.id && lookup(recording.target).kind === 'windows') {
       recording.map = null;
       error.message += ' Learning stopped. This session will not publish a map.';
     }
