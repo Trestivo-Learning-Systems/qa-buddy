@@ -47,6 +47,14 @@ The helper checks process, thread, ownership and the original identity
 again. Share only the failure category, never account labels or URLs.
 Window choices are supervised and do not become automatic replay steps.
 
+If ownerAbsent or ownerDifferent appears, check whether the modeless form
+has an explicit Windows owner. An independent form must expose its own
+current identity label. An ownerMissing result means the original label
+was absent. rootHidden and rootMinimized identify the original window.
+intermediateHidden and intermediateMinimized identify an intervening form.
+A form created but never shown is ineligible. Use a visible, verified owner.
+Inspect the existing result before considering any retry.
+
 Optional Microsoft sign-in in the Windows default browser
 
 1. Use a dedicated Windows account and browser profile with a cached test

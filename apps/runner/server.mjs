@@ -165,7 +165,7 @@ async function execute({ path, id, input }) {
       data: {
         error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
         authRequired: err.authRequired === true,
-        identityReason: err.authRequired && windowsIdentityMessage(err.identityReason) ? err.identityReason : undefined,
+        identityReason: windowsIdentityMessage(err.identityReason) ? err.identityReason : undefined,
         focusRequired: err.focusRequired === true,
         stepApplied: err.stepApplied === true,
         challenge: err.challenge,

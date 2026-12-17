@@ -41,8 +41,12 @@ async function check(backend, mode) {
     'duplicate-owner',
     'intermediate-modal',
     'expired-intermediate',
+    'hidden-intermediate',
+    'hidden-root',
   ].includes(mode);
-  const modeless = ['two-window', 'owned-modeless', 'unowned-modeless'].includes(mode);
+  const modeless = ['two-window', 'owned-modeless', 'unowned-modeless', 'other-owner-modeless'].includes(
+    mode,
+  );
   const auth = modal || modeless || ['handoff', 'wrong-account', 'crowded'].includes(mode);
   process.env.QA_BUDDY_WINDOWS_HANDOFF_MS = '7500';
   if (mode === 'wrong-account') {
@@ -68,10 +72,11 @@ async function check(backend, mode) {
         /Active window changed/,
       );
       const active = (await session.windows()).find((c) => c.active);
-      if (mode === 'unowned-modeless') {
+      if (mode === 'unowned-modeless' || mode === 'other-owner-modeless') {
+        const reason = mode === 'unowned-modeless' ? 'ownerAbsent' : 'ownerDifferent';
         await assert.rejects(
           session.selectWindow(active.number),
-          (error) => error.authRequired && error.identityReason === 'ownerLink',
+          (error) => error.authRequired && error.identityReason === reason,
         );
       } else {
         await session.selectWindow(active.number);
@@ -82,7 +87,15 @@ async function check(backend, mode) {
     }
     if (modal) {
       const submit = session.step('submit @id:Primary -> @id:ResultsPanel');
-      if (mode === 'owned-modal' || mode === 'intermediate-modal') {
+      if (mode === 'hidden-intermediate' || mode === 'hidden-root') {
+        const reason = mode === 'hidden-intermediate' ? 'intermediateHidden' : 'rootHidden';
+        await assert.rejects(submit, (error) => error.identityReason === reason);
+        // Observe again. No second submit and no input into the dialog.
+        await assert.rejects(
+          session.snapshot(),
+          (error) => error.authRequired && error.identityReason === reason,
+        );
+      } else if (mode === 'owned-modal' || mode === 'intermediate-modal') {
         const timing = await submit;
         assert(timing.scans >= 2 && timing.scanMs >= 0);
         assert((await session.lookup('@id:Add')).enabled);
@@ -201,6 +214,9 @@ try {
           'two-window',
           'owned-modeless',
           'unowned-modeless',
+          'other-owner-modeless',
+          'hidden-root',
+          'hidden-intermediate',
           'intermediate-modal',
           'expired-intermediate',
           'owned-modal',

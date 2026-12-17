@@ -179,24 +179,27 @@ sealed class OwnedDesktop : IDisposable
             throw new OwnerFailure("ownerSet");
         var thread = GetWindowThreadProcessId(child.Handle, out var childPid);
         if (thread == 0 || childPid != Pid) throw new OwnerFailure("ownerProcess");
-        void VerifyLink(IntPtr handle)
+        void VerifyLink(IntPtr handle, bool intermediate)
         {
             uint ownerThread = GetWindowThreadProcessId(handle, out var pid);
             if (ownerThread == 0 || pid != Pid) throw new OwnerFailure("ownerProcess");
             if (ownerThread != thread) throw new OwnerFailure("ownerThread");
-            if (!IsWindowVisible(handle) || IsIconic(handle)) throw new OwnerFailure("ownerHidden");
+            var visibility = IdentityCheck.VisibilityFailure(intermediate, IsWindowVisible(handle), IsIconic(handle));
+            if (visibility != null) throw new OwnerFailure(visibility);
             if (IsWindowEnabled(handle) == modal) throw new OwnerFailure("ownerState");
         }
 
         if (owner == child || GetProp(owner.Handle, property) != owner.Cookie)
             throw new OwnerFailure("ownerChanged");
-        VerifyLink(owner.Handle);
+        VerifyLink(owner.Handle, intermediate: false);
         var parent = GetWindow(child.Handle, 4 /* GW_OWNER */);
-        if (parent == owner.Handle) return null;
+        var failure = IdentityCheck.LinkFailure(parent, owner.Handle);
+        if (failure == null) return null;
         if (!modal || parent == IntPtr.Zero || parent == child.Handle)
-            throw new OwnerFailure("ownerLink");
-        VerifyLink(parent);
-        if (GetWindow(parent, 4) != owner.Handle) throw new OwnerFailure("ownerLink");
+            throw new OwnerFailure(failure);
+        VerifyLink(parent, intermediate: true);
+        var rootFailure = IdentityCheck.LinkFailure(GetWindow(parent, 4 /* GW_OWNER */), owner.Handle);
+        if (rootFailure != null) throw new OwnerFailure(rootFailure);
         // A short-lived intermediate form may already have been disabled
         // before the first enumeration. Bind it before reading its tree.
         var cookie = GetProp(parent, property);

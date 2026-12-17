@@ -114,10 +114,11 @@ internal static class Program
             };
         }
         if (Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window"
-            or "owned-modeless" or "unowned-modeless" or "intermediate-modal" or "expired-intermediate")
+            or "owned-modeless" or "unowned-modeless" or "other-owner-modeless"
+            or "intermediate-modal" or "expired-intermediate" or "hidden-intermediate" or "hidden-root")
         {
             status.Text = "Verified operator";
-            if (Mode is "two-window" or "owned-modeless" or "unowned-modeless")
+            if (Mode is "two-window" or "owned-modeless" or "unowned-modeless" or "other-owner-modeless")
             {
                 form.KeyPreview = true;
                 form.KeyDown += (_, e) => {
@@ -128,6 +129,12 @@ internal static class Program
                         other.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
                     other.Controls.Add(new Button { Text = "Panel", Name = "OrdersPanel", Top = 60 });
                     if (Mode == "owned-modeless") other.Show(form);
+                    else if (Mode == "other-owner-modeless")
+                    {
+                        // A different hidden owner leaves two eligible windows.
+                        var unrelated = new Form { Text = Title, Name = "Unrelated" };
+                        other.Show(unrelated);
+                    }
                     else other.Show();
                     other.Activate();
                 };
@@ -145,17 +152,27 @@ internal static class Program
                     modal.Controls.Add(add);
                     if (Mode == "expired-modal")
                         modal.Controls.Add(new Label { Text = "Session expired", Top = 90, AutoSize = true });
-                    if (Mode is "intermediate-modal" or "expired-intermediate")
+                    if (Mode is "intermediate-modal" or "expired-intermediate" or "hidden-intermediate")
                     {
                         using var intermediate = new Form { Text = Title, Name = "Intermediate" };
                         intermediate.Controls.Add(new Label {
                             Text = Mode == "expired-intermediate" ? "Session expired" : "Search",
                             AutoSize = true
                         });
-                        intermediate.Show(form);
+                        if (Mode == "hidden-intermediate")
+                        {
+                            // Create a real HWND with a verified parent, but never show it.
+                            intermediate.Owner = form;
+                            _ = intermediate.Handle;
+                        }
+                        else intermediate.Show(form);
                         modal.ShowDialog(intermediate);
                     }
-                    else modal.ShowDialog(form);
+                    else
+                    {
+                        if (Mode == "hidden-root") form.Hide();
+                        modal.ShowDialog(form);
+                    }
                 };
             }
         }

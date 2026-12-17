@@ -95,9 +95,14 @@ export class JsonLineAgent {
           this.lastSuccess = next.op + ' #' + next.id;
           next.resolve(response);
         } else {
+          const detail = this.windows && windowsIdentityMessage(response.identityReason);
+          const reason = detail
+            ? detail + ' (' + response.identityReason + '). Inspect the result before retrying.'
+            : response.error;
           const error = Error(this.windows
-            ? this.describe(response.error, next, response.cleanup, response.focusRequired)
+            ? this.describe(reason, next, response.cleanup, response.focusRequired)
             : response.error || 'Native agent failed');
+          if (detail) error.identityReason = response.identityReason;
           if (this.windows && response.focusRequired === true) error.focusRequired = true;
           next.reject(error);
         }

@@ -111,6 +111,20 @@ test('Windows shortcut and submit need a target and a distinct result argument',
   });
 });
 
+test('Windows activation failures expose a fixed owner diagnostic and discard provider details', async (t) => {
+  const agent = helper(
+    t,
+    'send({...message,ok:false,identityReason:"intermediateHidden",error:"PRIVATE field"})',
+  );
+  await assert.rejects(
+    agent.call({ op: 'submit' }),
+    (error) =>
+      error.identityReason === 'intermediateHidden' &&
+      /intermediate owner is hidden/.test(error.message) &&
+      !error.message.includes('PRIVATE'),
+  );
+});
+
 test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
   for (const op of ['shortcut', 'submit', 'lookup', 'contains']) {
     const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');

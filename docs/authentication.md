@@ -152,7 +152,19 @@ Check the authority displayed after arming. A host alone defaults to its matchin
 - For a modal, the dialog must be the sole eligible foreground window. Its ownership chain may include one intermediate form. Every owner must remain visible, disabled, and on the original process and UI thread.
 - The runner checks window identity and ownership around each read. Missing, conflicting, duplicated or expired evidence stops the step. A shared title or process alone cannot prove ownership.
 
-Protected failures distinguish identity, owner link, owner state, visibility, window replacement, process and thread failures. Share only the reason code with the tester.
+### Windows owner diagnostics
+
+If a protected step stops, inspect the application before retrying. A dialog appearing after a timeout can mean the original submission took effect. Share the reason code, omitting labels, URLs and window contents.
+
+| Runner code | What to check |
+| --- | --- |
+| `ownerAbsent` | Windows returned no owner for a required link. For an independent modeless form, expose the current signed-in test identity as its own visible accessible label. If the form genuinely belongs to the verified window, establish that owner explicitly when showing it. |
+| `ownerDifferent` | A required link points to a different window. Verify the intended owner in the target application. Picking the same title again cannot establish the link. |
+| `rootHidden` or `rootMinimized` | The original window is hidden or minimized. Restore it before taking a fresh snapshot. If the application hides it by design, it must provide a verifiable destination or keep the required owner visible. |
+| `intermediateHidden` or `intermediateMinimized` | A form between the foreground dialog and the original window is hidden or minimized. Check for a form created solely to open a dialog. Use the actual visible owner when that reflects the application’s design. |
+| `ownerMissing` | The ownership check reached the original window, but the expected identity label is missing there. Check the active account and the label exposed through UI Automation. |
+
+For WinForms developers, compare [Form.Show(owner)](https://learn.microsoft.com/en-us/dotnet/api/system.windows.forms.form.show?view=windowsdesktop-10.0) and [Form.ShowDialog(owner)](https://learn.microsoft.com/en-us/dotnet/api/system.windows.forms.form.showdialog?view=windowsdesktop-10.0). The runner checks the actual [Windows owner relationship](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindow) and verifies the identity separately. A modeless form’s own label must reflect the current authenticated user. Never hard-code a test identity. A hidden intermediate remains ineligible even when the results panel is visible.
 
 **Timing.** The portable runner also accepts `QA_BUDDY_WINDOWS_SIGNED_IN_MARKER` instead of prompting. Its default wait is 150000 ms. For a source runner, configure an `existing` profile with `verifyText` and set `QA_BUDDY_WINDOWS_HANDOFF_MS` to 1000–180000 on the runner to enable the wait. Remote Windows profiled opens allow 240 seconds including launch and cleanup. Leave the profile unselected for guest discovery.
 

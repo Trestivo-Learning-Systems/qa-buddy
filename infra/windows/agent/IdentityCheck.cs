@@ -2,6 +2,19 @@
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
 {
+    public static string? VisibilityFailure(bool intermediate, bool visible, bool minimized)
+    {
+        if (minimized) return intermediate ? "intermediateMinimized" : "rootMinimized";
+        if (!visible) return intermediate ? "intermediateHidden" : "rootHidden";
+        return null;
+    }
+
+    public static string? LinkFailure(IntPtr actual, IntPtr expected)
+    {
+        if (actual == IntPtr.Zero) return "ownerAbsent";
+        return actual == expected ? null : "ownerDifferent";
+    }
+
     public static string FromOwner(string owner, string intermediate, bool viaIntermediate)
     {
         if (intermediate == "expired" || owner == "expired") return "ownerExpired";

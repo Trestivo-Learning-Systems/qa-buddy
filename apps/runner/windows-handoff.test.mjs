@@ -15,6 +15,13 @@ test('only fixed identity diagnostic codes can reach a protected session', () =>
     'ownerState',
     'ownerChanged',
     'ownerLink',
+    'ownerHidden',
+    'ownerAbsent',
+    'ownerDifferent',
+    'rootHidden',
+    'rootMinimized',
+    'intermediateHidden',
+    'intermediateMinimized',
   ])
     assert(windowsIdentityMessage(code));
   for (const raw of ['PRIVATE user', 'constructor', '__proto__', 'https://example.test', null])

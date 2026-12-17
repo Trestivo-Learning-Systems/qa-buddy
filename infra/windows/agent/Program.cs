@@ -156,7 +156,8 @@ sealed class DesktopAgent : IDisposable
         if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
-        return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged);
+        return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
+            IdentityReason: (error as OwnerFailure)?.Reason);
     }
 
     private Response Discover(int? choice)
