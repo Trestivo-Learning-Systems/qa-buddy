@@ -1,4 +1,4 @@
-export const assertion = /^(available|see|absent|ocr|image|status|outcome) /;
+export const assertion = /^(available|see|absent|ocr|image|status|json|outcome) /;
 // Explicit Windows actions. No inferred shortcut, modifier, key sequence or
 // unverified submission. A transition must name the expected new control.
 export function windowsAction(step) {
@@ -22,7 +22,7 @@ export function windowsAction(step) {
   return { op, name, expected };
 }
 export const syntax =
-  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path or status 200. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome or status.';
+  'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path, status 200 or json /field = true. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome, status or json.';
 export function validStep(step, app) {
   if (typeof step === 'string' && /^(shortcut|submit|activate-fill) /.test(step))
     return (!app || app.kind === 'windows') && !!windowsAction(step);
@@ -45,6 +45,16 @@ export function validStep(step, app) {
         (label) => !label.includes('{{') && label && label === label.trim() && !/[|\r\n\0]/.test(label),
       )
     );
+  }
+  if (typeof step === 'string' && step.startsWith('json ')) {
+    const match = /^json (\/[A-Za-z0-9_~./-]*) = (.+)$/.exec(step);
+    if (!match || step.length > 250 || /[|\r\n\0]/.test(step) || /~(?![01])/.test(match[1])) return false;
+    try {
+      const value = JSON.parse(match[2]);
+      return value === null || ['string', 'number', 'boolean'].includes(typeof value) || Array.isArray(value);
+    } catch {
+      return false;
+    }
   }
   if (
     typeof step !== 'string' ||

@@ -7,7 +7,7 @@ import { latestTests } from './gaps.js';
 import { expand } from './library.js';
 import { renderTestOptions, readTestOptions } from './breadth.js';
 import { mountKnowledge } from './knowledge.js';
-import { actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
+import { triage, actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
   String(value ?? '')
@@ -866,10 +866,13 @@ function detail(item) {
           const visual = test.quality?.visual;
           if (!visual?.candidateId) return '';
           const link = 'campaigns/' + item.id + '/visual/' + result.round + '/' + i;
-          return `<details class="visual-review"><summary>Visual · ${esc(test.project)} · ${esc(test.title)} · ${esc(visual.state || 'Review')}${visual.difference != null ? ' · ' + Number(visual.difference).toFixed(2) + '% changed' : ''}</summary><img loading="lazy" src="${apiBase}/${link}" alt="Guest capture for visual comparison" style="width:100%"><p>Approving replaces the reference image for this check under the same conditions. Run it again to compare.</p>${['matched', 'approved'].includes(visual.state) ? '' : `<button class="light" data-approve-image="${link}">Approve as baseline</button>`}</details>`;
+          const change = visual.difference != null ? ' · ' + (visual.changedPixels && !visual.difference ? '&lt;0.01' : Number(visual.difference).toFixed(2)) + '% changed' : '';
+          const bounds = visual.bounds ? ` Changed area ${visual.bounds.width}×${visual.bounds.height} at ${visual.bounds.x}, ${visual.bounds.y}.` : '';
+          const pixels = visual.changedPixels != null ? ` ${visual.changedPixels} changed pixels.` : '';
+          return `<details class="visual-review"><summary>Visual · ${esc(test.project)} · ${esc(test.title)} · ${esc(visual.state || 'Review')}${change}</summary><img loading="lazy" src="${apiBase}/${link}" alt="Guest capture for visual comparison" style="width:100%"><p>Approving replaces the reference image for this check under the same conditions. Run it again to compare.${esc(bounds + pixels)}</p>${['matched', 'approved'].includes(visual.state) ? '' : `<button class="light" data-approve-image="${link}">Approve as baseline</button>`}</details>`;
         })
         .join('')}
-      <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>${artifactLinks(test.artifacts)}`).join('')}</article>`,
+      <small>${date(result.startedAt)} · ${deliveryReceipt(result)}${item.receipts?.[result.round] ? ` · ${esc(item.receipts?.[result.round])}` : ''}</small>${result.failures.map((test) => `<details><summary>Investigate failure · ${esc(test.project)}</summary><ul>${triage(item, result, test, studio.campaigns).map(line => '<li>' + esc(line) + '</li>').join('')}</ul></details><pre>${esc(test.project)} · ${esc(test.title)}\n${esc(test.error.message)}</pre>${artifactLinks(test.artifacts)}`).join('')}</article>`,
       )
       .join('')}
     <button class="light" data-copy>Reuse plan</button>`;
@@ -1269,6 +1272,24 @@ function openBuilder(item) {
   location.hash = 'builder';
   step(item ? 1 : 0);
   return true;
+}
+
+function startFirstCheck() {
+  if (!openBuilder()) return;
+  fields.kind.value = 'web';
+  configureTargets();
+  fields.target.value = studio.demo;
+  if (!fields.target.value) return showError(Error('The local demo is unavailable.'));
+  campaignProfileControls({ clear: true });
+  fields.namedItem('name').value = 'First cart total';
+  fields.agent.value = 'Local';
+  fields.source.value = 'docs';
+  fields.mode.value = 'standard';
+  fields.docs.value = 'click Add to cart | see $13.75';
+  fields.docs.dispatchEvent(new Event('input', { bubbles: true }));
+  controls();
+  $('#importStatus').textContent = 'Sample check loaded. Confirm the local coffee storefront, then draft and review it.';
+  fields.docs.focus();
 }
 
 let catalogTests = [];
@@ -1732,6 +1753,7 @@ document.addEventListener('click', async (event) => {
   }
   if ('refresh' in data) return render();
   if ('back' in data) return step(Number(data.back));
+  if ('firstCheck' in data) return startFirstCheck();
   if ('new' in data || 'copy' in data) return openBuilder(item);
   if (data.desktopAction) {
     button.disabled = true;

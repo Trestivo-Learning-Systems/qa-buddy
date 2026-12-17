@@ -83,3 +83,11 @@ test('parameter errors offer fixed hints without disclosing provider text', asyn
     });
   }
 });
+
+test('API expectations bind to a preceding request in the same scenario', async () => {
+  const { parse } = await import('./planner.mjs');
+  assert.throws(() => parse('json /paid = true'), /Run api GET/);
+  assert.throws(() => parse('api GET /order | status 200\njson /paid = true'), /Run api GET/);
+  assert.throws(() => parse('api GET /order | json /wrong~3 = null'), /Line 1/);
+  assert.equal(parse('api GET /order | json /a~1b = false')[0].steps.length, 2);
+});

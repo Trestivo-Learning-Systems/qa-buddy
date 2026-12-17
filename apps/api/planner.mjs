@@ -72,6 +72,10 @@ export function parse(script, app) {
       steps.length <= 24 && steps.every((step) => validStep(step, app)) && assertion.test(steps.at(-1)),
       `Line ${index + 1}: ${syntax} Up to 24 steps of 250 characters.`,
     );
+    const firstResponseCheck = steps.findIndex(step => /^(json|status) /.test(step));
+    if (firstResponseCheck >= 0)
+      requireValid(steps.slice(0, firstResponseCheck).some(step => step.startsWith('api GET ')),
+        `Line ${index + 1}: Run api GET before checking the response.`);
     return { steps, edge, profile: prefix?.[1] };
   });
 }
@@ -343,7 +347,7 @@ export async function learn(input) {
       .filter(Boolean)
       .map((line) => {
         const body = line.replace(/^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?/i, '');
-        if (/^(?:outcome|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
+        if (/^(?:api GET|outcome|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
           return line;
         // Keep ordinary requirements like "Submit the form" as text.
         if (app.kind === 'windows' && windowsAction(body.split('|', 1)[0].trim())) return line;
@@ -478,6 +482,8 @@ export async function execute({
                 state: comparison.state,
                 difference: comparison.difference,
                 baseline: comparison.baseline,
+                changedPixels: comparison.changedPixels,
+                bounds: comparison.bounds,
               };
             }
           }

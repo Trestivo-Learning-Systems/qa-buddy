@@ -5,6 +5,8 @@ import {
   parseSections,
   classify,
   batchText,
+  batchPlans,
+  planManifest,
   problem,
   restoreQueue,
   saveQueue,
@@ -137,4 +139,14 @@ test('limits apply to combined requirements and large imports fail without trunc
   await assert.rejects(read('old.doc', 'hello'), /supported/);
   await assert.rejects(read('large.pdf', new Uint8Array(10485761)), /10 MB/);
   await assert.rejects(read('broken.csv', 'Steps,Expected\n"unfinished,yes'), /quotes/);
+});
+
+test('ready cases are split into reviewable plans with a source-ID manifest', async () => {
+  const cases = await read('bulk.csv', 'ID,Title,Steps,Expected\n' + Array.from({ length: 17 }, (_, i) => `C-${i + 1},Item ${i + 1},Click Add to cart,Item ${i + 1}`).join('\n'));
+  const plans = batchPlans('', cases);
+  assert.deepEqual(plans.map((plan) => plan.cases.length), [16, 1]);
+  const manifest = planManifest('', cases);
+  assert.equal(manifest.format, 'qa-buddy-migration-manifest-1');
+  assert.equal(manifest.plans[0].sourceCases[0].id, 'C-1');
+  assert.equal(manifest.plans[1].sourceCases[0].id, 'C-17');
 });

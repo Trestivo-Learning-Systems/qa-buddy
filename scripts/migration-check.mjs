@@ -104,6 +104,14 @@ try {
     file('bulk.txt', Array.from({ length: 100 }, (_, i) => 'see Item ' + i).join('\n')),
   );
   await counts.filter({ hasText: '100 Ready' }).waitFor();
+  const [manifest] = await Promise.all([page.waitForEvent('download'), page.click('#saveManifest')]);
+  const manifestData = JSON.parse(await readFile(await manifest.path(), 'utf8'));
+  assert.equal(manifestData.plans.length, 7);
+  // This dialog appends to the four scenarios already in setup, so the first
+  // plan has the remaining capacity rather than a fresh plan's full 16.
+  assert.equal(manifestData.plans[0].scenarios, 12);
+  await page.click('#planBatches');
+  await page.locator('#migrationNotice').filter({ hasText: 'Plan 1 of 7' }).waitFor();
   await page.click('#nextBatch');
   assert.match(await page.innerText('#batchCount'), /12 selected.*16\/16/);
   await page.click('#closeMigration');

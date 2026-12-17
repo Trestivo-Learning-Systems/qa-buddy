@@ -112,3 +112,39 @@ export function decision(item) {
      : ''
  }</article>`;
 }
+
+// Diagnose only the recorded step. Never change an approved assertion or release state.
+export function triage(item, result, failure, campaigns) {
+  const same = (test) => test.project === failure.project && test.title === failure.title;
+  const step = failure.steps?.find((s) => s.status === 'failed');
+  const action = step?.step.split(' ')[0];
+  const hint = action === 'outcome'
+    ? /unavailable/i.test(failure.error?.message)
+      ? 'Check adapter connectivity and permissions before retrying.'
+      : 'Compare the downstream record with the expected outcome for this reference.'
+    : ['status','api','json'].includes(action)
+      ? 'Check the response status and payload against the approved API contract.'
+      : ['fill','click','choose','available','upload'].includes(action)
+        ? 'Inspect the control name, identity and enabled state. Review any replacement before reuse.'
+        : 'Compare the expected result with the last completed step and captured evidence.';
+  const prior = campaigns.filter(c => c.target === item.target && c.script === item.script &&
+    c.fixture === item.fixture && c.mode === item.mode &&
+    c.release?.environment === item.release?.environment &&
+    JSON.stringify(c.profiles) === JSON.stringify(item.profiles) &&
+    JSON.stringify(c.testOptions) === JSON.stringify(item.testOptions))
+    .flatMap(c => c.results)
+    .filter(r => Date.parse(r.startedAt) < Date.parse(result.startedAt) && r.tests?.some(same))
+    .sort((a,b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  const clean = prior.find(r => r.release?.underlying === 'ready' && r.release.provenance?.verified &&
+    r.failed === 0 && r.skipped === 0);
+  const repeat = prior.filter(r => r.failures?.some(same)).length;
+  const fixture = result.fixtureReceipt || (item.fixtureReceipt?.round === result.round && item.fixtureReceipt);
+  return [
+    hint,
+    step && 'Failed step ' + (failure.steps.indexOf(step) + 1) + ' · ' + action + ' · ' + step.durationMs + ' ms',
+    'Previous failures for this check ' + repeat + ' of ' + prior.length + ' comparable rounds',
+    clean ? 'Last clean build ' + clean.release.provenance.build : 'No earlier clean build in comparable history',
+    item.fixture === 'managed' && (fixture?.cleaned ? 'Cleanup confirmed' : 'Cleanup evidence unavailable'),
+    failure.steps?.some(s => s.healed) && 'A control was recovered during this check. Inspect the replacement.',
+  ].filter(Boolean);
+}

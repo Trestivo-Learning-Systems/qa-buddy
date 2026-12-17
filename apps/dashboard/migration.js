@@ -59,6 +59,19 @@ export function mountMigration({ esc, apply, existing }) {
     $('batchCount').textContent = summary;
     $('applyBatch').textContent = startNew ? 'Start campaign setup' : 'Append to requirements';
     $('applyBatch').disabled = busy || invalid || !batch.length;
+    let plans;
+    try {
+      plans = tools.batchPlans(base(), cases);
+    } catch (error) {
+      $('planBatches').disabled = $('saveManifest').disabled = true;
+      $('planSummary').textContent = error.message;
+      return;
+    }
+    $('planBatches').disabled = busy || !plans.length;
+    $('saveManifest').disabled = busy || !plans.length;
+    $('planSummary').textContent = plans.length
+      ? plans.length + ' reviewable campaign plan' + (plans.length === 1 ? '' : 's') + ' ready'
+      : 'No ready cases to plan.';
   }
 
   function show(item) {
@@ -210,6 +223,25 @@ export function mountMigration({ esc, apply, existing }) {
     current = batch[0];
     render();
     list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  };
+  $('planBatches').onclick = () => {
+    const plans = tools.batchPlans(base(), cases);
+    if (!plans.length) return;
+    for (const item of cases) item.selected = false;
+    search.value = filter.value = '';
+    for (const item of plans[0].cases) item.selected = true;
+    current = plans[0].cases[0];
+    notice.textContent =
+      'Plan 1 of ' + plans.length + ' selected. Add it to campaign setup, then return and choose the next plan.';
+    render();
+  };
+  $('saveManifest').onclick = () => {
+    const data = JSON.stringify(tools.planManifest(base(), cases), null, 2);
+    const link = document.createElement('a');
+    link.download = 'qa-migration-manifest.json';
+    link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   $('applyBatch').onclick = () => {
     try {

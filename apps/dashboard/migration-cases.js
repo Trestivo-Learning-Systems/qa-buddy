@@ -173,7 +173,7 @@ export function problem(script) {
   if (!script.trim() || /[\r\n]/.test(script)) return 'Use one scenario per line.';
   const parts = script.split('|').map((step) => step.trim());
   if (parts.length > 24) return 'Split this case into at most 24 steps.';
-  if (parts.some((step) => !validStep(step) || /^(?:api |status |upload |outcome )/.test(step)))
+  if (parts.some((step) => !validStep(step) || /^(?:api |status |json |upload |outcome )/.test(step)))
     return 'Check step syntax, remove sensitive inputs and keep each step to 250 characters.';
   if (!assertion.test(parts.at(-1))) return 'End with an assertion such as see Welcome.';
   return '';
@@ -221,6 +221,51 @@ export function batchText(existing, cases) {
       'This batch exceeds 16 scenarios or 12,000 characters. Choose fewer cases or start a new campaign.',
     );
   return text;
+}
+
+/**
+ * Split reviewed, runnable cases into independently reviewable campaign plans.
+ * The caller still creates and approves each campaign, so this does not imply
+ * that every imported case has been tested.
+ */
+export function batchPlans(existing, cases) {
+  const plans = [];
+  let batch = [];
+  const prefix = existing.trim();
+  for (const item of cases) {
+    if (item.status !== 'Ready' || item.draft != null || item.staged) continue;
+    try {
+      batchText(plans.length ? '' : prefix, [...batch, item]);
+      batch.push(item);
+    } catch {
+      if (!batch.length) throw Error('The next case does not fit. Start a new campaign or shorten the draft.');
+      plans.push({ number: plans.length + 1, cases: batch, script: batchText(plans.length ? '' : prefix, batch) });
+      batch = [item];
+      batchText('', batch);
+    }
+  }
+  if (batch.length)
+    plans.push({ number: plans.length + 1, cases: batch, script: batchText(plans.length ? '' : prefix, batch) });
+  return plans;
+}
+
+/** A portable traceability record that links every imported source ID to its proposed plan. */
+export function planManifest(existing, cases) {
+  const plans = batchPlans(existing, cases);
+  return {
+    format: 'qa-buddy-migration-manifest-1',
+    generatedAt: new Date().toISOString(),
+    plans: plans.map((plan) => ({
+      plan: plan.number,
+      scenarios: plan.cases.length,
+      sourceCases: plan.cases.map((item) => ({
+        id: item.id || null,
+        title: item.title || null,
+        source: item.source,
+        scenario: item.script,
+      })),
+    })),
+  };
 }
 
 const savedKeys = [

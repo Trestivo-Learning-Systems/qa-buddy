@@ -29,7 +29,7 @@ function scenarios(text, delimiter) {
       const result = row[expected].trim();
       if (!result || /[\n|]/.test(result))
         throw new Error(`Row ${index + 2} needs one expected result without line breaks or pipes.`);
-      const assertion = result.match(/^(see|available|absent|ocr|image|status|outcome) /i);
+      const assertion = result.match(/^(see|available|absent|ocr|image|status|json|outcome) /i);
       actions.push(
         assertion ? assertion[0].toLowerCase() + result.slice(assertion[0].length) : 'see ' + result,
       );

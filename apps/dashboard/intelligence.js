@@ -260,8 +260,13 @@ export async function renderIntelligence(api, apps, draft, member) {
         return;
       }
       paint(data);
-      if (['publish', 'sync', 'signal'].includes(action)) {
-        const panel = body.querySelector(action === 'signal' ? '#signals' : '#confluence');
+      const signalAction = ['signal', 'confirmSignal', 'revokeSignal'].includes(action);
+      if (signalAction || ['publish', 'sync'].includes(action)) {
+        const panel = body.querySelector(signalAction ? '#signals' : '#confluence');
+        if (signalAction) {
+          panel.querySelector('[aria-label="Risk to link"]').value = params.source + '\u0000' + params.reference.trim();
+          if (params.flow) panel.querySelector('[aria-label="Workflow to confirm"]').value = params.flow;
+        }
         panel.open = true;
         panel.scrollIntoView();
       }
@@ -427,27 +432,60 @@ export async function renderIntelligence(api, apps, draft, member) {
     description.placeholder = 'Affected feature or changed file. Include terms used by your tests.';
     description.setAttribute('aria-label', 'Affected feature');
     description.maxLength = 800;
+    const risk = el('select'), workflow = el('select');
+    risk.setAttribute('aria-label', 'Risk to link');
+    workflow.setAttribute('aria-label', 'Workflow to confirm');
+    for (const signal of data.signals)
+      risk.add(new Option(signal.source + ' · ' + signal.reference, signal.source + '\u0000' + signal.reference));
+    for (const item of data.workflows)
+      workflow.add(new Option(item.name + ' · ' + item.project, item.flow));
     quality.append(
       el(
         'p',
-        'Top five to review. Matches use shared terms in steps and names. Review the full traceability table before relying on coverage.',
+        'Highest priority first. Review confirmed links and up to five suggestions per signal.',
       ),
       table(
         ['Signal', 'Evidence', 'Potential regression tests'],
         data.signals
-          .slice(0, 5)
           .map((s) => [
             s.source + ' · ' + s.reference + ' · ' + s.note,
-            s.evidence,
-            s.candidates.map((w) => w.name + ' (' + w.terms.join(', ') + ')').join('\n') || 'Test needed',
+            s.evidence + (s.suggestedEvidence !== s.evidence ? '\nSuggested: ' + s.suggestedEvidence : ''),
+            s.candidates.map((w) => w.name + (w.confirmed ? ' · confirmed · ' + w.state : '') + (w.terms.length ? ' (' + w.terms.join(', ') + ')' : '')).join('\n') || 'Test needed',
           ]),
       ),
+      el('p', 'Confirm a link only after reviewing the requirement or defect and its intended workflow. Suggested matches are not coverage evidence.'),
+      risk,
+      workflow,
+      command('Confirm workflow link', () => {
+        const [source, reference] = risk.value.split('\u0000');
+        return act('confirmSignal', { source, reference, flow: workflow.value });
+      }),
+      command('Revoke workflow link', () => {
+        const [source, reference] = risk.value.split('\u0000');
+        return act('revokeSignal', { source, reference, flow: workflow.value });
+      }),
       source,
       ref,
       description,
       command('Add or update signal', () =>
         act('signal', { source: source.value, reference: ref.value, note: description.value }),
       ),
+      el('h3', 'Risk coverage'),
+      el('p', 'Current pass means a linked workflow has passing evidence from the last 30 days. Unlinked risks and missing evidence remain visible.'),
+      table(
+        ['Workflow', 'Lane', 'Evidence state', 'Last observed'],
+        data.coverage.map((item) => [item.name, item.project, item.state, item.latest || 'Never']),
+      ),
+      data.signalHistory?.length
+        ? el(
+            'p',
+            'Traceability history · ' +
+              data.signalHistory
+                .slice(-5)
+                .map((item) => item.kind === 'signalLink' ? 'confirmed ' + item.reference : 'revoked ' + item.reference)
+                .join(' · '),
+          )
+        : el('p', 'No traceability decisions recorded.'),
     );
     const confluence = group(
       'Confluence Cloud · ' +

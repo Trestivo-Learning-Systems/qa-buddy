@@ -35,3 +35,9 @@ test('reject malformed and oversized documents without truncation', async () => 
   await assert.rejects(read('a.txt', 'a'.repeat(16001)), /16,000/);
   await assert.rejects(read('a.csv', 'a'.repeat(1048577)), /1 MB/);
 });
+
+test('local planning preserves a JSON response assertion imported from TSV', async () => {
+  const docs = await read('order.tsv', 'Steps\tExpected Result\napi GET /order\tjson /paid = true');
+  const plan = await learn({ docs, target: targets[0], agent: 'Local', source: 'docs', mode: 'standard' });
+  assert.equal(plan.script, 'api GET /order | json /paid = true');
+});

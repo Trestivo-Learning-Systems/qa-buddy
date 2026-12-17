@@ -106,6 +106,7 @@
         <div class="actions">
           <button class="light" id="dismiss">Skip introduction</button>
           <button data-new>Start demo →</button>
+          <button class="light" data-first-check>Use the $13.75 cart check →</button>
         </div>
       </article>
       <div id="stats" class="grid"></div>
@@ -723,13 +724,17 @@ Expected Result: $13.75</pre>
           <option>Ready</option><option>Review</option><option>Duplicate</option><option>Added</option>
         </select>
         <button class="light" id="nextBatch">Select next batch</button>
+        <button class="light" id="planBatches">Plan all ready cases</button>
+        <button class="light" id="saveManifest">Download source manifest</button>
       </div>
       <div class="migration-panels">
         <div id="caseList" aria-label="Cases"></div>
         <div id="casePreview"></div>
       </div>
       <small>Ready means the syntax checks passed. Confirm labels and prerequisites before running.
-        Added cases have been copied to setup. Save progress before reloading to keep the queue.</small>
+        Added cases have been copied to setup. Plans stay reviewable and each plan becomes a separate campaign.
+        Save progress before reloading to keep the queue.</small>
+      <p id="planSummary" role="status"></p>
       <div class="migration-row">
         <strong id="batchCount" role="status"></strong>
         <button class="light" id="clearSelection">Deselect all</button>

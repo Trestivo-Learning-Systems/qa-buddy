@@ -326,7 +326,7 @@ async function browserControls(page) {
 }
 function parseStep(step) {
   const action = step.match(
-    /^(click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status)\b/,
+    /^(click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status|json)\b/,
   );
   if (!action) throw new Error(`Unsupported desktop step: ${step}`);
   return { action: action[1], value: step.slice(action[0].length).trim() };
@@ -506,8 +506,16 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
         result.accessibility = await page.evaluate(() => {
           const problems = [];
           if (!document.documentElement.lang) problems.push('Document has no language.');
+          if (!document.title.trim()) problems.push('Document has no title.');
           document.querySelectorAll('img').forEach((image) => {
             if (!image.hasAttribute('alt')) problems.push('Image missing alt text.');
+          });
+          document.querySelectorAll('iframe').forEach((frame) => {
+            if (!frame.title.trim()) problems.push('Embedded frame has no title.');
+          });
+          document.querySelectorAll('button,[role="button"]').forEach((button) => {
+            if (!(button.textContent || '').trim() && !button.getAttribute('aria-label') && !button.getAttribute('aria-labelledby'))
+              problems.push('Button has no accessible name.');
           });
           document.querySelectorAll('input,select,textarea').forEach((field) => {
             if (field.type !== 'hidden' && !field.labels?.length && !field.getAttribute('aria-label'))
@@ -589,6 +597,30 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
         if (!lastResponse) throw Error('Run an api GET step before status.');
         if (lastResponse.status() !== Number(value))
           throw Error(`Expected HTTP ${value}, received ${lastResponse.status()}`);
+        return;
+      }
+      if (action === 'json') {
+        if (!lastResponse) throw Error('Run an api GET step before a JSON assertion.');
+        const marker = value.indexOf(' = ');
+        const pointer = value.slice(0, marker);
+        const expected = JSON.parse(value.slice(marker + 3));
+        let body;
+        try {
+          body = await lastResponse.json();
+        } catch {
+          throw Error('The API response was not JSON.');
+        }
+        const actual = pointer
+          .slice(1)
+          .split('/')
+          .reduce((current, segment) => {
+            if (current == null || typeof current !== 'object' ||
+                (Array.isArray(current) && !/^(0|[1-9]\d*)$/.test(segment)) || !Object.hasOwn(current, segment.replace(/~1/g, '/').replace(/~0/g, '~')))
+              return undefined;
+            return current[segment.replace(/~1/g, '/').replace(/~0/g, '~')];
+          }, body);
+        if (actual === undefined || JSON.stringify(actual) !== JSON.stringify(expected))
+          throw Error(`JSON value at ${pointer} did not match the approved expectation.`);
         return;
       }
       if (action === 'reload') return page.reload({ waitUntil: 'domcontentloaded' });

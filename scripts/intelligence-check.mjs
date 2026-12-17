@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { chromium } from '@playwright/test';
+import { signInForCheck } from './dashboard-login.mjs';
 
 const dashboard = process.env.PACK_DASHBOARD_URL || 'http://127.0.0.1:4175';
 const target = 'http://127.0.0.1:4578/';
@@ -27,15 +28,14 @@ const app = createServer((req, res) => {
 await once(app, 'listening');
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+await signInForCheck(page, dashboard);
 page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 async function api(path, body) {
-  const res = await fetch(
+  const res = await page.request.fetch(
     dashboard + '/api/' + path,
-    body
-      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-      : {},
+    body ? { method: 'POST', headers: { 'content-type': 'application/json' }, data: body } : {},
   );
   const data = await res.json();
   assert.ok(res.ok, data.error);
@@ -117,6 +117,13 @@ try {
   const evidence = await report();
   assert.ok(!evidence.defaults.some((r) => r.campaign === failed.id));
   const flow = evidence.workflows.find((w) => w.observations.some((o) => o.campaign === failed.id));
+  const riskReference = name + ' risk';
+  await report('signal', { source: 'change', reference: riskReference, note: 'Shipping pickup readiness' });
+  const linked = await report('confirmSignal', { source: 'change', reference: riskReference, flow: flow.flow });
+  assert.ok(linked.signalLinks.some((link) => link.reference === riskReference && link.flow === flow.flow));
+  const unlinked = await report('revokeSignal', { source: 'change', reference: riskReference, flow: flow.flow });
+  assert.ok(!unlinked.signalLinks.some((link) => link.reference === riskReference && link.flow === flow.flow));
+  assert.ok(unlinked.signalHistory.some((item) => item.kind === 'revokeSignalLink' && item.reference === riskReference));
   const observation = flow.observations.find((o) => o.campaign === failed.id);
   await report('defect', { reference: name, observation: observation.id, outcome: 'caught' });
   await report('defect', { reference: name + ' escape', outcome: 'escaped' });

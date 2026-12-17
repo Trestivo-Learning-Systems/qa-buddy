@@ -1,5 +1,7 @@
 # JCA QA Buddy
 
+[First check, bulk plans, failure review and CI](docs/qa-workflows.md) · [Capability backlog](docs/qa-backlog.md)
+
 **Self-hosted beta · 0.2.0-beta.3** · [Operator quick reference](docs/README.md) · [Install or upgrade](docs/beta.md) · [Learn a system](docs/knowledge.md) · [Test conditions](docs/testing-options.md) · [Release decisions](docs/verification.md)
 
 Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).

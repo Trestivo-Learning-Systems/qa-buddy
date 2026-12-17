@@ -10,10 +10,10 @@ Choose one locale and time zone when a journey depends on formatting, dates or l
 
 ## Additional evidence
 
-- **Basic accessibility checks** find a missing document language, image alternative text and unlabeled editable fields. They complement manual keyboard and assistive-technology review.
-- **Visual fingerprint** records a SHA-256 digest and byte size of the current rendered image. Use guest checks on the local web runner. Open the image inside Round reports and inspect it before approving it as a baseline. Run the same scenario again under matching target, lane, browser, locale, time zone and network settings. A changed image needs review. Approval never rewrites the recorded release decision. Visual capture is disabled for signed-in identities. An approved baseline is local to the target, scenario lane, browser, locale, time zone and network condition. It can be reused by later campaigns with those same conditions.
+- **Basic accessibility checks** find a missing document language or title, image alternative text, unlabeled editable fields, unnamed buttons and untitled frames. They complement manual keyboard and assistive-technology review.
+- **Visual fingerprint** records a SHA-256 digest and byte size of the current rendered image. Use guest checks on the local web runner. Open the image inside Round reports and inspect it before approving it as a baseline. A changed image shows the changed-pixel count and its bounding area for review. Approval never rewrites the recorded release decision. Visual capture is disabled for signed-in identities. An approved baseline is local to the target, scenario lane, browser, locale, time zone and network condition. It can be reused by later campaigns with those same conditions.
 - **Navigation timing** records browser navigation and DOM-content-loaded timing. It is diagnostic evidence, not a performance service-level agreement.
-- **Read-only API assertions** permit steps in the form `api GET /health | status 200`. Requests must stay on the selected application origin. They do not permit writes, headers or credentials in the plan.
+- **Read-only API assertions** permit steps in the form `api GET /health | status 200` and `api GET /order/QA-42 | json /paid = true`. JSON paths use RFC 6901-style pointers and compare JSON values exactly. Requests must stay on the selected application origin. They do not permit writes, headers or credentials in the plan.
 
 ## File inputs and safe data
 

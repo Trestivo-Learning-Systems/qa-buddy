@@ -1,4 +1,4 @@
-import { qualitySignal, qualityLinks } from './quality-signals.mjs';
+import { qualitySignal, qualityLinks, qualityCoverage } from './quality-signals.mjs';
 import { pageStatus, publish } from './confluence.mjs';
 import { sessionMap, combineMaps } from './navigation.mjs';
 import { db } from './db.mjs';
@@ -85,7 +85,7 @@ export async function report(target) {
               role: role || 'Guest',
               project,
               steps,
-              expected: steps.filter((s) => /^(see|absent|available|status|image|ocr|outcome) /.test(s)),
+              expected: steps.filter((s) => /^(see|absent|available|status|json|image|ocr|outcome) /.test(s)),
               observations: [],
               configurations: [],
             });
@@ -111,7 +111,8 @@ export async function report(target) {
   for (const { state } of runs.rows) include(state, state.name);
   const defaults = new Map(),
     rules = new Map(),
-    defects = new Map();
+    defects = new Map(),
+    signalLinks = new Map();
   for (const event of events) {
     if (event.kind === 'default') defaults.set(event.scope, event);
     if (event.kind === 'revoke') defaults.delete(event.scope);
@@ -119,6 +120,8 @@ export async function report(target) {
     if (event.kind === 'retire') rules.delete(event.rule);
     if (event.kind === 'defect') defects.set(event.reference, event);
     if (event.kind === 'observed') workflows.get(event.flow)?.observations.push(event);
+    if (event.kind === 'signalLink') signalLinks.set([event.source, event.reference, event.flow].join('\0'), event);
+    if (event.kind === 'revokeSignalLink') signalLinks.delete([event.source, event.reference, event.flow].join('\0'));
   }
   const result = {
     target,
@@ -134,6 +137,7 @@ export async function report(target) {
     rules: [...rules.values()],
     defaults: [...defaults.values()],
     defects: [...defects.values()],
+    signalHistory: events.filter((e) => ['signalLink', 'revokeSignalLink'].includes(e.kind)),
     events: events.filter((e) =>
       ['request', 'decision', 'reuse', 'auth', 'revoke', 'default', 'retire'].includes(e.kind),
     ),
@@ -164,7 +168,9 @@ export async function report(target) {
   for (const defect of result.defects)
     signals.push({ source: 'defect', reference: defect.reference, note: defect.note || defect.reference });
   signals.push(...events.filter((e) => e.kind === 'signal'));
-  result.signals = qualityLinks(signals, result.workflows);
+  result.signalLinks = [...signalLinks.values()];
+  result.signals = qualityLinks(signals, result.workflows, result.signalLinks);
+  result.coverage = qualityCoverage(signals, result.workflows, result.signalLinks);
   result.confluence = await pageStatus(db, target);
   result.sections = buildHandbook(result);
   return result;
@@ -258,6 +264,28 @@ export async function intelligence(input) {
     await db.query('UPDATE handbook_pages SET auto_sync=$2 WHERE target=$1', [target, input.enabled]);
   } else if (action === 'signal') {
     await logEvent(target, 'signal', qualitySignal(input));
+  } else if (action === 'confirmSignal') {
+    const source = typeof input.source === 'string' ? input.source : '';
+    const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
+    const flow = typeof input.flow === 'string' ? input.flow : '';
+    requireValid(
+      current.signals.some((signal) => signal.source === source && signal.reference === reference) &&
+        current.workflows.some((workflow) => workflow.flow === flow),
+      'Choose a known risk and workflow before confirming traceability.',
+    );
+    await logEvent(target, 'signalLink', { source, reference, flow, confirmed: true });
+  } else if (action === 'revokeSignal') {
+    const source = typeof input.source === 'string' ? input.source : '';
+    const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
+    const flow = typeof input.flow === 'string' ? input.flow : '';
+    requireValid(
+      current.signalLinks.some(
+        (link) => link.source === source && link.reference === reference && link.flow === flow,
+      ),
+      'Choose an active traceability link to revoke.',
+    );
+    // Retaining this event preserves the original approval and its correction in the audit history.
+    await logEvent(target, 'revokeSignalLink', { source, reference, flow });
   } else if (action === 'contribute') {
     const author = typeof input.author === 'string' && input.author.trim();
     requireValid(

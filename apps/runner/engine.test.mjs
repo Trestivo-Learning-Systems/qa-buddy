@@ -115,8 +115,10 @@ test('a named PNG crop can locate and activate a visual-only control', async (t)
 test('web test options capture safe quality evidence and read-only API status', async (t) => {
   const server = createServer((req, res) => {
     if (req.url === '/health') return res.writeHead(204).end();
+    if (req.url === '/issues') return res.end('<html lang="en"><button></button><iframe></iframe></html>');
+    if (req.url === '/order') return res.end(JSON.stringify({ paid: true, items: ["coffee"] }));
     res.end(
-      '<!doctype html><html lang="en"><img alt="Coffee"><label>Search<input></label><p>Ready</p></html>',
+      '<!doctype html><html lang="en"><title>Coffee</title><img alt="Coffee"><label>Search<input></label><p>Ready</p></html>',
     );
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -133,10 +135,24 @@ test('web test options capture safe quality evidence and read-only API status', 
   t.after(() => driver.close());
   await driver.step('api GET /health');
   await driver.step('status 204');
+  await driver.step('api GET /order');
+  await driver.step('json /paid = true');
+  await assert.rejects(driver.step('json /paid = "true"'), /did not match/);
+  await assert.rejects(driver.step('json /items/length = 1'), /did not match/);
+  await driver.step('json /items/0 = "coffee"');
+  await driver.step('json /items = ["coffee"]');
   const evidence = await driver.quality();
   assert.deepEqual(evidence.accessibility, []);
   assert.match(evidence.visual.sha256, /^[a-f0-9]{64}$/);
   assert.ok(evidence.performance.loadMs >= 0);
+  const issues = await openSession(
+    { kind: 'web', path: `http://127.0.0.1:${server.address().port}/issues` },
+    { testOptions: { checks: { accessibility: true } } },
+  );
+  t.after(() => issues.close());
+  assert.deepEqual((await issues.quality()).accessibility, [
+    'Document has no title.', 'Embedded frame has no title.', 'Button has no accessible name.',
+  ]);
 });
 
 test('offline condition starts after the first document has loaded', async (t) => {

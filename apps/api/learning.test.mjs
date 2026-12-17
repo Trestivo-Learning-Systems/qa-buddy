@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { windowsDecision, sessionMap, combineMaps, navigateRoute } from './navigation.mjs';
 import { authenticateMember, authorize } from './access.mjs';
-import { qualityLinks } from './quality-signals.mjs';
+import { qualityLinks, qualityCoverage } from './quality-signals.mjs';
 import { sendPage } from './confluence.mjs';
 import { interpretScreen } from './screen-advice.mjs';
 import { checkOutcome } from './outcomes.mjs';
@@ -140,7 +140,7 @@ test('Confluence sends escaped storage content, updates only linked versions, sk
     /conflict/,
   );
 });
-test('changed files and defects map to candidate regression checks, without treating them as proof', () => {
+test('changed files and defects require an owner-confirmed workflow link before becoming coverage', () => {
   const rows = qualityLinks(
     [
       { source: 'change', reference: 'a', note: 'src/orders.js' },
@@ -150,6 +150,22 @@ test('changed files and defects map to candidate regression checks, without trea
   );
   assert.equal(rows[0].evidence, 'No matching workflow');
   assert.equal(rows[1].candidates[0].id, '1');
+  assert.equal(rows[1].evidence, 'Needs owner confirmation');
+  const confirmed = qualityLinks(
+    [{ source: 'defect', reference: 'b', note: 'missing invoice' }],
+    [{ flow: '1', name: 'Orders', steps: ['see Invoice'], observations: [{ passed: true, at: new Date().toISOString() }] }],
+    [{ source: 'defect', reference: 'b', flow: '1' }],
+  );
+  assert.equal(confirmed[0].evidence, 'Confirmed passing check');
+  const coverage = qualityCoverage([], [{ flow: '1', name: 'Orders', project: 'standard', observations: [] }], []);
+  assert.equal(coverage[0].state, 'Unlinked risk');
+  const stale = qualityCoverage(
+    [],
+    [{ flow: '1', name: 'Orders', project: 'standard', observations: [{ passed: true, at: '2026-01-01T00:00:00.000Z' }] }],
+    [{ flow: '1' }],
+    Date.parse('2026-02-01T00:00:01.000Z'),
+  );
+  assert.equal(stale[0].state, 'Stale');
 });
 test('direct image analysis needs no OCR binary and cannot suggest an unknown action. API checks are target scoped', async (t) => {
   let received,
@@ -237,4 +253,13 @@ test('Windows decisions pin one window, prefer IDs and avoid learning incomplete
   assert.match(JSON.stringify(map.result.boundaries), /Partial coverage/);
   assert.throws(() => map.verify({ ...current, windowToken: '3' }), /changed/);
   assert.throws(() => authorize({ role: 'tester' }, 'POST', '/api/intelligence', { action: 'retireScan' }), /managers/);
+});
+
+test('explicit risk links survive missing keywords and stale evidence cannot turn green', () => {
+  const signals = [{ source: 'requirement', reference: 'A', note: 'invoice' }];
+  const links = [{ source: 'requirement', reference: 'A', flow: '1' }];
+  const flow = { flow: '1', name: 'Checkout', steps: [], observations: [{ passed: true, at: '2020-01-01' }] };
+  assert.equal(qualityLinks(signals, [flow], links)[0].evidence, 'Stale evidence');
+  assert.equal(qualityCoverage(signals, [{ ...flow, observations: [{ passed: true }] }], links)[0].state,
+    'No execution evidence');
 });

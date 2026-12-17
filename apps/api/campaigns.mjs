@@ -11,7 +11,7 @@ import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
 import { profileAction, restoreProfiles } from './profiles.mjs';
 import { authChallenge, promptText } from './mfa.mjs';
-import { factors, apps, pending, decisions, runnerKey, supervise, record, isRecording } from './sessions.mjs';
+import { demo, factors, apps, pending, decisions, runnerKey, supervise, record, isRecording } from './sessions.mjs';
 import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 import {
   evaluateRelease,
@@ -222,6 +222,7 @@ async function run(item) {
     });
     const result = {
       ...counts,
+      ...(item.fixtureReceipt ? { fixtureReceipt: { ...item.fixtureReceipt } } : {}),
       startedAt,
       round: item.round,
       healed: tests.flatMap((test) =>
@@ -413,6 +414,7 @@ export async function campaigns(method, path, input, authorization, actor) {
   if (method === 'GET' && path === '/api/studio')
     return {
       providers,
+      demo,
       apps,
       pending: pending(),
       decisions: decisions(),

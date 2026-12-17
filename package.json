@@ -55,7 +55,9 @@
     "client": "node apps/runner/dashboard-client.mjs",
     "start:central": "node --env-file-if-exists=.env scripts/dev.mjs --central",
     "test:central": "node --env-file-if-exists=.env scripts/central-check.mjs",
-    "setup:central": "node --env-file-if-exists=.env scripts/setup-central.mjs"
+    "setup:central": "node --env-file-if-exists=.env scripts/setup-central.mjs",
+    "rehearse": "node scripts/rehearse.mjs",
+    "gate": "node scripts/release-gate.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",

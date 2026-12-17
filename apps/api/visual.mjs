@@ -114,31 +114,53 @@ export async function compareVisual({ scope, caseId, png }) {
     : scoped('baselines', scope, baseline.sha256 + '.png');
   const bytes = await privateFile(path);
   requireValid(createHash('sha256').update(bytes).digest('hex') === baseline.sha256, 'Visual baseline changed after approval.', 409);
-  const before = PNG.sync.read(bytes);
-  const after = PNG.sync.read(png);
+  return comparePixels(PNG.sync.read(bytes), PNG.sync.read(png), png, baseline.sha256);
+}
+
+export function comparePixels(before, after, png, baselineHash) {
+
   if (before.width !== after.width || before.height !== after.height)
     return {
       state: 'changed',
       sha256: createHash('sha256').update(png).digest('hex'),
       difference: 100,
-      baseline: baseline.sha256,
+      baseline: baselineHash,
+      changedPixels: after.width * after.height,
+      bounds: { x: 0, y: 0, width: after.width, height: after.height },
     };
   let changed = 0;
+  let minX = before.width;
+  let minY = before.height;
+  let maxX = -1;
+  let maxY = -1;
   for (let index = 0; index < before.data.length; index += 4) {
     if (
       Math.abs(before.data[index] - after.data[index]) +
         Math.abs(before.data[index + 1] - after.data[index + 1]) +
         Math.abs(before.data[index + 2] - after.data[index + 2]) >
       18
-    )
+    ) {
       changed++;
+      const pixel = index / 4;
+      const x = pixel % before.width;
+      const y = Math.floor(pixel / before.width);
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
   }
   const difference = Math.round((10000 * changed) / (before.data.length / 4)) / 100;
+  const bounds = changed
+    ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+    : null;
   return {
-    state: difference === 0 ? 'matched' : 'changed',
+    state: changed === 0 ? 'matched' : 'changed',
     sha256: createHash('sha256').update(png).digest('hex'),
-    baseline: baseline.sha256,
+    baseline: baselineHash,
     difference,
+    changedPixels: changed,
+    bounds,
   };
 }
 
