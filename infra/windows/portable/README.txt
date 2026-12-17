@@ -167,3 +167,10 @@ PACK_RUNNER_PORT overrides 4180. Adjust the tunnel accordingly. Optional OCR
 steps require Tesseract on PATH.
 For a local preflight without starting a session run .\node.exe launcher.mjs --check
 from PowerShell in this directory. For updates extract a new verified package.
+
+Optional guest session video
+
+Install FFmpeg with the libvpx-vp9 encoder on the runner. Set PACK_VIDEO_FFMPEG
+to its full executable path if it is outside PATH. PACK_VIDEO_DIR overrides
+the default QA Buddy/Videos directory under the runner account home. Use a
+private folder and synthetic data. The dashboard reports the local file path.

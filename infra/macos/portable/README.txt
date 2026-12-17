@@ -62,3 +62,10 @@ catalog and test scripts.
 To check the extracted package from Terminal without starting a session, run
 
   ./node/bin/node launcher.mjs --check
+
+Optional guest session video
+
+Install FFmpeg with the libvpx-vp9 encoder on the runner. Set PACK_VIDEO_FFMPEG
+to its full executable path if it is outside PATH. PACK_VIDEO_DIR overrides
+the default QA Buddy/Videos directory under the runner account home. Use a
+private folder and synthetic data. The dashboard reports the local file path.

@@ -20,7 +20,7 @@ try {
     const name = entry.filename;
     assert.match(
       name,
-      /^(?:signin\/(?:chromium|firefox)\/(?:manifest\.json|background\.js|picker\.js|popup\.html|popup\.js)|node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|Open Dashboard\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|outbound|dashboard-client|team-client|catalog|engine|steps|step-syntax|auth|visual|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
+      /^(?:signin\/(?:chromium|firefox)\/(?:manifest\.json|background\.js|picker\.js|popup\.html|popup\.js)|node\.exe|QABuddy\.DesktopAgent\.exe|LICENSE|README\.txt|Start Runner\.cmd|Open Dashboard\.cmd|launcher\.mjs|licenses\/[\w.-]+|apps\/api\/http\.mjs|apps\/runner\/(?:server|outbound|dashboard-client|team-client|catalog|engine|steps|step-syntax|auth|visual|video|healing|decisions)\.mjs|node_modules\/pngjs\/(?:LICENSE|package.json|lib\/[\w-]+\.js))$/,
     );
     assert(!name.includes('..'));
     const data = await entry.getData(new Uint8ArrayWriter(), { checkSignature: true });
@@ -38,6 +38,7 @@ try {
     'apps/runner/dashboard-client.mjs',
     'apps/runner/team-client.mjs',
     'apps/runner/outbound.mjs',
+    'apps/runner/video.mjs',
     'launcher.mjs',
     'README.txt',
   ])

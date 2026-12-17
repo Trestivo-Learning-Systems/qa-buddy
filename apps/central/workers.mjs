@@ -7,6 +7,8 @@ import { requireValid as check } from '../api/http.mjs';
 const entry = new URL('../api/server.mjs', import.meta.url);
 const keys = [
   'PATH',
+  'PACK_VIDEO_FFMPEG',
+  'PACK_VIDEO_DIR',
   'HOME',
   'USERPROFILE',
   'SystemRoot',
@@ -47,6 +49,32 @@ export function workers(env, relay) {
       ? { ...env }
       : Object.fromEntries(keys.filter((k) => env[k]).map((k) => [k, env[k]]));
     if (!basic) {
+      // Other projects must not inherit an external vision destination or its credentials by default.
+      if (env.PACK_VISION_SHARED === '1') {
+        for (const key of [
+          'PACK_VISION_MODEL',
+          'PACK_VISION_ROUTES',
+          ...Object.keys(env).filter((key) => /^PACK_VISION_KEY_[A-Z0-9_]+$/.test(key)),
+          'PACK_VISION_URL',
+          'PACK_VISION_KEY',
+          'PACK_VISION_PORT',
+          'PACK_VISION_OCR',
+        ])
+          if (env[key]) config[key] = env[key];
+      }
+      if (env.PACK_RESEARCH_SHARED === '1') {
+        for (const key of [
+          'PACK_RESEARCH_CONFLUENCE_SITE',
+          'PACK_RESEARCH_CONFLUENCE_EMAIL',
+          'PACK_RESEARCH_CONFLUENCE_TOKEN',
+          'PACK_RESEARCH_SPACE_KEY',
+          'PACK_GRAPH_SEARCH_TOKEN',
+          'PACK_GRAPH_REGION',
+          'PACK_SHAREPOINT_SITE',
+          'PACK_BRAVE_SEARCH_KEY',
+        ])
+          if (env[key]) config[key] = env[key];
+      }
       for (const path of ['data', 'data/projects', cwd, join(cwd, 'data')]) await privateFolder(path);
       const options = '-c search_path=' + project.space;
       if (config.DATABASE_URL) {

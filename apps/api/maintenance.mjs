@@ -28,6 +28,8 @@ const exec = promisify(execFile);
 const format = 'qa-buddy-backup-1';
 // Keep this aligned with db.mjs and visual.mjs. Never enumerate the schema.
 const tables = [
+  'workflow_reports',
+  'research_settings',
   'learning_journals',
   'handbook_pages',
   'knowledge_events',
@@ -54,6 +56,8 @@ const mandatoryTables = [
   'artifacts',
 ];
 const deleteOrder = [
+  'workflow_reports',
+  'research_settings',
   'visual_baselines',
   'artifacts',
   'attempts',

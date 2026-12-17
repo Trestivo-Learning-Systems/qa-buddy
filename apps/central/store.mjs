@@ -4,6 +4,10 @@ import { roles, validName, passwordRecord, uuid } from './identity.mjs';
 
 export async function install(db) {
   await db.query(`
+    CREATE TABLE IF NOT EXISTS hub_settings (
+      singleton boolean PRIMARY KEY CHECK (singleton), parallel_runners boolean NOT NULL
+    );
+    INSERT INTO hub_settings VALUES (true,true) ON CONFLICT DO NOTHING;
     CREATE TABLE IF NOT EXISTS hub_projects (
       id text PRIMARY KEY, name text UNIQUE NOT NULL, space text UNIQUE, archived boolean NOT NULL DEFAULT false
     );

@@ -58,6 +58,7 @@ try {
     'decisions',
     'healing',
     'visual',
+    'video',
   ])
     await copy('apps/runner/' + name + '.mjs');
   await copy('LICENSE');

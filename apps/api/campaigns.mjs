@@ -1,5 +1,6 @@
+import {videoPolicy} from './video-policy.mjs';
 import { previewWindowsMap } from './intelligence.mjs';
-import { visionDestination } from './screen-advice.mjs';
+import { visionDestination,visionRouteLabel } from './screen-advice.mjs';
 import { interventionLog, logEvent } from './interventions.mjs';
 import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
@@ -226,10 +227,10 @@ async function run(item) {
       healed: tests.flatMap((test) =>
         test.steps
           .filter((step) => step.healed)
-          .map(({ step }) => ({ project: test.project, title: test.title, step })),
+          .map(({ step, replacement }) => ({ project: test.project, title: test.title, step, replacement })),
       ),
       failures: tests.filter((test) => test.error),
-      tests: tests.map(({ title, project, quality }) => ({ title, project, quality })),
+      tests: tests.map(({ title, project, quality, video }) => ({ title, project, quality,video })),
       delivery: 'JSON saved',
     };
     item.release ??= {
@@ -254,6 +255,14 @@ async function run(item) {
       passed: counts.passed,
       failed: counts.failed,
     });
+    if (result.healed.length && !counts.failed && !counts.skipped && tests.length === 1) {
+      try {
+        const { proposeRecovery } = await import('./project-learning.mjs');
+        result.proposal = await proposeRecovery(item, tests[0], counts.runId);
+      } catch {
+        result.proposalError = 'Unable to prepare a revision. Review the recovered steps.';
+      }
+    }
     item.results.push(result);
     item.status = 'reporting';
     await save(item);
@@ -398,7 +407,7 @@ async function verifyRound(id, input) {
   });
 }
 
-export async function campaigns(method, path, input, authorization) {
+export async function campaigns(method, path, input, authorization, actor) {
   if (method === 'POST')
     requireValid(input && typeof input === 'object' && !Array.isArray(input), 'Send a JSON object.');
   if (method === 'GET' && path === '/api/studio')
@@ -408,6 +417,7 @@ export async function campaigns(method, path, input, authorization) {
       pending: pending(),
       decisions: decisions(),
       vision: visionDestination(),
+      visionRoutes:visionRouteLabel(),
       parallel: env.PACK_PARALLEL_RUNNERS === '1',
       authChallenge: authChallenge(),
       targets,
@@ -437,7 +447,7 @@ export async function campaigns(method, path, input, authorization) {
         'Runner busy.',
         409,
       );
-    const result = await record(path.split('/').at(-1), input);
+    const result = await record(path.split('/').at(-1), input, actor);
     if (result.inventory) {
       if (result.inventory.surface === 'windows') {
         result.preview = await previewWindowsMap(result.target, result.inventory);
@@ -569,6 +579,7 @@ export async function campaigns(method, path, input, authorization) {
       });
       item = {
         ...campaignSettings,
+        video:videoPolicy(input.video,campaignSettings.profiles),
         adaptive: input.adaptive === true,
         askAgain: input.askAgain === true,
         autoHeal: Boolean(input.library && release.planId && input.autoHeal === true),

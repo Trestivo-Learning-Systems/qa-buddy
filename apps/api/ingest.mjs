@@ -250,11 +250,12 @@ export function ingestNormalized(payload) {
       durationMs: attempts.reduce((sum, a) => sum + a.durationMs, 0),
       retries: Math.max(0, attempts.length - 1),
       steps: Array.isArray(t.steps)
-        ? t.steps.map(({ step, status, durationMs, healed, decision }) => ({
+        ? t.steps.map(({ step, status, durationMs, healed, decision, replacement }) => ({
             ...(decision && typeof decision.choice === 'string' && typeof decision.policy === 'string'
               ? { decision: { choice: decision.choice.slice(0, 250), policy: decision.policy.slice(0, 30) } }
               : {}),
             ...(healed === true ? { healed: true } : {}),
+            ...(healed === true && typeof replacement === 'string' ? { replacement: replacement.slice(0,180) } : {}),
             step: String(step),
             status: String(status),
             durationMs: Math.round(durationMs) || 0,

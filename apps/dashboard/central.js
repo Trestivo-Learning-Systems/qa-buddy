@@ -115,13 +115,14 @@ export async function startTeam(account, { root, request, error, unlock }) {
     history: 'Project activity',
     projects: 'Projects',
     runners: 'Runners',
+    research: 'AI & knowledge sources',
     network: 'Network',
     users: 'Users',
     groups: 'Groups',
     access: 'Access',
     audit: 'Server activity',
   };
-  const admin = ['projects', 'runners', 'network', 'users', 'groups', 'access', 'audit'];
+  const admin = ['projects', 'runners', 'research', 'network', 'users', 'groups', 'access', 'audit'];
   let tab,
     generation = 0;
   const adminData = () => call('/api/admin');
@@ -174,6 +175,16 @@ export async function startTeam(account, { root, request, error, unlock }) {
         );
         return;
       }
+      if (tab === 'research') {
+        const { researchPanel } = await import('./research-ui.js');
+        const { apps } = await call(apiBase + '/studio');
+        if (version !== generation) return;
+        content.innerHTML = pick('Application','application',options(apps,'target','label')) + '<section></section>';
+        const picker = content.querySelector('select');
+        const panel = content.querySelector('section');
+        picker.onchange = () => researchPanel(panel,(path,data) => call(apiBase + '/' + path,data),picker.value,true);
+        return picker.onchange();
+      }
       if (tab === 'network') {
         const info = await call('/api/admin/network');
         if (version === generation) content.innerHTML = network(info);
@@ -182,10 +193,31 @@ export async function startTeam(account, { root, request, error, unlock }) {
       const data = await (admin.includes(tab) ? adminData() : project('overview'));
       if (version !== generation) return;
       if (tab === 'runners') {
-        const { runners } = await call(apiBase + '/pairing');
+        const [{ runners }, parallel] = await Promise.all([
+          call(apiBase + '/pairing'),
+          call('/api/admin/parallel'),
+        ]);
         if (version !== generation) return;
         const destinations = account.projects.filter((p) => p.id !== current.id && !p.archived);
         content.innerHTML =
+          card(
+            'Parallel execution',
+            '<p>Allow independent campaigns on separate runners within each project. Local applications share one slot per project.</p>' +
+              '<p>Currently ' +
+              (parallel.active ? 'on' : 'off') +
+              '. ' +
+              (parallel.pinned
+                ? 'Controlled by PACK_PARALLEL_RUNNERS.</p>'
+                : (parallel.selected !== parallel.active ? 'A change is pending restart.' : '') +
+                  '</p>' +
+                  form(
+                    'parallel',
+                    '<label><input type="checkbox" name="parallel" ' +
+                      (parallel.selected ? 'checked' : '') +
+                      '> Enable parallel execution for all projects</label>',
+                    'Save for next restart',
+                  )),
+          ) +
           card(
             'Runners in ' + esc(current.name),
             '<p><a href="#connections/pairing">Pair, verify or disconnect a runner</a> in this project.</p>' +
@@ -242,6 +274,12 @@ export async function startTeam(account, { root, request, error, unlock }) {
         delete data.test;
       }
       if (data.due) data.due = new Date(data.due).toISOString();
+      if (action === 'parallel') {
+        const result = await call('/api/admin/parallel', { enabled: 'parallel' in data });
+        return show('runners', result.active === result.selected
+          ? 'Saved. No restart needed.'
+          : 'Saved. Finish active campaigns before restarting QA Buddy to apply the change.');
+      }
       if (action === 'addresses') {
         const addresses = new FormData(form).getAll('address');
         if (!addresses.length) throw Error('Select at least one address.');

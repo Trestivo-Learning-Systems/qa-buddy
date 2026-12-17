@@ -31,6 +31,14 @@ export async function transaction(work) {
 }
 
 await db.query(`
+CREATE TABLE IF NOT EXISTS research_settings (
+  target text PRIMARY KEY, settings jsonb NOT NULL, documents jsonb NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS workflow_reports (
+  id uuid PRIMARY KEY, target text NOT NULL, name text NOT NULL, recorded_at timestamptz DEFAULT now(),
+  state text NOT NULL, report jsonb NOT NULL, plan jsonb
+);
+CREATE INDEX IF NOT EXISTS workflow_lookup ON workflow_reports(target,name,recorded_at DESC);
 CREATE TABLE IF NOT EXISTS learning_journals (
   target TEXT PRIMARY KEY, version BIGINT NOT NULL, journal JSONB NOT NULL
 );

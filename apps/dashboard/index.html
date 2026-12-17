@@ -73,11 +73,12 @@
           <h2>Learn from a session</h2>
           <p>Inspect the opening window once, or record a path in Desktop. Knowledge stores control types, IDs and action labels for this application. Use synthetic data only.</p>
           <label><input type="checkbox" required id="sandboxSession" /> This is a disposable guest environment.</label>
-          <div class="actions"><button>Inspect opening window</button><button class="light" type="button" id="mapDesktop">Record a path →</button></div>
+          <div class="actions"><button>Inspect opening window</button><button class="light" type="button" id="mapDesktop">Explore or record a path →</button></div>
         </form>
       </fieldset>
       <div id="intelOpening"></div>
       <p id="intelStatus" role="status"></p>
+      <details class="card" id="researchPanel"><summary>Project research and workflow changes</summary><div id="researchBody"></div></details>
       <div id="intelBody"></div>
     </section>
     <section id="workspace">
@@ -223,7 +224,7 @@
         <div>
           <b>LOCAL AUTOMATION</b>
           <h1>Desktop workbench</h1>
-          <p>Explore a desktop app, capture safe steps, then review them before a campaign runs.</p>
+          <p>Choose a test application and enable Learn this path for AI discovery or supervised workflow testing.</p>
         </div>
         <span class="runner-chip" id="runnerState">Checking runners…</span>
       </div>
@@ -246,9 +247,17 @@
           <small id="desktopProfileHint"
             >Choose a protected profile only when the target needs a sign-in.</small
           >
+        <label>Session video<select id="desktopVideo">
+          <option value="off">Off</option>
+          <option value="all">Keep all recordings</option>
+          <option value="failures">Delete on success</option>
+          <option value="matching">Keep only matching errors</option>
+        </select></label>
+        <label hidden>Error code or message<input id="desktopVideoMatch" maxlength="150" placeholder="E402 or unavailable"></label>
+        <small>Guest sessions only. Use synthetic data. Videos stay on the runner and may contain everything visible in the application. Requires FFmpeg.</small>
           <div id="learnOptions" hidden>
             <label><input type="checkbox" id="learnPath" /> Learn this path in a disposable guest environment</label>
-            <small>Finish &amp; review saves action labels, IDs and transitions to Knowledge. Windows maps require a separate review before sharing. Use synthetic data. Leaving discards this map.</small>
+            <small>Open the session to explore a goal with AI or record steps yourself. Finish &amp; review saves action labels, IDs and transitions to Knowledge. Windows maps require a separate review before sharing. Use synthetic data. Leaving discards this map.</small>
           </div>
           <div class="actions">
             <button data-desktop-action="launch">Open supervised session →</button>
@@ -274,13 +283,37 @@
         <button type="button" id="visionDraft" hidden>Copy suggestion to step editor</button>
       </details>
       <details class="card" id="routePanel" hidden>
-        <summary>Navigate a reviewed path automatically</summary>
-        <p>Use a disposable sandbox. Only list actions you approve for immediate replay, one per line. The runner stops after five clicks, an ambiguous screen or the goal. Check the outcome in Review.</p>
-        <label>Goal text<input id="routeGoal" maxlength="200" /></label>
-        <label>Approved navigation labels<textarea id="routeLabels" rows="3" placeholder="Orders&#10;Order history"></textarea></label>
-        <p class="visionDestination"></p><label><input type="checkbox" id="routeVision" /> Send each decision screen, labels and available OCR to the configured vision model for this route</label>
-        <button id="runRoute">Approve and navigate</button>
+        <summary>Explore a goal or navigate a reviewed path</summary>
+        <label>Feature or task<input id="routeGoal" maxlength="200" placeholder="Find where to view a customer’s order history" /></label>
+        <p>In a disposable guest session, AI can choose up to five navigation clicks from live controls. It can suggest visible shortcuts. Review the destination before entering data or making changes.</p>
+        <p class="visionDestination"></p>
+        <label><input type="checkbox" id="routeVision" /> Share the goal, decision screens, control labels, task field names, destination, action history, retrieved references and available OCR with the displayed models for this route, including any escalations</label>
+        <div class="actions">
+          <button type="button" id="exploreGoal">Explore with AI</button>
+        </div>
+        <details>
+          <summary>Perform a task with synthetic test data</summary>
+          <p>Describe the whole workflow above. QA Buddy fills exact field matches automatically and asks before other mappings and clicks. Use a fresh test reference. Screens may show entered values.</p>
+          <label>Saved workflow<select id="savedWorkflow"><option value="">New task</option></select></label>
+          <label>Workflow name<input id="workflowName" maxlength="80" placeholder="Defaults to the first 80 characters of the goal" /></label>
+          <label><input type="checkbox" id="saveWorkflow" disabled /> Save the report and verified steps to this project, including synthetic data. Changed steps require review.</label>
+          <small>Start in a fresh session to create a replayable test. When rechecking a saved workflow, supply fresh data and update the expected reference.</small>
+          <label>Required test fields, one per line<textarea id="taskData" rows="4" placeholder="Vehicle type = Refrigerated&#10;Booking ID = QA-1701"></textarea></label>
+          <label>Destination text<input id="taskDestination" maxlength="180" placeholder="Dispatch schedule" /></label>
+          <label>Expected result or rejection text<input id="taskExpected" maxlength="180" placeholder="QA-1701 scheduled" /></label>
+          <small>For record checks, include a unique test reference and status. For a negative test, enter the expected message and the screen where it should appear.</small>
+          <label><input type="checkbox" id="taskRejection" /> I expect the application to reject this request.</label>
+          <label><input type="checkbox" id="taskSandbox" /> This is a disposable sandbox with synthetic records and no live downstream connections.</label>
+          <button type="button" id="runTask">Run supervised task</button>
+        </details>
+        <button type="button" class="light" hidden id="stopRoute">Stop after current decision</button>
+        <label>Approved labels for a reviewed path only<textarea id="routeLabels" rows="2" placeholder="Orders&#10;Order history"></textarea></label>
+        <button type="button" class="light" id="runRoute">Navigate approved labels only</button>
         <p role="status" id="routeStatus"></p>
+        <ol id="routeHistory"></ol>
+        <div id="routeSources"></div>
+        <pre id="taskFindings" hidden></pre>
+        <button type="button" id="taskReport" class="light" hidden>Download task report</button>
       </details>
       <article class="card desktop-card" id="desktopRecorder">
         <div class="row">
@@ -391,7 +424,7 @@
           <legend>Learn from</legend>
           <label><input type="radio" name="source" value="explore" checked /> Explore page</label
           ><label><input type="radio" name="source" value="docs" /> Documentation</label
-          ><label><input type="radio" name="source" value="record" /> Guided desktop session</label>
+          ><label><input type="radio" name="source" value="record" /> Guided desktop session · explore a goal or run a task</label>
         </fieldset>
         <div id="document" hidden>
           <label
@@ -423,6 +456,7 @@
         </div>
       </form>
       <form id="review" class="card" hidden>
+        <p id="videoReceipt" role="status" hidden></p>
         <p id="learnReceipt" role="status" hidden></p>
         <h2>Review the scenarios</h2>
         <details>
@@ -538,6 +572,14 @@ upload Evidence = sample.pdf | see Ready</pre
             mode always waits for a person. Exceptions are used once.</small
           >
         </details>
+        <label>Session video<select id="campaignVideo">
+          <option value="off">Off</option>
+          <option value="all">Keep all recordings</option>
+          <option value="failures">Delete on success</option>
+          <option value="matching">Keep only matching errors</option>
+        </select></label>
+        <label hidden>Error code or message<input id="campaignVideoMatch" maxlength="150" placeholder="E402 or unavailable"></label>
+        <small>Guest sessions only. Use synthetic data. Videos stay on the runner and may contain everything visible in the application. Requires FFmpeg.</small>
         <div id="healingFields" hidden>
           <label><input type="checkbox" id="autoHeal" checked /> Auto-heal renamed controls</label>
           <small

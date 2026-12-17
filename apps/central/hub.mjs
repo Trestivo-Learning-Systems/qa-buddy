@@ -32,7 +32,12 @@ export async function central(env) {
   const auth = await identities(db, env);
   const sso = entra(env, origin);
   const relay = runnerRelay();
-  const pool = workers(env, relay);
+  const pinned = !!env.PACK_PARALLEL_RUNNERS;
+  const savedParallel = async () =>
+    (await db.query('SELECT parallel_runners FROM hub_settings WHERE singleton')).rows[0].parallel_runners;
+  // Keep slot keys stable for the lifetime of every project worker, including lazy starts.
+  const parallel = pinned ? env.PACK_PARALLEL_RUNNERS === '1' : await savedParallel();
+  const pool = workers({ ...env, PACK_PARALLEL_RUNNERS: parallel ? '1' : '0' }, relay);
   const ops = operations(db, auth, pool);
   await pool.open({ id: 'default' });
   await db.query(
@@ -130,6 +135,18 @@ export async function central(env) {
       return json(res, 200, { signedIn: true });
     }
     check(!person.changeRequired, 'Replace the temporary password.', 403);
+    if (path === '/api/admin/parallel') {
+      check(person.admin, 'Server administrator access required.', 403);
+      if (post) {
+        check(!pinned, 'PACK_PARALLEL_RUNNERS controls parallel execution.', 409);
+        check(typeof input.enabled === 'boolean', 'Choose whether to enable parallel execution.');
+        await transaction(async (tx) => {
+          await tx.query('UPDATE hub_settings SET parallel_runners=$1 WHERE singleton', [input.enabled]);
+          await audit(tx, person.name, null, 'parallel.saved', input.enabled);
+        });
+      }
+      return json(res, 200, { active: parallel, selected: pinned ? parallel : await savedParallel(), pinned });
+    }
     if (path === '/api/admin/network') {
       check(person.admin, 'Server administrator access required.', 403);
       if (post) {

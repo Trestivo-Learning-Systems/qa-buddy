@@ -48,7 +48,26 @@ Set `PACK_VISION_MODEL` on the API server to a multimodal model name. The defaul
 
 In Desktop, check the displayed destination and screenshot before selecting **Share this preview and interpret**. The model receives the current image, your question, structural controls, action labels and any supplemental OCR. A suggestion can be copied to the step editor. Recording it is a separate action.
 
-For automatic navigation, open **Navigate a reviewed path automatically**. Specify visible goal text and up to five distinct navigation labels you approve for immediate use. Without vision, a single eligible action can advance. With per-route image sharing enabled, the model interprets each decision screen and can pick only an approved, enabled action. The runner checks the screen again, records each click and stops on repeated or incomplete screens, unavailable controls, an unclear model choice, the goal or the click limit. Labels cannot guarantee that an action is harmless. Avoid write operations. Inspect the resulting screen and add an independent assertion.
+### Explore a goal
+
+In **Desktop**, choose a disposable guest target, check **Learn this path** and open the session. Expand **Explore a goal or navigate a reviewed path**. Verify the model destination and approve sharing for this route. The model receives the goal, images, control labels, action history, optional OCR and any task field names and destination. Images can show entered values. Use synthetic data only. In central mode, only Default Project inherits vision settings unless the administrator explicitly sets `PACK_VISION_SHARED=1` to share the same endpoint and credentials with additional projects and restarts the server.
+
+- **Explore with AI** takes a goal such as “Find the scheduling calendar” with no predefined labels. It can take five navigation clicks, including Back to try a different path. It reads the resulting screen after the last click. The runner rechecks unique enabled controls before acting. Incomplete screens, ambiguous controls and unverified destinations require review. Visible shortcut hints are suggestions. Verify a documented shortcut before recording it.
+- **Navigate approved labels only** restricts navigation to up to five exact labels supplied by QA. Without vision, only a single eligible action can advance. Stop after the current decision to prevent another AI discovery step. Check the destination and add an independent assertion.
+
+### Run a supervised workflow
+
+Describe the entire task and open **Perform a task with synthetic test data**. Confirm that the application uses a disposable environment with live downstream connections disabled. Provide each required field on its own line as `Field = value`. QA Buddy fills exact matches, including supported web dropdowns, and asks before each click or differently named field mapping. It never generates substitute test values. The runner checks that the screen still matches before applying an approval. The session allows up to 22 actions and two outcome checks.
+
+| Goal | Example test fields | Destination | Expected visible result |
+| --- | --- | --- | --- |
+| Create a test patient, enter a test prescription and check the queue | `Patient = QA Example`<br>`Reference = QA-RX-1701` | Dispensing queue | QA-RX-1701 awaiting dispensing |
+| Schedule a refrigerated truck | `Vehicle type = Refrigerated`<br>`Booking ID = QA-1701` | Dispatch schedule | QA-1701 scheduled |
+| Check rejection of an unknown subscription | `Subscription = QA-MISSING-42` | Subscription lookup | Subscription not found |
+
+Use labels and text from your application. Include a fresh record identifier and status together so an unrelated record cannot satisfy the check. For the third example select **I expect the application to reject this request**. Both visible checks must pass. A UI assertion cannot establish that a downstream service received a transaction. Add a configured outcome in Review for that check.
+
+An unexpected missing record, unavailable resource or validation message stops the task. The report lists the affected step, quoted message and suggested interpretation. Review the evidence before treating an exception as a defect. A failed assertion, an incomplete task and a possible application failure are reported separately. Download the JSON report before starting another route or closing Desktop. **Finish & review** opens the recorded steps. Review the test and reset or replace test data before replay. The report does not open tracker issues.
 
 ## Verify transactions and downstream integrations
 
@@ -93,7 +112,7 @@ Use the [team server](central.md) for project-scoped libraries and [outbound HTT
 
 Under **Knowledge → Contribute to shared knowledge**, attach a note to the app or a workflow. The handbook separates observed behavior, approved business rules, expected test outcomes and unverified team notes. Local names are self-reported.
 
-Set `PACK_PARALLEL_RUNNERS=1` to allow independent campaigns on separate runner endpoints. Applications on the same endpoint share one slot. All local applications share one slot. Configure each physical desktop once. **Connections → Runner activity** shows active campaigns. Each campaign owns its decision tokens. A busy slot returns a conflict. Interactive recording and profile setup remain single-user operations. The default is serial execution.
+Independent campaigns on separate runner endpoints run in parallel by default in [central mode](central.md). Standalone mode runs campaigns one at a time by default. Set `PACK_PARALLEL_RUNNERS=1` to enable parallel execution or `PACK_PARALLEL_RUNNERS=0` to disable it. Applications on the same endpoint share one slot. All local applications share one slot. Configure each physical desktop once. **Connections → Runner activity** shows active campaigns. Each campaign owns its decision tokens. A busy slot returns a conflict. Interactive recording and profile setup remain single-user operations.
 
 For optional team permissions point `PACK_TEAM_FILE` at a private JSON file and supply distinct random secrets of at least 24 characters through the named environment variables.
 

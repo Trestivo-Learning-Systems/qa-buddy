@@ -280,38 +280,50 @@ export async function runnerReadiness(app) {
   }
 }
 
-async function browserControls(page) {
-  return page
-    .locator('button,a,input,textarea,select,[role="button"],[role="textbox"]')
-    .evaluateAll((elements) =>
-      elements
-        .filter((element) => {
-          const style = getComputedStyle(element);
-          return style.visibility !== 'hidden' && style.display !== 'none' && element.getClientRects().length;
-        })
-        .slice(0, 120)
-        .map((element) => ({
-          enabled: !element.matches(':disabled,[aria-disabled="true"]'),
-          // Never include field values in discovery: they may contain credentials.
-          name: (
-            element.getAttribute('aria-label') ||
-            element.labels?.[0]?.textContent ||
-            element.textContent ||
-            element.getAttribute('placeholder') ||
-            ''
-          )
-            .replace(/\s+/g, ' ')
-            .trim(),
-          role: element.matches('input,textarea,[role="textbox"]')
-            ? 'input'
-            : element.matches('button,a[href],[role="button"]')
-              ? 'button'
-              : 'text',
-        }))
-        .filter((control) => control.name),
-    );
-}
+const browserControlSelector =
+  'button,a,input,textarea,select,[role="button"],[role="textbox"],[role="menuitem"],[role="tab"],[role="link"],[role="treeitem"]';
 
+async function browserControls(page) {
+  return page.locator(browserControlSelector).evaluateAll((elements) =>
+    elements
+      .filter((element) => {
+        const style = getComputedStyle(element);
+        return style.visibility !== 'hidden' && style.display !== 'none' && element.getClientRects().length;
+      })
+      .slice(0, 120)
+      .map((element) => ({
+        enabled: !element.matches(':disabled,[aria-disabled="true"]'),
+        ...(element.matches(
+          '[role="menuitem"],[role="tab"],[role="link"],[role="treeitem"],a[href],[aria-haspopup="menu"]',
+        )
+          ? { controlType: element.getAttribute('role') || (element.matches('a[href]') ? 'link' : 'menu') }
+          : {}),
+        // Never include field values in discovery: they may contain credentials.
+        name: (
+          element.getAttribute('aria-label') ||
+          (element.matches('select') && element.labels?.[0]?.contains(element)
+            ? [...element.labels[0].childNodes]
+                .filter((node) => !node.contains(element))
+                .map((node) => node.textContent)
+                .join(' ')
+            : element.labels?.[0]?.textContent) ||
+          (element.matches('select') ? '' : element.textContent) ||
+          element.getAttribute('placeholder') ||
+          ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim(),
+        role: element.matches('input,textarea,select,[role="textbox"]')
+          ? 'input'
+          : element.matches(
+                'button,a[href],[role="button"],[role="menuitem"],[role="tab"],[role="link"],[role="treeitem"]',
+              )
+            ? 'button'
+            : 'text',
+      }))
+      .filter((control) => control.name),
+  );
+}
 function parseStep(step) {
   const action = step.match(
     /^(click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status)\b/,
@@ -459,13 +471,16 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
     text: (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim().slice(0, 16000),
     controls: await browserControls(page),
     truncated:
-      (await page.locator('button,a,input,textarea,select,[role="button"],[role="textbox"]').count()) > 120,
+      (await page.locator(browserControlSelector).count()) > 120,
     windowIdentity: createHash('sha256').update(page.url().split(/[?#]/)[0]).digest('hex'),
   });
   const control = (name) =>
     page
       .getByRole('button', { name, exact: true })
       .or(page.getByRole('link', { name, exact: true }))
+      .or(page.getByRole('menuitem', { name, exact: true }))
+      .or(page.getByRole('tab', { name, exact: true }))
+      .or(page.getByRole('treeitem', { name, exact: true }))
       .filter({ visible: true });
   const uniqueControl = async (matches) => {
     await matches.first().waitFor();
@@ -532,10 +547,23 @@ async function webSession(app, { mobile, execution, profile, verify, onChallenge
       }
       if (action === 'fill') {
         const [label, ...parts] = value.split(' = ');
-        const exact = page.getByLabel(label, { exact: true });
+        const exact = page
+          .getByLabel(label, { exact: true })
+          .or(page.getByRole('combobox', { name: label, exact: true }).and(page.locator('select')));
         const input = recovery ? await resolveAction(page, exact, label, true, recovery) : exact;
         if (await input.evaluate((el) => el.type === 'password' || el.autocomplete === 'one-time-code'))
           throw Error('Complete sign-in in the runner browser.');
+        if (await input.evaluate((el) => el.localName === 'select')) {
+          const label = parts.join(' = ');
+          const matches = await input.evaluate(
+            (el, name) => [...el.options].filter((o) => o.label === name).map((o) => !o.matches(':disabled')),
+            label,
+          );
+          if (matches.length > 1) throw Error('Ambiguous selection. Inspect the available options.');
+          if (!matches[0]) throw Error('Requested option is absent or disabled.');
+          await input.selectOption({ label });
+          return;
+        }
         return input.fill(parts.join(' = '));
       }
       if (action === 'upload') {
@@ -857,12 +885,16 @@ export async function openSession(
     onChallenge,
     mfa = false,
     testOptions = {},
+    video = false,
   } = {},
 ) {
   if (!app || !validKinds.has(app.kind)) throw new Error('app.kind must be web, electron, windows or macos');
   if (typeof app.path !== 'string' || !app.path) throw new Error('app.path is required');
   if (!['unattended', 'visible', 'supervised'].includes(execution))
     throw new Error('execution must be unattended, visible or supervised');
+  if(video && (profile || verify)) throw Error('Video recording requires a guest session.');
+  if(video && app.kind==='windows' && !process.env.QA_BUDDY_DESKTOP_ARTIFACTS)
+    throw Error('Configure QA_BUDDY_DESKTOP_ARTIFACTS on the Windows runner to record video.');
   const requested = testOptions || {};
   const hasWebOnlyOption =
     (requested.browser && requested.browser !== 'chromium') ||
@@ -879,6 +911,10 @@ export async function openSession(
   const driver = await (['web', 'electron'].includes(app.kind)
     ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
     : nativeSession(app, { mobile, profile, discovery, execution }));
+  if(video){
+    try {return await (await import('./video.mjs')).recordVideo(driver,app.kind,process.env,discovery)}
+    catch(error){await driver.close();throw error}
+  }
   if (!profile) return driver;
   const guarded = async (action, refresh = false, transition = false) => {
     if (app.kind === 'windows') {

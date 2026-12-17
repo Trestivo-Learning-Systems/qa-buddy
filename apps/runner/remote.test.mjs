@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
@@ -51,6 +51,7 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
       PACK_RUNNER_TOKEN: token,
       PACK_APPS_FILE: local,
       PACK_RUNNER_PORT: '0',
+      PACK_VIDEO_DIR: join(folder, 'video'),
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -89,6 +90,25 @@ test('remote isolation, guided replay, supervised decisions and evidence', { tim
   const privateRecording = await record('start', { target, profiles: [identity.id] });
   assert.equal(privateRecording.image, null);
   await record('stop', { id: privateRecording.id });
+  if (process.env.QA_BUDDY_TEST_VIDEO === '1') {
+    await assert.rejects(
+      record('start', { target, profiles: [identity.id], video: { mode: 'all' } }),
+      /guest session/,
+    );
+    const [pass] = await execute({ ...config, video: { mode: 'failures' }, script: 'see Ready' });
+    assert.equal(pass.video.state, 'deleted');
+    assert.deepEqual(await readdir(join(folder, 'video')), []);
+    const [failed] = await execute({
+      ...config,
+      video: { mode: 'matching', match: 'Ready' },
+      script: 'see Missing',
+    });
+    assert.equal(failed.attempts[0].status, 'failed');
+    assert.equal(failed.video.state, 'saved');
+    assert(failed.video.path.startsWith(join(folder, 'video')));
+    assert((await stat(failed.video.path)).size > 0);
+    assert(!JSON.stringify(failed.video).includes('base64'));
+  }
   const first = await record('start', { target });
   assert(first.image.startsWith('iVBOR'));
   await assert.rejects(record('step', { id: 'other', step: 'click Save' }));

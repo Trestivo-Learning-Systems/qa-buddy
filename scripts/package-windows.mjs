@@ -106,6 +106,7 @@ try {
     'decisions',
     'healing',
     'visual',
+    'video',
   ])
     await include('apps/runner/' + name + '.mjs');
   const extension = JSON.parse(await readFile('infra/windows/signin/manifest.json', 'utf8'));

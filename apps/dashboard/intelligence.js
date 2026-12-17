@@ -219,6 +219,7 @@ export async function reviewWindows(api, target, preview) {
   return { data, confirm };
 }
 
+import { researchPanel } from './research-ui.js';
 export async function renderIntelligence(api, apps, draft, member) {
   const target = $('#intelTarget'),
     status = $('#intelStatus'),
@@ -231,6 +232,8 @@ export async function renderIntelligence(api, apps, draft, member) {
   if (apps.some((a) => a.target === selected)) target.value = selected;
   async function act(action = 'report', params = {}) {
     const current = target.value;
+    $('#researchPanel').hidden = member?.role === 'viewer';
+    if (member?.role !== 'viewer') void researchPanel($('#researchBody'), api, current);
     const app = apps.find((a) => a.target === current);
     $('#sessionInventory').hidden = !app;
     $('#scanForm').hidden = app?.kind !== 'web' || app.remote;

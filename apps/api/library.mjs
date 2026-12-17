@@ -4,7 +4,7 @@ import { requireValid } from './http.mjs';
 import { settings } from './planner.mjs';
 import { expand } from '../dashboard/library.js';
 
-export async function saveTest(input) {
+export async function saveTest(input, client = db, { createOnly = false } = {}) {
   const { script, data = {} } = input;
   const name = typeof input.name === 'string' && input.name.trim();
   requireValid(name && name.length <= 80, 'Name the test using up to 80 characters.');
@@ -20,12 +20,12 @@ export async function saveTest(input) {
   }
   const plan = settings({ ...input, script: resolved, agent: 'Local', source: 'docs' });
   // Serialize concurrent saves for this target and name. Earlier revisions stay immutable.
-  const result = await db.query(
+  const result = await client.query(
     `
     INSERT INTO test_library (target, name, revisions)
     VALUES ($1, $2, jsonb_build_array($3::jsonb))
-    ON CONFLICT (target, name) DO UPDATE
-      SET revisions = test_library.revisions || EXCLUDED.revisions
+    ON CONFLICT (target, name) ${createOnly ? 'DO NOTHING' :
+      'DO UPDATE SET revisions = test_library.revisions || EXCLUDED.revisions'}
     RETURNING id, jsonb_array_length(revisions) AS revision`,
     [plan.target, name, JSON.stringify({ ...plan, script, data, saved: new Date() })],
   );

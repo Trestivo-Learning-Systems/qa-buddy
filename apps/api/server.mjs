@@ -11,6 +11,7 @@ import { localAccount } from './local-account.mjs';
 import { readTeam, authenticateMember, authorize } from './access.mjs';
 import { intelligence, report as applicationReport } from './intelligence.mjs';
 import { advise } from './advisor.mjs';
+import { projectLearning } from './project-learning.mjs';
 import { saveTest, listTests } from './library.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -161,6 +162,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
     if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
     const actions = new Map([
+      ['/api/research', (v) => projectLearning(v,member)],
       ['/api/library', saveTest],
       ['/api/intelligence', intelligence],
       ['/api/advisor', advise],
@@ -216,7 +218,7 @@ const server = createServer(async (req, res) => {
         requireValid(!ready.busy, 'Runner busy. Retry after the current run.', 409);
         requireValid(ready.configured, 'The runner no longer has this application.', 409);
       }
-      const result = await campaigns(req.method, path, input, req.headers.authorization);
+      const result = await campaigns(req.method, path, input, req.headers.authorization, member.name);
       if (path === '/api/studio') result.member = member;
       return json(res, 200, result);
     }

@@ -232,6 +232,24 @@ try {
   await a(scope + 'maintenance');
   assert.equal((await a(root + 'evidence/' + shot)).toString(), 'synthetic');
   await a(scope + 'evidence/' + shot, undefined, 404);
+  assert.equal((await a(root + 'studio')).parallel, true);
+  await a('admin/parallel', { enabled: 'false' }, 400);
+  await modal.getByRole('button', { name: 'Runners', exact: true }).click();
+  const parallel = modal.getByLabel('Enable parallel execution for all projects');
+  assert(await parallel.isChecked());
+  await parallel.uncheck();
+  await modal.getByRole('button', { name: 'Save for next restart' }).click();
+  await modal.getByText(/A change is pending restart/).waitFor();
+  assert.deepEqual(await a('admin/parallel'), { active: true, selected: false, pinned: false });
+  assert.equal((await a(scope + 'studio')).parallel, true);
+  await modal.getByRole('button', { name: 'AI & knowledge sources' }).click();
+  await modal.getByLabel('Reference title').fill('Dispatch manual');
+  await modal.getByLabel('Reference text').fill('Select Scheduling from the dispatch menu.');
+  await modal.getByRole('button', { name: 'Save research settings' }).click();
+  await modal.getByText('Research settings saved.').waitFor();
+  const query = { action: 'get', target };
+  assert.equal((await a(root + 'research', query)).documents.length, 1);
+  assert.equal((await a(scope + 'research', query)).documents.length, 0);
   const network = await a('admin/network');
   assert.deepEqual(network.active, ['127.0.0.1']);
   assert.equal(network.fingerprint, cert.fingerprint);
@@ -265,6 +283,8 @@ try {
   await worker.page.locator('#projectPicker').waitFor();
   assert.equal(await worker.page.locator('#projectPicker').inputValue(), other);
   await t('admin', undefined, 403);
+  await t('admin/parallel', undefined, 403);
+  await t('admin/parallel', { enabled: true }, 403);
   await t('admin/network', undefined, 403);
   await t('admin/network', { addresses: ['127.0.0.1'] }, 403);
   await t('admin', { action: 'project', name: 'Fail' }, 403);
@@ -356,6 +376,9 @@ try {
   await direct('remove');
   assert.equal((await t('account')).projects[0].role, 'viewer');
   await grant('tester');
+  await t(scope + 'research', { action: 'configure', target }, 403);
+  await t(scope + 'research', { action: 'approve', target }, 403);
+  assert.equal((await t(scope + 'research', { action: 'get', target })).admin, false);
   const share = await a(root + 'team/share', { ...legacy, destination: other });
   await t(scope + 'team/import', { id: share.id, target: remote, name: 'Imported case' });
   const [plan] = await t(scope + 'library');
@@ -424,8 +447,31 @@ try {
     'Shared revision copy, real queued campaign, cancellation, permission recheck, audit and disabled account passed.',
   );
   await stop();
+  env.PACK_PARALLEL_RUNNERS = '1';
+  env.PACK_VISION_MODEL = 'fixture';
+  env.PACK_VISION_KEY_SECOND = 'fixture-secret-for-routing';
+  env.PACK_VISION_ROUTES = JSON.stringify([
+    { model: 'second', url: 'https://example.test/v1/responses', keyEnv: 'PACK_VISION_KEY_SECOND' },
+  ]);
+  env.PACK_VISION_SHARED = '1';
+  await start();
+  await a('account/login', owner);
+  assert.deepEqual(await a('admin/parallel'), { active: true, selected: true, pinned: true });
+  await a('admin/parallel', { enabled: false }, 409);
+  assert.equal((await a(scope + 'studio')).parallel, true);
+  assert.equal((await a(scope + 'studio')).vision, 'http://127.0.0.1:11434');
+  const shared = await a(scope + 'studio');
+  assert.match(shared.visionRoutes, /second @ https:\/\/example.test/);
+  assert(!JSON.stringify(shared).includes(env.PACK_VISION_KEY_SECOND));
+  await stop();
+  delete env.PACK_PARALLEL_RUNNERS;
+  delete env.PACK_VISION_SHARED;
   await start(true);
   await a('account/login', owner);
+  assert.equal((await a(root + 'studio')).parallel, false);
+  assert.equal((await a(scope + 'studio')).parallel, false);
+  assert.equal((await a(scope + 'studio')).vision, null);
+  assert.equal((await a(scope + 'studio')).visionRoutes, null);
   assert.deepEqual((await a('admin/network')).active.sort(), staged.selected);
   if (ipv6) {
     const probe = (host) =>

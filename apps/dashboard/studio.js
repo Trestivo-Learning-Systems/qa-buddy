@@ -1,3 +1,4 @@
+import { workflowPicker, evidenceList } from './research-ui.js';
 import { apiBase, preferences } from './scope.js';
 import { mountMigration } from './migration.js';
 import { navigate } from './navigation.js';
@@ -25,6 +26,23 @@ const labels = {
 const badge = (status) => `<span class="badge ${esc(status)}">${esc(labels[status] || status)}</span>`;
 const list = (rows, empty) =>
   rows.length ? `<div class="list">${rows.join('')}</div>` : `<div class="empty">${empty}</div>`;
+function videoOptions(prefix) {
+  const mode=$('#'+prefix+'Video').value;
+  const match=$('#'+prefix+'VideoMatch').value.trim();
+  if(mode==='matching' && !match) throw Error('Enter an error code or message to keep.');
+  return mode==='off'?undefined:{mode,match};
+}
+function videoReceipt(video) {
+  if(!video)return '';
+  return 'Runner video · '+video.state+(video.path?' · '+video.path:'')+
+    (video.missed?' · '+video.missed+' missed captures':'')+(video.limited?' · recording limit reached':'');
+}
+for(const prefix of ['desktop','campaign']){
+  const select=$('#'+prefix+'Video');
+  const update=()=>{$('#'+prefix+'VideoMatch').parentElement.hidden=select.value!=='matching'};
+  select.onchange=update;
+  select.form?.addEventListener('reset',()=>queueMicrotask(update));
+}
 const setup = $('#setup');
 const delivery = $('#delivery');
 const fields = setup.elements;
@@ -106,9 +124,9 @@ const option = (value, label, enabled = true) =>
 function configure() {
   for (const node of document.querySelectorAll('.visionDestination'))
     node.textContent = studio.vision
-      ? 'Vision destination · ' + studio.vision
+      ? 'Vision destinations · ' + (studio.visionRoutes||studio.vision)
       : 'Optional · configure PACK_VISION_MODEL on the API server for direct image input.';
-  $('#visionAsk').disabled = $('#routeVision').disabled = !studio.vision;
+  $('#runTask').disabled = $('#exploreGoal').disabled = $('#visionAsk').disabled = $('#routeVision').disabled = !studio.vision;
 
   configureTargets();
   fields.agent.innerHTML = studio.providers
@@ -309,7 +327,7 @@ function controls() {
 function desktopControl(control) {
   const name = esc(control.name || 'Unnamed control');
   const role = esc(control.role || 'control');
-  if (control.controlType && control.enabled !== undefined) {
+  if (control.controlType && control.enabled !== undefined && 'selector' in control) {
     const selector = control.selector;
     const action = role === 'text' ? 'see' : role === 'input' ? 'fill' : 'click';
     const key = action === 'see' ? control.name : selector;
@@ -328,6 +346,15 @@ function clearRecording() {
   $('#desktopPreview')?.remove();
   $('#routePanel').hidden = true;
   $('#routeVision').checked = false;
+  $('#routeHistory').replaceChildren();
+  $('#taskFindings').textContent = '';
+  $('#routeSources').replaceChildren();
+  $('#workflowName').value = '';
+  $('#savedWorkflow').replaceChildren();
+  $('#taskData').value = $('#taskDestination').value = $('#taskExpected').value = '';
+  $('#taskRejection').checked = $('#taskSandbox').checked = false;
+  $('#taskReport').hidden = $('#taskFindings').hidden = true;
+  $('#taskReport').onclick = null;
   $('#routeLabels').value = $('#routeGoal').value = $('#routeStatus').textContent = '';
   $('#visionPanel').hidden = true;
   $('#visionQuestion').value = '';
@@ -392,6 +419,7 @@ function renderRecording(state) {
     : state.id
       ? 'Session open'
       : 'Off';
+  if (state.videoActive) $('#recordState').textContent+=' · Recording video';
   if (Array.isArray(state.controls))
     $('#desktopControls').innerHTML = state.controls.length
       ? state.controls
@@ -444,7 +472,7 @@ async function startDesktop() {
   fields.target.value = target;
   const profile = $('#desktopProfile').value;
   const learnPath = !$('#learnOptions').hidden && $('#learnPath').checked;
-  const input = { target, learnPath, sandbox: learnPath, profiles: profile ? [profile] : [] };
+  const input = { target, video:videoOptions('desktop'), learnPath, sandbox: learnPath, profiles: profile ? [profile] : [] };
   const waiting = app.kind === 'windows' && profile;
   if (waiting) $('#runnerState').textContent = 'Waiting for sign-in · Complete any browser prompt and return to the native window.';
   let state;
@@ -465,6 +493,7 @@ async function startDesktop() {
     name.value = name.dataset.recordedName = (app.label.trim() || app.target).slice(0, 80);
   }
   renderRecording(state);
+  if (state.learning) await workflowPicker(api,target);
 }
 
 $('#windowsSelector').oninput = () => { $('#windowsDetail').textContent = ''; };
@@ -506,6 +535,8 @@ async function finishDesktop() {
       'Session map saved to Knowledge. Add an independent expectation before running.';
     $('#intelTarget').dataset.requested = plan.target;
   }
+  $('#videoReceipt').hidden=!plan.video;
+  $('#videoReceipt').textContent=videoReceipt(plan.video);
   $('#evidence').textContent = plan.evidence || 'Guided desktop session';
   location.hash = 'builder';
   step(1);
@@ -825,7 +856,10 @@ function detail(item) {
         (
           result,
         ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
-      ${result.healed?.length ? '<p>Auto-healed · ' + result.healed.map((entry) => esc(entry.project + ' · ' + entry.step)).join('<br>') + '</p>' : ''}
+      ${(result.tests||[]).filter(t=>t.video).map(t=>'<p>'+esc(t.project+' · '+t.title)+'<br>'+esc(videoReceipt(t.video))+'</p>').join('')}
+      ${result.healed?.length ? '<p>Auto-healed · ' + result.healed.map((entry) => esc(entry.project + ' · ' + entry.step + (entry.replacement ? ' → ' + entry.replacement : ''))).join('<br>') + '</p>' : ''}
+      ${result.proposal ? '<p>Verified step changes await review in Knowledge → Project research and workflow changes.</p>' : ''}
+      ${result.proposalError ? '<p>' + esc(result.proposalError) + '</p>' : ''}
       ${result.release ? `<small>${esc(result.release.provenance?.build || 'Unverified build')} · ${esc(result.release.underlying)} · ${esc(result.release.reason)}</small>` : ''}
       ${(result.tests || [])
         .map((test, i) => {
@@ -1039,6 +1073,7 @@ function autosave() {
 }
 function prepareReview(item) {
   $('#learnReceipt').hidden = true;
+  $('#videoReceipt').hidden=true;
   const checks = appCatalog().find((a) => a.target === fields.target.value)?.outcomes || [];
   $('#outcomeTools').hidden = !checks.length;
   $('#outcomeName').replaceChildren(...checks.map((c) => new Option(c.name + ' · ' + c.type, c.name)));
@@ -1349,33 +1384,162 @@ $('#mapDesktop').onclick = () => {
   desktopOptions();
   location.hash = 'desktop';
 };
-$('#runRoute').onclick = async function () {
-  const current = recording;
-  this.disabled = true;
-  $('#routeStatus').textContent = 'Inspecting the current screen…';
+$('#runRoute').onclick = () => runRoute(false);
+$('#exploreGoal').onclick = () => runRoute(true);
+$('#runTask').onclick = () => runRoute(true, true);
+async function runRoute(explore, perform = false) {
+  let current = recording;
+  const vision = $('#routeVision').checked;
+  const goal = $('#routeGoal').value.trim();
+  const labels = $('#routeLabels')
+    .value.split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const status = $('#routeStatus');
+  if (!current?.learning) return void (status.textContent = 'Open a new guest learning session.');
+  if (!goal) return void (status.textContent = 'Enter a feature or task first.');
+  if (explore && labels.length)
+    return void (status.textContent =
+      'Use Navigate approved labels only, or clear the labels to let AI choose.');
+  if (explore && !vision)
+    return void (status.textContent =
+      'Review the vision destination and approve sharing for this route first.');
+  if (!explore && !labels.length)
+    return void (status.textContent = 'Enter the labels you approve, one per line.');
+  const task = perform
+    ? {
+        name: $('#workflowName').value.trim(),
+        save: $('#saveWorkflow').checked,
+        data: $('#taskData').value,
+        destination: $('#taskDestination').value.trim(),
+        expected: $('#taskExpected').value.trim(),
+        rejection: $('#taskRejection').checked,
+        sandbox: $('#taskSandbox').checked,
+      }
+    : {};
+  if (perform && (!task.data.trim() || !task.expected || !task.destination))
+    return void (status.textContent = 'Enter synthetic fields, destination text and the expected result.');
+  if (perform && !task.sandbox)
+    return void (status.textContent = 'Confirm the isolated test environment first.');
+  const report = {
+    goal,
+    target: $('#desktopPath').value,
+    started: new Date().toISOString(),
+    destination: task.destination,
+    expected: task.expected,
+    rejection: task.rejection,
+    actions: [],
+    findings: [],
+    status: 'blocked',
+  };
+  let approval;
+  const stop = $('#stopRoute');
+  let stopped = false;
+  stop.hidden = !explore;
+  stop.onclick = () => {
+    stopped = true;
+    status.textContent = 'Stopping after the current decision…';
+  };
+  $('#taskReport').hidden = $('#taskFindings').hidden = true;
+  const fields = [
+    ...document.querySelectorAll(
+      '#routePanel input, #routePanel textarea, #routePanel button:not(#stopRoute)',
+    ),
+  ];
+  const enabled = fields.filter((el) => !el.disabled);
+  enabled.forEach((el) => (el.disabled = true));
+  $('#routeHistory').replaceChildren();
+  $('#routeSources').replaceChildren();
+  $('#desktopRecorder').inert = $('#desktopControls').inert = true;
   try {
-    const vision = $('#routeVision').checked;
-    const state = await api('record/navigate', {
-      id: current.id,
-      approved: true,
-      vision,
-      consent: vision,
-      goal: $('#routeGoal').value.trim(),
-      labels: $('#routeLabels')
-        .value.split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    });
-    if (recording !== current) return;
-    renderRecording(state);
-    $('#routeStatus').textContent = state.guidance;
+    for (let i = 0; i <= (perform ? 44 : 5); i++) {
+      status.textContent = explore ? 'Inspecting screen ' + (i + 1) + '…' : 'Navigating approved labels…';
+      const state = await api('record/navigate', {
+        id: current.id,
+        approved: true,
+        vision,
+        consent: vision,
+        goal,
+        labels,
+        explore: explore && !perform,
+        task: perform && (i ? true : task),
+        approval,
+        continueRoute: i > 0,
+      });
+      if (recording !== current) return;
+      renderRecording(state);
+      current = recording;
+      report.research = state.research;
+      report.workflow = state.taskResult?.workflow;
+      evidenceList($('#routeSources'),report.research,report.workflow);
+      approval = undefined;
+      if (perform) {
+        if (!state.learning) $('#routePanel').hidden = false;
+        report.findings = state.taskResult?.findings || [];
+        if (!state.more) report.status = state.taskResult?.status || 'blocked';
+        if (state.taskResult?.status === 'approval') {
+          if (
+            stopped ||
+            location.hash !== '#desktop' ||
+            !confirm(
+              'Approve this sandbox action?\n\n' +
+                state.taskResult.label +
+                '\n\nCheck the selected record and active window before continuing.',
+            )
+          ) {
+            status.textContent = 'Stopped before the proposed click.';
+            return;
+          }
+          approval = state.taskResult.approval;
+          continue;
+        }
+      }
+      if (!state.more) {
+        status.textContent = state.guidance;
+        return;
+      }
+      const item = document.createElement('li');
+      item.textContent = state.guidance;
+      report.actions.push(state.guidance);
+      $('#routeHistory').append(item);
+      if (stopped || location.hash !== '#desktop') {
+        status.textContent = 'Stopped. Review the current screen.';
+        return;
+      }
+    }
   } catch (e) {
-    $('#routeStatus').textContent = e.message;
+    status.textContent = e.message;
   } finally {
-    this.disabled = false;
+    if (perform && recording === current) {
+      report.finished = new Date().toISOString();
+      report.result = status.textContent;
+      $('#taskRejection').checked = $('#taskSandbox').checked = false;
+      $('#taskFindings').hidden = $('#taskReport').hidden = false;
+      $('#taskFindings').textContent =
+        'Task ' +
+        report.status +
+        ' · ' +
+        report.findings.length +
+        ' findings for review' +
+        report.findings
+          .map((finding) => '\nStep ' + finding.afterStep + ' · ' + finding.status + ' · ' + finding.observed)
+          .join('');
+      $('#taskReport').onclick = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(
+          new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }),
+        );
+        link.download = 'qa-buddy-task.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      };
+    }
+    $('#desktopRecorder').inert = $('#desktopControls').inert = false;
+    stop.hidden = true;
+    enabled.forEach((el) => (el.disabled = false));
     $('#routeVision').checked = false;
   }
-};
+}
 $('#visionAsk').onclick = async function () {
   const current = recording;
   this.disabled = true;
@@ -1534,6 +1698,7 @@ document.addEventListener('submit', async (event) => {
         ...input,
         ...gateInputs(delivery),
         library,
+        video:videoOptions('campaign'),
         adaptive: $('#adaptive').checked,
         askAgain: $('#askAgain').checked,
         autoHeal: !$('#healingFields').hidden && $('#autoHeal').checked,

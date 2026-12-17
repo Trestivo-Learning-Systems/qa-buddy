@@ -110,6 +110,7 @@ async function serve(req, res) {
         '/advisor.js',
         '/advisor.css',
         '/intelligence.js',
+        '/research-ui.js',
         '/intelligence.css',
         '/style.css',
         '/reports.js',

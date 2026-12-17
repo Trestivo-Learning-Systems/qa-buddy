@@ -29,6 +29,7 @@ try {
     'apps/runner/dashboard-client.mjs',
     'apps/runner/team-client.mjs',
     'apps/runner/outbound.mjs',
+    'apps/runner/video.mjs',
     'launcher.mjs',
     'apps/runner/server.mjs',
   ];
@@ -70,7 +71,9 @@ try {
     const target = { kind: 'macos', id: 'fixture', path: app, agent: join(root, 'qa-buddy-macos-agent') };
     const warnings = await runnerReadiness(target);
     assert(!warnings.some((item) => item.includes('Accessibility')));
-    const driver = await openSession(target, { execution: 'visible' });
+    const video = process.argv.includes('--video');
+    if (video) process.env.PACK_VIDEO_DIR = join(folder, 'video');
+    const driver = await openSession(target, { execution: 'visible', video });
     try {
       for (let i = 0; i < 25 && !(await driver.snapshot()).text.includes('Ready for verification'); i++)
         await wait(100);
@@ -83,7 +86,13 @@ try {
         'Packaged Mac agent opened a disposable app, clicked its button and verified the new state.',
       );
     } finally {
-      await driver.close();
+      const receipt = await driver.close();
+      if (video) {
+        assert.equal(receipt.video.state, 'saved');
+        assert(receipt.video.frames >= 2);
+        execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', receipt.video.path, '-f', 'null', '-']);
+        console.log('Decoded native application recording.', receipt.video.frames, 'frames.');
+      }
     }
   }
 } finally {

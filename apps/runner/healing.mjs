@@ -92,6 +92,10 @@ export async function resolveAction(page, exact, name, fill, recovery) {
     (await identity(matches[0])) !== expected
   )
     throw Error('No unique equivalent control matches the saved identity. Review this step.');
+  const label = await matches[0].evaluate((el) =>
+    (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.innerText || '').trim().replace(/\s+/g, ' '));
+  if (typeof label === 'string' && pattern.test(label) && label.length <= 180 && !/[|{}\r\n]/.test(label))
+    recovery.replacement = label;
   recovery.healed = true;
   return matches[0];
 }

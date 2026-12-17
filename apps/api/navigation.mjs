@@ -95,7 +95,10 @@ export function sessionMap(kind) {
           reason: 'Transition needs review. No reusable action captured.',
         });
     }
-    if (!screens.some((s) => s.digest === current.digest)) {
+    const known = screens.find((s) => s.digest === current.digest);
+    // Keep the observed edges, but omit a completed detour from subsequent reusable paths.
+    if (known?.journey && journey && known.journey.length < journey.length) journey = known.journey;
+    if (!known) {
       screens.push({ ...current, journey });
       if (current.partial)
         boundaries.push({
@@ -285,4 +288,90 @@ export async function navigateRoute({ driver, kind, labels, goal, vision, observ
     if (kind === 'windows') await verifyTransition(driver, after);
     observe(after, step);
   }
+}
+
+// One decision per request keeps progress visible and lets the operator stop between screens.
+// The model sees the route, but only the runner can resolve and execute a control.
+const mutation =
+  /logout|log out|sign[-_ ]?out|sign[-_ ]?in|login|reset|publish|create|update|edit|write|upload|download|export|import|print|run\b|execute|order now|checkout|buy|cancel|accept|reject|enable|disable|install|invite|share|sync|revoke|erase|clear|add\b|activate|\b(new|ok|yes|no|start|finish|continue|next|connect|disconnect|copy|move|cut|paste|undo|redo|restart|stop)\b/i;
+const navigationLabel =
+  /\b(menu|more|tools|file|view|help|home|back|return|settings|options|preferences|reports?|history|details|orders|accounts?|inventory|customers?|products?|search|browse|dashboard|navigation|tabs?|shortcuts?|administration|manage|profile|window|about|support|library|list|overview|advanced|billing|records?|activity|analytics|scheduling|schedule overview|calendar|dispatch board|queue|resources|catalog|directory|operations|workflows)\b/i;
+function navigable(c) {
+  const label = c.name + ' ' + c.automationId;
+  return (
+    c.name &&
+    c.name.trim() === c.name &&
+    !c.name.startsWith('@id:') &&
+    !risk.test(label) &&
+    !mutation.test(label) &&
+    (/^(MenuItem|TabItem|TreeItem|Hyperlink|link|tab|menu)$/i.test(c.controlType) ||
+      (/^button$/i.test(c.controlType) && navigationLabel.test(c.name)))
+  );
+}
+
+export async function exploreGoal({ driver, kind, goal, history, steps, observe, interpret }) {
+  requireValid(
+    typeof goal === 'string' && goal.trim() && goal.length <= 200,
+    'Describe a goal in up to 200 characters.',
+  );
+  const pinned = kind === 'windows';
+  const snapshot = await driver.snapshot(pinned);
+  const screen = screenOf(snapshot, kind);
+  observe(snapshot);
+  const prior = history.filter((h) => h.from === screen.digest);
+  const complete = !screen.partial && !screen.truncated && screen.provider !== 'legacy';
+  const limit = history.length >= 5 || steps.length >= 23;
+  const choices =
+    complete && !limit
+      ? available(screen).filter(
+          (c) =>
+            navigable(c) && byKey(screen, c.selector) === c && !prior.some((h) => h.selector === c.selector),
+        )
+      : [];
+  const advice = await interpret({
+    image: (await driver.screenshot()).toString('base64'),
+    controls: choices,
+    question: goal,
+    route: {
+      surface: kind,
+      path: history.map(({ name }) => name),
+      triedHere: prior.map(({ name }) => name),
+      reviewOnly: !choices.length,
+    },
+  });
+  const note = (advice.ocr ? 'Image + OCR' : 'Image') + ' · ' + advice.answer;
+  const stop = (reason) => ({ guidance: reason + ' ' + note, more: false });
+  const live = await driver.snapshot(pinned);
+  const updated = screenOf(live, kind);
+  if (
+    snapshot.windowToken !== live.windowToken ||
+    updated.digest !== screen.digest ||
+    snapshot.text !== live.text ||
+    JSON.stringify(updated.controls) !== JSON.stringify(screen.controls)
+  )
+    return stop('Screen changed. Review before continuing.');
+  if (advice.evidence) {
+    const text = [live.text, ...live.controls.map((c) => c.name)].join('\n');
+    const matched = text.split('\n').some((s) => s.includes(advice.evidence)) || advice.ocrMatch;
+    return stop(
+      matched
+        ? 'Possible destination found. Verify “' + advice.evidence + '” and add an assertion.'
+        : 'The destination could not be verified. Inspect the screen.',
+    );
+  }
+  if (limit) return stop('Route limit reached. Inspect the current screen.');
+  if (!complete) return stop('Incomplete screen. Review the suggested path manually.');
+  const next = choices.find((c) => c.selector === advice.selector);
+  if (!next || !byKey(updated, next.selector))
+    return stop('No verified navigation choice. Review the screen.');
+  const step = 'click ' + next.selector;
+  await driver.step(step);
+  steps.push(step);
+  const after = await driver.snapshot();
+  if (pinned) await verifyTransition(driver, after);
+  observe(after, step);
+  history.push({ from: screen.digest, name: next.name, selector: next.selector });
+  if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)
+    return stop('No new screen detected after ' + next.name + '. Check the result.');
+  return { guidance: 'Opened ' + next.name + '. ' + note, more: true };
 }

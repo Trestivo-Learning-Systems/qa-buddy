@@ -4,6 +4,12 @@
 
 Test web, Electron, macOS and Windows workflows with the same campaign journal. [Set up desktop applications, guided recording, OCR and remote runners](docs/desktop.md).
 
+**[Watch the QA Buddy demos](https://jamescloudadvisory.com/qa-buddy/)** on James Cloud Advisory. Each video includes English captions.
+
+[Capabilities](https://jamescloudadvisory.com/qa-buddy/#capabilities) · [First checkout test](https://jamescloudadvisory.com/qa-buddy/#checkout) · [How QA Buddy learns your app](https://jamescloudadvisory.com/qa-buddy/#learning) · [From failure to ticket](https://jamescloudadvisory.com/qa-buddy/#integrations) · [Verify a fix](https://jamescloudadvisory.com/qa-buddy/#verification)
+
+Use [goal discovery and supervised workflows](docs/learning.md#explore-a-goal) to find a feature from screenshots, enter synthetic data and report business exceptions or failed checks. Configure [project research and workflow revisions](docs/research.md) to consult manuals, enable optional searches and review changed steps. [Route difficult screens to additional models](docs/research.md#route-difficult-screens-to-additional-models) or [record guest sessions locally](docs/research.md#record-a-session-on-the-runner).
+
 By [James Cloud Advisory](https://www.jamescloudadvisory.com/), a DBA of [Trestivo Learning Systems LLC](https://www.trestivo.com/) · [GitHub repository](https://github.com/Trestivo-Learning-Systems/qa-buddy)
 
 Did the fix work? QA Buddy keeps the browser checks you approved and runs them again when a new build is ready. Start with written requirements or let the local planner inspect a page. Review the steps before they run, then follow the results in your **Campaign journal**.

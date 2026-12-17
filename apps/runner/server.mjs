@@ -24,11 +24,11 @@ requireValid(apps.length, 'Configure local targets on this runner.');
 let lease,
   busy = false,
   timer;
-async function close() {
+async function close(keep) {
   clearTimeout(timer);
   const old = lease;
   lease = null;
-  return old?.session.close();
+  return old?.session.close(keep);
 }
 async function dispatch({
   op,
@@ -43,6 +43,8 @@ async function dispatch({
   mfa,
   discovery,
   choice,
+  video,
+  keep,
 }) {
   if (op === 'forget') {
     requireValid(!lease, 'Runner is busy.', 409);
@@ -68,6 +70,7 @@ async function dispatch({
     const session = await openSession(app, {
       execution,
       mobile: mobile === true,
+      video:video===true,
       discovery: discovery === true,
       profile,
       verify: verify === true,
@@ -75,7 +78,7 @@ async function dispatch({
       onChallenge: (kind) => (challenge = kind),
     });
     lease = { session, id: randomUUID(), app };
-    return { id: lease.id, challenge };
+    return { id: lease.id, challenge, video:video===true };
   }
   requireValid(lease && lease.id === id, 'Session expired.', 409);
   const { session, app } = lease;
@@ -115,7 +118,7 @@ async function dispatch({
     case 'screenshot':
       return { image: (await session.screenshot()).toString('base64') };
     case 'close':
-      return (await close()) || {};
+      return (await close(keep!==false)) || {};
     default:
       requireValid(false, 'Unknown runner command.');
   }

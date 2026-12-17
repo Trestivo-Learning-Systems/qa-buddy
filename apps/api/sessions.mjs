@@ -1,7 +1,9 @@
+import {videoPolicy,keepVideo} from './video-policy.mjs';
 import { outbound, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { loadOutcomes } from './outcomes.mjs';
+import { beginTask, advanceTask } from './goal-task.mjs';
 import { interpretScreen } from './screen-advice.mjs';
-import { windowsDecision, sessionMap, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
+import { windowsDecision, sessionMap, exploreGoal, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
@@ -293,7 +295,11 @@ async function remote(app, options) {
       profile: options.profile,
       mfa: !!app.public.profiles.find((p) => p.id === options.profile)?.mfa,
     });
-  const { id } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
+  const { id,video } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
+  if(options.video && video!==true){
+    await request({op:'close',id});
+    throw Error('Update this runner to enable video capture.');
+  }
   return {
     step: (step) => request({ op: 'step', id, step }),
     ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
@@ -308,7 +314,7 @@ async function remote(app, options) {
     ...(options.discovery ? { discover: (choice) => request({ op: 'discover', id, choice }) } : {}),
     checkLayout: () => request({ op: 'checkLayout', id }),
     screenshot: async () => Buffer.from((await request({ op: 'screenshot', id })).image, 'base64'),
-    close: () => request({ op: 'close', id }),
+    close: (keep) => request({ op: 'close', id,keep }),
   };
 }
 
@@ -326,6 +332,7 @@ export async function session(
   verify = false,
   testOptions = {},
   discovery = false,
+  video = false,
 ) {
   const app = lookup(target);
   if (app.public.remote)
@@ -374,6 +381,7 @@ export async function session(
       onChallenge,
       mfa: !!info?.mfa,
       discovery,
+      video,
       testOptions: normalizeTestOptions(testOptions),
     };
     const driver = app.public.remote
@@ -401,11 +409,11 @@ export async function session(
       snapshot: (pinned = false) => guarded(() => driver.snapshot(pinned)),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
       quality: (options) => guarded(() => driver.quality?.(options)),
-      close: async () => {
+      close: async (keep) => {
         if (closed) return;
         closed = true;
         try {
-          return await driver.close();
+          return await driver.close(keep);
         } finally {
           active.delete(slot);
         }
@@ -516,7 +524,7 @@ async function end() {
   clearTimeout(timer);
   const current = recording;
   recording = null;
-  return current?.driver.close();
+  return current?.driver.close(keepVideo(current.video,current.issue?'failed':current.status,current.issue));
 }
 // The UI holds an unpredictable capability for this one opening. Long polls are
 // avoided so Stop can be delivered between probes, including on outbound runners.
@@ -535,11 +543,11 @@ export function discoveryControl({ discoveryId, target, stop, choice }) {
   return { choices: run.choices, backend: run.backend, candidates: run.candidates, elapsedMs: run.elapsedMs };
 }
 
-export async function openingSession(target, discoveryId, profile, recordingSession = false) {
+export async function openingSession(target, discoveryId, profile, recordingSession = false, video = false) {
   const windows = lookup(target).kind === 'windows';
   const execution = windows && recordingSession ? 'supervised' : 'unattended';
   if (!windows || profile || !discoveryId)
-    return session(target, execution, false, profile);
+    return session(target, execution, false, profile,false,{},false,video);
   requireValid(
     typeof discoveryId === 'string' && /^[a-f0-9-]{36}$/.test(discoveryId) && !discovering.has(discoveryId),
     'Invalid discovery ID.',
@@ -548,7 +556,7 @@ export async function openingSession(target, discoveryId, profile, recordingSess
   discovering.set(discoveryId, run);
   let driver;
   try {
-    driver = await session(target, execution, false, undefined, false, {}, true);
+    driver = await session(target, execution, false, undefined, false, {}, true, video);
     const until = Date.now() + 65000;
     while (!run.stop && Date.now() < until) {
       const choice = run.choice;
@@ -575,7 +583,7 @@ export async function openingSession(target, discoveryId, profile, recordingSess
   }
 }
 
-export async function record(action, input) {
+export async function record(action, input, actor) {
   requireValid(!busy, 'Wait for the current step.', 409);
   busy = true;
   try {
@@ -588,9 +596,11 @@ export async function record(action, input) {
         !learn || (!profiles.length && input.sandbox === true),
         'Learning requires a disposable guest session.',
       );
-      const driver = await openingSession(input.target, input.discoveryId, profiles[0], true);
+      const video=videoPolicy(input.video,profiles);
+      const driver = await openingSession(input.target, input.discoveryId, profiles[0], true,!!video);
       recording = {
         driver,
+        video,issue:"",status:"unfinished",
         learningRequested: learn,
         map: learn ? sessionMap(lookup(input.target).kind) : null,
         profile: profiles[0],
@@ -599,6 +609,8 @@ export async function record(action, input) {
         steps: [],
       };
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
+    if (action !== 'navigate' || !input.explore) recording.route = null;
+    if (action !== 'navigate' || !input.task) recording.task = null;
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
     if (action === 'windows') {
@@ -647,12 +659,13 @@ export async function record(action, input) {
       if (inventory?.surface === 'windows')
         requireValid(closed?.cleanup === 'closed', 'Windows cleanup unverified. Inventory discarded.');
       return {
+        ...(closed?.video?{video:closed.video}:{}),
         script: steps.join(' | '),
         evidence: lookup(target).kind === 'windows' ? '' : text,
         ...(inventory ? { inventory, target } : {}),
       };
     }
-    let guidance, scanTiming;
+    let guidance, scanTiming, more, taskResult, research;
     if (action === 'navigate') {
       requireValid(
         recording.map &&
@@ -661,8 +674,28 @@ export async function record(action, input) {
           (input.vision !== true || input.consent === true),
         'Approve a guest learning route before navigating.',
       );
+      if (input.task) {
+        requireValid(
+          input.vision === true && input.consent === true && !input.labels?.length && !input.explore,
+          'Approve sharing synthetic test screens before running a task.',
+        );
+        if (!input.continueRoute) recording.task = beginTask({ ...input.task, goal: input.goal });
+        requireValid(recording.task && recording.task.goal === input.goal, 'Start a new task.');
+      } else if (input.explore === true) {
+        requireValid(
+          input.vision === true && input.consent === true && !input.labels?.length,
+          'Approve image sharing and leave labels empty for goal discovery.',
+        );
+        if (!input.continueRoute) recording.route = { goal: input.goal, history: [] };
+        requireValid(recording.route && recording.route.goal === input.goal, 'Start a new discovery route.');
+      } else recording.route = null;
+      const plan = recording.task || recording.route;
+      const learning = plan && await import('./project-learning.mjs');
+      if (plan && !plan.research)
+        plan.research = await learning.startLearning(target,recording.task,input.task,steps);
+      if (plan) research = { references:plan.research.references, notices:plan.research.notices };
       try {
-        guidance = await navigateRoute({
+        const options = {
           driver,
           kind: lookup(target).kind,
           labels: input.labels,
@@ -670,11 +703,36 @@ export async function record(action, input) {
           vision: input.vision === true,
           observe: recording.map.observe,
           steps,
-          interpret: interpretScreen,
-        });
+          interpret: plan?.research.decide || interpretScreen,
+        };
+        if (recording.task) {
+          taskResult = await advanceTask({ ...options, task: recording.task, approval: input.approval });
+          guidance = taskResult.guidance;
+          more = ['running', 'approval'].includes(taskResult.status);
+          if (!more) recording.task = null;
+        } else if (recording.route) {
+          ({ guidance, more } = await exploreGoal({ ...options, history: recording.route.history }));
+          if (!more) recording.route = null;
+        } else guidance = await navigateRoute(options);
       } catch (e) {
+        if (recording.task) {
+          taskResult = { status: 'blocked', findings: recording.task.findings };
+          recording.task = null;
+        }
+        recording.route = null;
         if (lookup(target).kind === 'windows') recording.map = null;
         guidance = 'Stopped for review. ' + e.message;
+      }
+      recording.status=taskResult?.status||'unfinished';
+      if(taskResult && !more && taskResult.status!=='passed')
+        recording.issue+=' '+[taskResult.status,guidance,...taskResult.findings.map(f=>f.status+' '+f.observed)].join(' ');
+      if (taskResult && !more && plan.research.save) {
+        try {
+          taskResult.workflow = await learning.finishLearning(plan.research, plan, {...taskResult,guidance}, steps, actor);
+        } catch (error) {
+          research.notices.push('Report not saved. Download this run before leaving.');
+          console.error('Workflow save failed',error.code || error.name);
+        }
       }
     }
     if (action === 'step' && input.step !== 'snapshot') {
@@ -696,6 +754,7 @@ export async function record(action, input) {
         throw error;
       }
       steps.push(step);
+      recording.status=assertion.test(step)?'passed':'unfinished';
     }
     try {
       const windows = lookup(target).kind === 'windows';
@@ -725,6 +784,9 @@ export async function record(action, input) {
         id,
         steps,
         guidance,
+        more,
+        taskResult,
+        research,
         scanTiming,
         previewId: recording.preview?.previewId,
         text: recording.text,
@@ -732,6 +794,7 @@ export async function record(action, input) {
         image,
         backend: snapshot.backend,
         partial: snapshot.partial || snapshot.truncated,
+        videoActive:!!recording.video,
         learning: !!recording.map,
         screens: recording.map?.result.screens.length,
       };
@@ -740,6 +803,13 @@ export async function record(action, input) {
       throw err;
     }
   } catch (error) {
+    if (recording?.video && recording.id === input.id && action !== 'stop') {
+      recording.issue += ' ' + error.message;
+      if (recording.video.mode === 'matching' && action === 'step' && !error.focusRequired) {
+        const screen = await recording.driver.snapshot(lookup(recording.target).kind === 'windows').catch(() => null);
+        if (keepVideo(recording.video, 'failed', screen?.text || '')) recording.issue += ' ' + recording.video.match;
+      }
+    }
     if (error.focusRequired && recording && recording.id === input.id && ['step', 'lookup', 'selectWindow'].includes(action)) {
       recording.paused = true;
       recording.map = recording.preview = null;

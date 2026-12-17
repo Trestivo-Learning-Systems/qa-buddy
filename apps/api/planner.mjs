@@ -1,3 +1,4 @@
+import {keepVideo} from './video-policy.mjs';
 import { checkOutcome } from './outcomes.mjs';
 import { requireValid, send } from './http.mjs';
 import { chromium } from '@playwright/test';
@@ -379,6 +380,7 @@ export async function execute({
   healing,
   memory,
   adaptive = false,
+  video,
 }) {
   const scenarios = validatePlan(script, mode, target, profiles);
   const qualityOptions = normalizeTestOptions(testOptions);
@@ -399,7 +401,8 @@ export async function execute({
         const observed = {};
         const defaults = [];
         const start = Date.now();
-        const driver = await session(target, execution, mobile, profile, false, qualityOptions);
+        const driver = await session(target, execution, mobile, profile, false, qualityOptions,false,!!video);
+        let videoResult, completed=false;
         let step,
           error,
           artifacts = [],
@@ -442,7 +445,10 @@ export async function execute({
                     : undefined;
                 await driver.step(runtimeStep, recovery);
                 if (recovery?.observed && !recovery.expected) observed[index] = recovery.observed;
-                if (recovery?.healed) event.healed = true;
+                if (recovery?.healed) {
+                  event.healed = true;
+                  if (recovery.replacement) event.replacement = recovery.replacement;
+                }
               }
               event.status = 'passed';
             } finally {
@@ -475,6 +481,7 @@ export async function execute({
               };
             }
           }
+          completed=true;
         } catch (cause) {
           if (cause.authRequired) throw authError(profile, cause.challenge);
           if (cause.stopped) throw cause;
@@ -483,7 +490,15 @@ export async function execute({
           };
           if (!profile && app.kind !== 'windows') artifacts = await capture(driver).catch(() => []);
         } finally {
-          await driver.close();
+          const status = completed ? 'passed' : 'failed';
+          let retain = keepVideo(video, status, error?.message);
+          if (error && !retain && video?.mode === 'matching' && !profile) {
+            // Match a visible application error even when an assertion only names the expected result.
+            const screen = await driver.snapshot(app.kind === 'windows').catch(() => null);
+            retain = keepVideo(video, status, screen?.text || '');
+          }
+          const closed = await driver.close(retain);
+          videoResult=closed?.video;
         }
         await memory?.observe({ project, scenario, title, trace, error });
         if (!error) for (const commit of defaults) await commit();
@@ -494,6 +509,7 @@ export async function execute({
           file: target,
           titlePath: [target.startsWith('app:') ? target : new URL(target).host, title],
           artifacts,
+          ...(videoResult?{video:videoResult}:{}),
           quality,
           steps: trace,
           attempts: [
