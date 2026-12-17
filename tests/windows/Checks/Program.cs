@@ -36,4 +36,9 @@ Check(IdentityCheck.VisibilityFailure(true, true, true) == "intermediateMinimize
 Check(IdentityCheck.VisibilityFailure(true, false, true) == "intermediateMinimized");
 Check(IdentityCheck.VisibilityFailure(false, true, false) == null);
 Check(IdentityCheck.VisibilityFailure(true, true, false) == null);
-Console.WriteLine("Passed identity evidence, owner links, visibility, ambiguity, expiry and slow checks.");
+Check(IdentityCheck.Observation(0, false, false) == "notObserved");
+Check(IdentityCheck.Observation(0, false, true) == "unknown");
+Check(IdentityCheck.Observation(1, true, false) == "observed");
+Check(IdentityCheck.Observation(1, false, false) == "unknown");
+Check(IdentityCheck.Observation(2, true, false) == "unknown");
+Console.WriteLine("Passed identity evidence, owner links, visibility, observation, ambiguity, expiry and slow checks.");

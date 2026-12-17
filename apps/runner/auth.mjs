@@ -30,6 +30,13 @@ const identityFailures = new Map([
 ]);
 export const windowsIdentityMessage = (reason) => identityFailures.get(reason);
 
+const destinationMessages = new Map([
+  ['observed', 'The expected destination was observed, but the action is unverified.'],
+  ['notObserved', 'The expected destination was not observed during the checks.'],
+  ['unknown', 'The destination could not be assessed safely.'],
+]);
+export const windowsDestinationMessage = (status) => destinationMessages.get(status);
+
 export class AuthenticationRequired extends Error {
   constructor(message = 'Authentication is required before this campaign can run.', challenge) {
     super(message);

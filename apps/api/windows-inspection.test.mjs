@@ -176,6 +176,22 @@ test(
           (error) => error.authRequired === true && !error.message.includes('Verified operator'),
         );
         await assert.rejects(record('step', { id: signedIn.id, step: 'snapshot' }), /Recording expired/);
+        for (const mode of ['blocked-result', 'expired-result']) {
+          await writeFile(path, mode);
+          const { id } = await record('start', { target, profiles: ['sso'] });
+          await assert.rejects(
+            record('step', { id, step: 'submit @id:SearchButton -> @id:ResultsPanel' }),
+            (error) =>
+              error.destinationStatus === 'observed' &&
+              error.identityReason === (mode === 'blocked-result' ? 'intermediateHidden' : 'expired') &&
+              error.message.includes('destination was observed') &&
+              !error.message.includes('PRIVATE'),
+          );
+          if (mode === 'blocked-result') {
+            const stopped = await record('stop', { id });
+            assert.equal(stopped.script, '');
+          } else await assert.rejects(record('step', { id, step: 'snapshot' }), /Recording expired/);
+        }
         await writeFile(path, 'multi');
         const switched = await record('start', { target, profiles: ['sso'] });
         const choose = (action, fields) => record(action, { id: switched.id, ...fields });

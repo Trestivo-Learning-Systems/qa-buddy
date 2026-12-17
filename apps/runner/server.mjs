@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
 import { openSession, runnerReadiness } from './engine.mjs';
-import { AuthenticationRequired, forgetProfile, windowsIdentityMessage } from './auth.mjs';
+import { AuthenticationRequired, forgetProfile, windowsIdentityMessage, windowsDestinationMessage } from './auth.mjs';
 import { checkStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
 
@@ -166,6 +166,7 @@ async function execute({ path, id, input }) {
         error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
         authRequired: err.authRequired === true,
         identityReason: windowsIdentityMessage(err.identityReason) ? err.identityReason : undefined,
+        destinationStatus: windowsDestinationMessage(err.destinationStatus) ? err.destinationStatus : undefined,
         focusRequired: err.focusRequired === true,
         stepApplied: err.stepApplied === true,
         challenge: err.challenge,

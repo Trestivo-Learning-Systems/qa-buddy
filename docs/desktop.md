@@ -89,7 +89,7 @@ shortcut F8 -> @id:OrdersPanel | activate-fill @id:SearchInput = QA123 | submit 
 - `shortcut` accepts a single F1 through F12 key. It addresses the focused control in the approved foreground window. No modifier combinations, global keystrokes or inferred shortcuts are used.
 - `activate-fill` first clicks an unobscured, writable WinForms text edit and then checks that the value was retained. The native uppercase-only style converts the requested text to uppercase before the exact read-back check. Use it for placeholder behavior that ordinary `fill` cannot trigger. Use synthetic values only.
 - `submit` invokes one enabled button. Both `submit` and `shortcut` require the target after `->` to be absent initially and then uniquely visible in the approved window or a verified modal with at most one intermediate owner on two consecutive checks. A scan started within five seconds can finish later and get a second pass. The runner accepts results within 15 seconds of dispatch and 22 seconds of starting the operation. Desktop reports scan count and traversal time. Use a panel ID or a new label, then finish with an independent assertion.
-- An uncertain outcome stops the step. Review the actual state before refreshing or restarting. No automatic retry is made. A fresh campaign could repeat earlier steps, so reset the fixture first.
+- An uncertain outcome stops the step. A [destination status](authentication.md#windows-owner-diagnostics) distinguishes an observed but unverified result from a missing or inconclusive result. Review the actual state before refreshing or restarting. No automatic retry is made. A fresh campaign could repeat earlier steps, so reset the fixture first.
 
 ### Switching windows during a recording
 

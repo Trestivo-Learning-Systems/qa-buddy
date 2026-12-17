@@ -2,6 +2,13 @@
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
 {
+    public static string Observation(int matches, bool eligible, bool incomplete) => matches switch
+    {
+        1 when eligible => "observed",
+        0 when !incomplete => "notObserved",
+        _ => "unknown",
+    };
+
     public static string? VisibilityFailure(bool intermediate, bool visible, bool minimized)
     {
         if (minimized) return intermediate ? "intermediateMinimized" : "rootMinimized";

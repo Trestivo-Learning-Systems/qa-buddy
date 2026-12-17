@@ -125,6 +125,27 @@ test('Windows activation failures expose a fixed owner diagnostic and discard pr
   );
 });
 
+test('a refused submission reports only the destination category and never resends', async (t) => {
+  for (const status of ['observed', 'notObserved', 'unknown']) {
+    const agent = helper(
+      t,
+      'send({...message,ok:false,identityReason:"intermediateHidden",destinationStatus:' +
+        JSON.stringify(status) +
+        ',error:"PRIVATE results and fields"})',
+    );
+    await assert.rejects(
+      agent.call({ op: 'submit', name: 'PRIVATE' }),
+      (error) =>
+        error.destinationStatus === status &&
+        error.identityReason === 'intermediateHidden' &&
+        !error.message.includes('PRIVATE') &&
+        /submit #1/.test(error.message),
+    );
+    assert.equal(agent.sequence, 1);
+    assert.equal(agent.lastSuccess, undefined);
+  }
+});
+
 test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
   for (const op of ['shortcut', 'submit', 'lookup', 'contains']) {
     const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');

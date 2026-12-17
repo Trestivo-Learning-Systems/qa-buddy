@@ -179,27 +179,28 @@ sealed class OwnedDesktop : IDisposable
             throw new OwnerFailure("ownerSet");
         var thread = GetWindowThreadProcessId(child.Handle, out var childPid);
         if (thread == 0 || childPid != Pid) throw new OwnerFailure("ownerProcess");
-        void VerifyLink(IntPtr handle, bool intermediate)
+        string? VerifyLink(IntPtr handle, bool intermediate)
         {
             uint ownerThread = GetWindowThreadProcessId(handle, out var pid);
             if (ownerThread == 0 || pid != Pid) throw new OwnerFailure("ownerProcess");
             if (ownerThread != thread) throw new OwnerFailure("ownerThread");
             var visibility = IdentityCheck.VisibilityFailure(intermediate, IsWindowVisible(handle), IsIconic(handle));
-            if (visibility != null) throw new OwnerFailure(visibility);
-            if (IsWindowEnabled(handle) == modal) throw new OwnerFailure("ownerState");
+            if (visibility == null && IsWindowEnabled(handle) == modal) throw new OwnerFailure("ownerState");
+            return visibility;
         }
 
         if (owner == child || GetProp(owner.Handle, property) != owner.Cookie)
             throw new OwnerFailure("ownerChanged");
-        VerifyLink(owner.Handle, intermediate: false);
+        var rootVisibility = VerifyLink(owner.Handle, intermediate: false);
+        if (rootVisibility != null) throw new OwnerFailure(rootVisibility);
         var parent = GetWindow(child.Handle, 4 /* GW_OWNER */);
         var failure = IdentityCheck.LinkFailure(parent, owner.Handle);
         if (failure == null) return null;
         if (!modal || parent == IntPtr.Zero || parent == child.Handle)
             throw new OwnerFailure(failure);
-        VerifyLink(parent, intermediate: true);
+        var blocked = VerifyLink(parent, intermediate: true);
         var rootFailure = IdentityCheck.LinkFailure(GetWindow(parent, 4 /* GW_OWNER */), owner.Handle);
-        if (rootFailure != null) throw new OwnerFailure(rootFailure);
+        if (rootFailure != null) throw new OwnerFailure(blocked ?? rootFailure);
         // A short-lived intermediate form may already have been disabled
         // before the first enumeration. Bind it before reading its tree.
         var cookie = GetProp(parent, property);
@@ -208,7 +209,11 @@ sealed class OwnedDesktop : IDisposable
             cookie = new IntPtr(++sequence);
             if (!SetProp(parent, property, cookie)) throw new OwnerFailure("ownerChanged");
         }
-        return new Candidate(parent, cookie);
+        var via = new Candidate(parent, cookie);
+        // A hidden bridge still fails authorization. The exact foreground
+        // destination may be observed locally only on a proven owner chain.
+        if (blocked != null) throw new OwnerFailure(blocked) { BlockedPath = (child, via) };
+        return via;
     }
 
     public bool UppercaseEdit(Candidate owner, IntPtr handle)
@@ -377,5 +382,11 @@ sealed class WindowChanged() : Refusal("Active window changed. Focus the approve
 sealed class OwnerFailure(string reason) : Refusal("Windows owner verification failed (" + reason + "). Inspect before retrying.")
 {
     public string Reason { get; } = reason;
+    public (OwnedDesktop.Candidate Child, OwnedDesktop.Candidate Via)? BlockedPath { get; init; }
+}
+sealed class Unconfirmed(string message, string status, string? reason = null) : Refusal(message)
+{
+    public string Status { get; } = status;
+    public string? Reason { get; } = reason;
 }
 sealed class UnknownActivation() : Refusal("Windows activation outcome unknown. Inspect the result before retrying.");

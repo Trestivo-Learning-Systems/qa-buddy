@@ -48,6 +48,14 @@ require('node:readline')
         screen = 'b';
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
       }
+      if (mode === 'blocked-result' && op === 'submit')
+        Object.assign(reply, {
+          ok: false,
+          error: 'PRIVATE contents',
+          identityReason: 'intermediateHidden',
+          destinationStatus: 'observed',
+        });
+      if (mode === 'expired-result' && op === 'submit') screen = 'b';
       Object.assign(reply, { scans: 2, scanMs: 6000 });
       reply.matched =
         expected === '@id:ResultsPanel' && (op === 'shortcut' ? name === 'F8' : name === '@id:SearchButton');
@@ -57,6 +65,12 @@ require('node:readline')
       identityReads++;
       if (identityReads === 1) {
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
+      } else if (mode === 'expired-result' || mode === 'blocked-result') {
+        Object.assign(reply, {
+          matched: screen === 'a',
+          identityReason: screen === 'a' ? 'matched' : 'expired',
+          windowToken: '1',
+        });
       } else if (mode === 'multi' || mode === 'badselection') {
         if (screen === 'b' && !selected)
           Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });

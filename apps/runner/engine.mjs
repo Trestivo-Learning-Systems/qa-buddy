@@ -10,6 +10,7 @@ import { matchTemplate, ocrText } from './visual.mjs';
 import {
   AuthenticationRequired,
   windowsIdentityMessage,
+  windowsDestinationMessage,
   captureInteractive,
   prepareAuthentication,
   restoreSessionStorage,
@@ -96,13 +97,17 @@ export class JsonLineAgent {
           next.resolve(response);
         } else {
           const detail = this.windows && windowsIdentityMessage(response.identityReason);
-          const reason = detail
-            ? detail + ' (' + response.identityReason + '). Inspect the result before retrying.'
+          const status = this.windows && ['submit', 'shortcut'].includes(next.op)
+            ? windowsDestinationMessage(response.destinationStatus) : undefined;
+          const message = detail ? detail + ' (' + response.identityReason + ')' : 'Outcome unknown.';
+          const reason = status || detail
+            ? [status, message, 'Inspect the result before retrying.'].filter(Boolean).join(' ')
             : response.error;
           const error = Error(this.windows
             ? this.describe(reason, next, response.cleanup, response.focusRequired)
             : response.error || 'Native agent failed');
           if (detail) error.identityReason = response.identityReason;
+          if (status) error.destinationStatus = response.destinationStatus;
           if (this.windows && response.focusRequired === true) error.focusRequired = true;
           next.reject(error);
         }
@@ -885,6 +890,10 @@ export async function openSession(
         // The helper already acknowledged this step. Keep it in a paused
         // recording so the operator can inspect the result without replay.
         if (transition && error.focusRequired) error.stepApplied = true;
+        if (transition && Number.isSafeInteger(result?.scans) && result.scans >= 2) {
+          error.destinationStatus = 'observed';
+          error.message = windowsDestinationMessage('observed') + ' ' + error.message;
+        }
         throw error;
       }
       return result;

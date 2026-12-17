@@ -157,7 +157,8 @@ sealed class DesktopAgent : IDisposable
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
         return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
-            IdentityReason: (error as OwnerFailure)?.Reason);
+            IdentityReason: (error as OwnerFailure)?.Reason ?? (error as Unconfirmed)?.Reason,
+            DestinationStatus: (error as Unconfirmed)?.Status);
     }
 
     private Response Discover(int? choice)
@@ -417,11 +418,13 @@ sealed class DesktopAgent : IDisposable
         }
     }
 
-    private Item[] Matches(string? name)
+    private Item[] Matches(string? name) => Matches(name, Resolve(CheckPin()));
+
+    private Item[] Matches(string? name, Window window)
     {
         if (string.IsNullOrWhiteSpace(name)) throw new Refusal("A visible control name is required.");
         var key = name.Trim();
-        return Visible(Resolve(CheckPin()))
+        return Visible(window)
             .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
                 ? c.Id.Length > 0 && c.Id == key[4..] : c.Name == key)
             .Take(2).ToArray();
@@ -485,23 +488,57 @@ sealed class DesktopAgent : IDisposable
         // below the 25 s protocol timeout. Never submit the command a second time.
         var budget = new ConfirmationBudget(started, Elapsed);
         (Candidate Window, Candidate? Via)? seen = null;
+        bool observed = false, incomplete = false;
         while (budget.CanStart(Elapsed, seen != null))
         {
             await Task.Delay(150);
             if (!budget.CanStart(Elapsed, seen != null)) break;
-            var current = CheckDestination(owner);
+            (Candidate Window, Candidate? Via) current;
+            try { current = CheckDestination(owner); }
+            catch (OwnerFailure failure)
+            {
+                var status = budget.WithinLimit(Elapsed)
+                    ? ObserveBlocked(owner, command.Expected, failure) : "unknown";
+                throw new Unconfirmed(failure.Message, status, failure.Reason);
+            }
             var scanStart = Elapsed;
+            partial = false;
             var results = Matches(command.Expected);
             budget.Record(Elapsed - scanStart);
-            if (results.Length > 1) throw new Refusal("Result is ambiguous. Inspect before retrying.");
+            if (results.Length > 1) throw new Unconfirmed("Result is ambiguous. Inspect before retrying.", "unknown");
             bool visible = results.Length == 1 && results[0].Type != ControlType.Edit;
             if (CheckDestination(owner) != current) throw new WindowChanged();
             if (visible && seen == current && budget.WithinLimit(Elapsed))
                 return new(true, Matched: true, ScanMs: budget.ScanMs, Scans: budget.Scans,
                     Selected: selectedGroup.Length > 1, WindowToken: current.Window.Cookie.ToString());
+            observed |= visible;
+            incomplete |= partial || (results.Length > 0 && !visible);
             seen = visible ? current : null;
         }
-        throw new Refusal($"Result not confirmed. Outcome unknown. {budget.Scans} scans took {budget.ScanMs} ms. Inspect before retrying.");
+        throw new Unconfirmed($"Result not confirmed. Outcome unknown. {budget.Scans} scans took {budget.ScanMs} ms. Inspect before retrying.",
+            IdentityCheck.Observation(observed ? 1 : 0, observed, incomplete || budget.Scans == 0));
+    }
+
+    // One read-only observation after a sent action, never a new probe API.
+    // Do not pin this window, return its contents, or infer permission to act.
+    private string ObserveBlocked(Candidate owner, string? expected, OwnerFailure failure)
+    {
+        if (failure.BlockedPath is not { } path) return "unknown";
+        try
+        {
+            App.VerifyTarget(path.Child);
+            partial = false;
+            var results = Matches(expected, Resolve(path.Child));
+            var status = IdentityCheck.Observation(results.Length,
+                results.Length == 1 && results[0].Type != ControlType.Edit, partial);
+            try { App.VerifyOwner(owner, path.Child, []); }
+            catch (OwnerFailure again) when (again.Reason == failure.Reason && again.BlockedPath == path)
+            {
+                return status;
+            }
+        }
+        catch { /* The original failure remains authoritative if observation is unsafe. */ }
+        return "unknown";
     }
 
     private (Candidate Window, Candidate? Via) CheckDestination(Candidate owner)
@@ -652,4 +689,4 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
-    bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null);
+    bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null);

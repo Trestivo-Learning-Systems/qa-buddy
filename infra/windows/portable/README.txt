@@ -55,6 +55,12 @@ intermediateHidden and intermediateMinimized identify an intervening form.
 A form created but never shown is ineligible. Use a visible, verified owner.
 Inspect the existing result before considering any retry.
 
+A failed shortcut or submit may include a destination status. "observed"
+means the requested control appeared but verification failed. "notObserved"
+means it was absent during the completed checks. "unknown" means the checks
+were inconclusive. Treat a missing status as unknown. No status on a failed
+step permits further input or proves the application did not save data.
+
 Optional Microsoft sign-in in the Windows default browser
 
 1. Use a dedicated Windows account and browser profile with a cached test

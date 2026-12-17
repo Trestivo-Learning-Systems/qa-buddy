@@ -89,7 +89,11 @@ async function check(backend, mode) {
       const submit = session.step('submit @id:Primary -> @id:ResultsPanel');
       if (mode === 'hidden-intermediate' || mode === 'hidden-root') {
         const reason = mode === 'hidden-intermediate' ? 'intermediateHidden' : 'rootHidden';
-        await assert.rejects(submit, (error) => error.identityReason === reason);
+        const status = mode === 'hidden-intermediate' ? 'observed' : 'unknown';
+        await assert.rejects(
+          submit,
+          (error) => error.identityReason === reason && error.destinationStatus === status,
+        );
         // Observe again. No second submit and no input into the dialog.
         await assert.rejects(
           session.snapshot(),
@@ -106,7 +110,11 @@ async function check(backend, mode) {
           'duplicate-owner': 'ownerAmbiguous',
           'expired-intermediate': 'ownerExpired',
         }[mode];
-        await assert.rejects(submit, (error) => error.authRequired && error.identityReason === failure);
+        await assert.rejects(
+          submit,
+          (error) =>
+            error.authRequired && error.identityReason === failure && error.destinationStatus === 'observed',
+        );
       }
       assert.equal(await readFile(actions, 'utf8'), '1');
       return;
@@ -139,7 +147,12 @@ async function check(backend, mode) {
       await session.step('shortcut F8 -> @id:OrdersPanel');
       await session.step('see Orders opened');
       await session.step('fill @id:SearchInput = QA123');
-      await assert.rejects(session.step('submit @id:Primary -> @id:ResultsPanel'), /Outcome unknown/);
+      await assert.rejects(
+        session.step('submit @id:Primary -> @id:ResultsPanel'),
+        (error) =>
+          /Outcome unknown/.test(error.message) &&
+          ['notObserved', 'unknown'].includes(error.destinationStatus),
+      );
       await assert.rejects(session.step('submit @id:Primary -> @id:ResultsPanel'), /fresh snapshot/);
       assert.equal(await readFile(actions, 'utf8'), 'F1');
       await session.snapshot();

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
 import { checkStep, assertion } from '../runner/steps.mjs';
-import { windowsIdentityMessage } from '../runner/auth.mjs';
+import { windowsIdentityMessage, windowsDestinationMessage } from '../runner/auth.mjs';
 import { requireValid } from './http.mjs';
 
 import { showChallenge, clearChallenge, rememberChallenge, promptText, promptKind } from './mfa.mjs';
@@ -232,11 +232,14 @@ export function selectedProfiles(target, profiles = []) {
 export function factors(target, profiles = []) {
   return (lookup(target).public.profiles || []).filter((p) => p.mfa && profiles.includes(p.id));
 }
-export function authError(profile, challenge, identityReason) {
+export function authError(profile, challenge, identityReason, destinationStatus) {
   const reason = windowsIdentityMessage(identityReason);
-  if (reason)
-    return Object.assign(Error('Windows authentication required. ' + reason), {
-      authRequired: true, status: 409, profile, identityReason,
+  const destination = windowsDestinationMessage(destinationStatus);
+  if (reason || destination)
+    return Object.assign(Error([destination, 'Windows authentication required.', reason].filter(Boolean).join(' ')), {
+      authRequired: true, status: 409, profile,
+      identityReason: reason ? identityReason : undefined,
+      destinationStatus: destination ? destinationStatus : undefined,
     });
   return Object.assign(
     Error(
@@ -262,7 +265,16 @@ async function remote(app, options) {
     const result = await response.json();
     if (result.challenge) options.onChallenge?.(promptKind(result.challenge));
     if (result.authRequired)
-      throw authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason);
+      throw authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason, result.destinationStatus);
+    if (!response.ok && app.kind === 'windows' && !result.focusRequired &&
+        payload.op === 'step' && windowsDestinationMessage(result.destinationStatus)) {
+      const reason = windowsIdentityMessage(result.identityReason);
+      const detail = windowsDestinationMessage(result.destinationStatus);
+      throw Object.assign(Error(detail + ' ' + (reason || 'Outcome unknown.') + ' Inspect before retrying.'), {
+        status: response.status, destinationStatus: result.destinationStatus,
+        identityReason: reason ? result.identityReason : undefined,
+      });
+    }
     if (!response.ok && app.kind === 'windows' && result.focusRequired === true)
       throw Object.assign(Error(result.error || 'Focus the approved window.'), {
         focusRequired: true,
@@ -347,7 +359,7 @@ export async function session(
     } catch (e) {
       if (e.challenge) onChallenge(e.challenge);
       await saved;
-      if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason);
+      if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason, e.destinationStatus);
       throw e;
     }
   }
@@ -404,7 +416,7 @@ export async function session(
     active.delete(slot);
     clearChallenge();
     await saved;
-    if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason);
+    if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason, e.destinationStatus);
     if (profile)
       throw Object.assign(
         Error('Cannot open the protected application. Check the target, runner and profile configuration.'),
