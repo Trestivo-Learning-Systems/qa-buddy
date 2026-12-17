@@ -46,9 +46,14 @@ const messages = {
   callback: 'Request rejected. Expected a local desktop callback.',
   prompt: 'Request rejected. Interactive prompt requires manual sign-in.',
   approved: 'Request accepted. Waiting for an account picker.',
-  focus: 'Waiting for the sign-in tab to have focus.',
-  markup: 'Account picker layout not recognized.',
-  missing: 'No matching cached account is visible.',
+  inactive: 'Browser rejected focus. The sign-in tab is inactive.',
+  focus: 'Sign-in page lost focus or is hidden.',
+  markup: 'Account picker layout not recognized. No visible buttons.',
+  container: 'Matching label found outside a recognized picker container.',
+  nested: 'Account text in a link or nested controls. Select manually.',
+  labels: 'Visible buttons found, but no unique account label matched.',
+  missing: 'Picker container recognized. No matching account label is visible.',
+  ready: 'Picker container and one account label matched.',
   blocked: 'Account button is obscured or unavailable.',
   ambiguous: 'Multiple matching buttons. Select manually.',
   challenge: 'Challenge or editable field detected. Continue manually.',
@@ -144,7 +149,21 @@ async function handle(request, sender) {
   if (request.action === 'note' && request.id === grant.id) {
     const allowed = grant.used
       ? ['clicked', 'cancelled', 'failed']
-      : ['focus', 'markup', 'missing', 'blocked', 'ambiguous', 'challenge', 'changed', 'timeout', 'failed'];
+      : [
+          'focus',
+          'markup',
+          'container',
+          'nested',
+          'labels',
+          'missing',
+          'ready',
+          'blocked',
+          'ambiguous',
+          'challenge',
+          'changed',
+          'timeout',
+          'failed',
+        ];
     if (allowed.includes(request.code)) await note(grant, request.code);
     return null;
   }
@@ -161,7 +180,7 @@ async function handle(request, sender) {
     return null;
   }
   if (!sender.tab?.active) {
-    await note(grant, 'focus');
+    await note(grant, 'inactive');
     return request.action === 'check' || (request.action === 'consume' && request.id === grant.id)
       ? { waiting: true, id: grant.id, until: grant.until }
       : null;

@@ -5,7 +5,10 @@ let mode,
   backend,
   screen = 'a',
   identityReads = 0,
-  paused = false;
+  paused = false,
+  selected = false,
+  offered = false,
+  choiceBase = 0;
 require('node:readline')
   .createInterface({ input: process.stdin })
   .on('line', (line) => {
@@ -17,12 +20,34 @@ require('node:readline')
     const reply = { op, requestId, ok: true, candidates: 1, backend, elapsedMs: 501 };
     if (op === 'close') reply.cleanup = mode === 'unclean' ? 'unverified' : 'closed';
     else if (op === 'launch' && poll) reply.pending = true;
-    else if (op === 'lookup') {
+    else if (op === 'windows') {
+      offered = true;
+      selected = false;
+      choiceBase += 2;
+      reply.candidates = 2;
+      reply.choices = [
+        { number: choiceBase - 1, active: false, title: 'PRIVATE' },
+        { number: choiceBase, active: true },
+      ];
+    } else if (op === 'selectWindow') {
+      if (!offered || choice !== choiceBase)
+        Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
+      else {
+        selected = true;
+        screen = 'b';
+        Object.assign(reply, { candidates: 2, windowToken: '2' });
+      }
+      offered = false;
+    } else if (op === 'lookup') {
       if (name === '@id:Open' || name === 'Outside' || name === '@id:Outside')
         reply.detail = { controlType: 'Button', enabled: true, patterns: ['Invoke'] };
       else Object.assign(reply, { ok: false, error: 'No unique visible control.' });
     } else if (op === 'contains') reply.matched = name === 'Off-list text';
     else if (op === 'shortcut' || op === 'submit') {
+      if (mode === 'multi') {
+        screen = 'b';
+        Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
+      }
       reply.matched =
         expected === '@id:ResultsPanel' && (op === 'shortcut' ? name === 'F8' : name === '@id:SearchButton');
     } else if (op === 'activate-fill') {
@@ -31,6 +56,16 @@ require('node:readline')
       identityReads++;
       if (identityReads === 1) {
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
+      } else if (mode === 'multi' || mode === 'badselection') {
+        if (screen === 'b' && !selected)
+          Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
+        else
+          Object.assign(reply, {
+            candidates: selected ? 2 : 1,
+            selected,
+            windowToken: selected ? '2' : '1',
+            matched: marker === 'Verified operator' && (!selected || mode === 'multi'),
+          });
       } else if (mode === 'handoff' && screen === 'b' && !paused) {
         paused = true;
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });

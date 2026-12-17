@@ -48,6 +48,10 @@
     const emails = tokens(text);
     return emails.length > 0 && emails.every((email) => email === grant.account);
   }
+  const nested = (tile) =>
+    tile.closest('a,[role=link]') ||
+    tile.parentElement?.closest(buttons) ||
+    tile.querySelector('input,textarea,select,button,a,[role=button],[role=link]');
   function state() {
     if (location.href !== original) return { code: 'changed' };
     if (!focused()) return { code: 'focus' };
@@ -66,7 +70,13 @@
     const matches = candidates.filter(labelMatches);
     if (matches.length > 1) return { code: 'ambiguous' };
     const [tile] = matches;
-    if (!tile) return { code: document.querySelector(containers) || other.length ? 'missing' : 'markup' };
+    if (!tile) {
+      // An inline menu can join the account text and its own label without a space.
+      if (candidates.some((item) => nested(item) && normalize(item.innerText).includes(grant.account)))
+        return { code: 'nested' };
+      if (candidates.some((item) => item.closest(containers)) || other.length) return { code: 'missing' };
+      return { code: candidates.length ? 'labels' : 'markup' };
+    }
     const recognized =
       tile.closest(containers) ||
       normalize(tile.getAttribute('data-test-id')) === grant.account ||
@@ -76,12 +86,9 @@
           (item.parentElement === tile.parentElement ||
             tile.closest('main,[role=main],[role=list],[role=group]')?.contains(item)),
       );
-    if (
-      !recognized ||
-      tile.closest('a,[role=link]') ||
-      tile.querySelector('input,textarea,select,button,a,[role=button]')
-    )
-      return { code: 'markup' };
+    // A tile with a secondary menu is not a single safe activation target.
+    if (nested(tile)) return { code: 'nested' };
+    if (!recognized) return { code: 'container' };
     if (tile.closest('[aria-disabled=true],[disabled]')) return { code: 'blocked' };
     const rect = tile.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -96,6 +103,10 @@
         const refreshed = await check();
         if (refreshed?.id !== id) return;
         grant = refreshed;
+        if (grant.waiting) {
+          await sleep();
+          continue;
+        }
         last = undefined;
       }
       const { tile, code } = grant.waiting ? { code: 'focus' } : state();
@@ -103,6 +114,7 @@
         await note(code);
         if (['challenge', 'ambiguous', 'changed'].includes(code)) return;
       }
+      if (tile && previous !== tile) await note('ready');
       if (tile && previous === tile) {
         const result = await api.runtime.sendMessage({ action: 'consume', id });
         // Browser tab activity can lag the document's focus flags. Only retry

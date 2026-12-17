@@ -176,6 +176,31 @@ test(
           (error) => error.authRequired === true && !error.message.includes('Verified operator'),
         );
         await assert.rejects(record('step', { id: signedIn.id, step: 'snapshot' }), /Recording expired/);
+        await writeFile(path, 'multi');
+        const switched = await record('start', { target, profiles: ['sso'] });
+        const choose = (action, fields) => record(action, { id: switched.id, ...fields });
+        const pendingSwitch = await choose('step', { step: 'shortcut F8 -> @id:OrdersPanel' });
+        assert(pendingSwitch.paused && !pendingSwitch.steps.length);
+        const list = await choose('windows');
+        assert.deepEqual(list.choices, [
+          { number: 1, active: false },
+          { number: 2, active: true },
+        ]);
+        assert.doesNotMatch(JSON.stringify(list), /PRIVATE|Verified operator/);
+        await assert.rejects(choose('selectWindow', { choice: 99 }), /choose a number/);
+        assert((await choose('selectWindow', { choice: 1 })).paused);
+        await choose('windows');
+        await assert.rejects(choose('selectWindow', { choice: 2 }), /choose a number/);
+        const destination = await choose('selectWindow', { choice: 4 });
+        assert.equal(destination.controls[0].selector, '@id:Cancel');
+        assert.equal(destination.image, null);
+        assert.deepEqual(destination.steps, []);
+        await choose('stop');
+        await writeFile(path, 'badselection');
+        const rejected = await record('start', { target, profiles: ['sso'] });
+        await record('windows', { id: rejected.id });
+        await assert.rejects(record('selectWindow', { id: rejected.id, choice: 2 }), (e) => e.authRequired);
+        await assert.rejects(record('step', { id: rejected.id, step: 'snapshot' }), /Recording expired/);
         await writeFile(path, 'focus');
         const focus = await start();
         const paused = await record('step', { id: focus.id, step: 'click @id:Open' });

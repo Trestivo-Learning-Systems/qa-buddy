@@ -643,6 +643,14 @@ async function checkWindowsInspection(controller, page) {
   await page.waitForSelector('[data-record-step="click @id:Cancel"]');
   assert(await page.isEnabled('#desktopAction'));
   assert.equal(await page.inputValue('#desktopSteps'), 'click @id:Open');
+  await page.click('[data-desktop-action="windows"]');
+  await page.locator('#windowsChoices').filter({ hasText: 'Window 2' }).waitFor();
+  assert.equal(await page.locator('#windowsChoices button').count(), 2);
+  assert(await page.isDisabled('#desktopAction'));
+  await page.click('[data-desktop-action="selectWindow"][data-choice="2"]');
+  await page.waitForSelector('[data-record-step="click @id:Cancel"]');
+  assert(await page.isEnabled('#desktopAction'));
+  assert.equal(await page.inputValue('#desktopSteps'), 'click @id:Open');
   await page.click('[data-desktop-action="stop-record"]');
   await page.waitForURL('**/#builder');
   assert.deepEqual((await call(controller, 'intelligence', { target })).scan, recorded);

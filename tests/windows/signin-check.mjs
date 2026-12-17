@@ -160,6 +160,15 @@ try {
   await check(external, alternate + other + '<input type="password">');
   await diagnostics('Challenge');
   await check(external, '<button type="button">Remove ' + account + '</button>' + other);
+  await diagnostics('Picker container recognized');
+  await check(external, '</main><section>' + alternate + '</section><main>');
+  await diagnostics('outside a recognized picker container');
+  await check(external, '</main><section>' + tile('other@example.test') + '</section><main>');
+  await diagnostics('no unique account label');
+  await check(external, '<div role="button">' + account + '<button type="button">More</button></div>');
+  await diagnostics('nested controls');
+  await check(external, '<a href="#">' + alternate + '</a>' + other);
+  await diagnostics('nested controls');
   await check(external, '<div role="button" aria-label="wrong-' + account + '">Other</div>' + other);
   const byLabel = '<button type="button" aria-labelledby="identity">Choose</button>' + other;
   await check(
@@ -168,6 +177,7 @@ try {
   );
   await check(external, '<span id="identity">' + account + '</span>' + byLabel, ['Choose']);
   await diagnostics('One selection sent');
+  await diagnostics('Picker container and one account label matched');
   await arm(host);
   await check(external, '</main><section>' + alternate + other + '</section><main>', ['Test identity']);
   await diagnostics('One selection sent');

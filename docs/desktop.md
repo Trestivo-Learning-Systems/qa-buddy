@@ -86,10 +86,16 @@ The following is a synthetic example. Replace all selectors and the key with tho
 shortcut F8 -> @id:OrdersPanel | activate-fill @id:SearchInput = QA123 | submit @id:SearchButton -> @id:ResultsPanel | see Results loaded
 ```
 
-- `shortcut` accepts a single F1 through F12 key. It addresses the focused control in the one approved foreground window. No modifier combinations, global keystrokes or inferred shortcuts are used.
-- `activate-fill` first clicks an unobscured, writable WinForms text edit and then checks that the value was retained. Use it for placeholder behavior that ordinary `fill` cannot trigger. Use synthetic values only.
-- `submit` invokes one enabled button. Both `submit` and `shortcut` require the target after `->` to be absent initially and then uniquely visible in the same window on two consecutive checks within five seconds. Use a panel ID or a new label. Finish the scenario with an independent assertion on the result. A separate dialog or a panel that is already visible needs its own reviewed workflow.
+- `shortcut` accepts a single F1 through F12 key. It addresses the focused control in the approved foreground window. No modifier combinations, global keystrokes or inferred shortcuts are used.
+- `activate-fill` first clicks an unobscured, writable WinForms text edit and then checks that the value was retained. The native uppercase-only style converts the requested text to uppercase before the exact read-back check. Use it for placeholder behavior that ordinary `fill` cannot trigger. Use synthetic values only.
+- `submit` invokes one enabled button. Both `submit` and `shortcut` require the target after `->` to be absent initially and then uniquely visible in the approved window or its directly owned modal on two consecutive checks. A scan started within five seconds can finish later and get a second pass. The runner accepts results within 15 seconds of dispatch and 22 seconds of starting the operation. Desktop reports scan count and traversal time. Use a panel ID or a new label, then finish with an independent assertion.
 - An uncertain outcome stops the step. Review the actual state before refreshing or restarting. No automatic retry is made. A fresh campaign could repeat earlier steps, so reset the fixture first.
+
+### Switching windows during a recording
+
+If a shortcut opens a second enabled window, the runner pauses. In **Desktop**, select **Choose window** to list only numbers and foreground status for the launched process. Bring the destination to the front on Windows. Refresh the list with **Choose window** and select its in-front number within 60 seconds. If windows open or close, or focus changes, refresh the choices. An authenticated session verifies the chosen window’s identity twice before showing controls.
+
+Inspect the result before continuing. Listing windows stops map learning and clears the old preview. A window choice is supervised and cannot be replayed automatically. An unconfirmed shortcut or submit is omitted from the recorded steps. Review the resulting plan before reuse.
 
 ## Remote runner or dedicated VM
 

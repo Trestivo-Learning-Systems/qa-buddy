@@ -334,6 +334,9 @@ function clearRecording() {
   $('#learnPath').checked = false;
   $('#learnPath').disabled = $('#desktopProfile').disabled = false;
   $('#desktopControls').textContent = 'No active session.';
+  $('[data-desktop-action="windows"]').hidden = true;
+  $('#windowsChoices').replaceChildren();
+  $('#windowsChoices').hidden = true;
   $('#windowsLookup').hidden = true;
   $('#windowsLookup').open = false;
   $('#windowsSelector').value = $('#windowsDetail').textContent = '';
@@ -365,6 +368,16 @@ function renderRecording(state) {
   document.querySelectorAll('#desktopRecorder button, #desktopAction').forEach((el) => (el.disabled = false));
   if (!state) return;
   recording = state.id ? state : recording;
+  $('[data-desktop-action="windows"]').hidden = !state.id || !(state.paused || ['uia2', 'uia3'].includes(state.backend));
+  $('#windowsChoices').hidden = !state.choices?.length;
+  $('#windowsChoices').replaceChildren(...(state.choices || []).map(({ number, active }) => {
+    const button = document.createElement('button');
+    button.className = 'light';
+    button.dataset.desktopAction = 'selectWindow';
+    button.dataset.choice = String(number);
+    button.textContent = 'Window ' + number + (active ? ' · in front' : '');
+    return button;
+  }));
   $('#windowsLookup').hidden = !state.id || !['uia2', 'uia3'].includes(state.backend) || !!state.paused;
   $('#windowsDetail').textContent = '';
   $('#runnerState').textContent = state.id ? '● Supervised session open' : '○ Runner not started';
@@ -393,11 +406,11 @@ function renderRecording(state) {
         : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
   if (Array.isArray(state.steps)) $('#desktopSteps').value = state.steps.join('\n');
   if (state.paused) {
-    $('#recordState').textContent = 'Paused · Refresh controls to resume';
+    $('#recordState').textContent = state.choices ? 'Paused · Choose a window' : 'Paused · Refresh controls to resume';
     $('#desktopAction').disabled = true;
     $('[data-desktop-action="record"]').disabled = true;
   }
-  $('#desktopSession .muted').textContent = (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
+  $('#desktopSession .muted').textContent = (state.guidance ? state.guidance + ' ' : '') + (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
   const locked = Boolean(state.id);
   document.querySelectorAll('[name=surface]').forEach((input) => (input.disabled = locked));
   $('#desktopPath').disabled = locked;
@@ -1556,6 +1569,11 @@ document.addEventListener('click', async (event) => {
     try {
       if (data.desktopAction === 'launch') await startDesktop();
       if (data.desktopAction === 'snapshot') await recordDesktopStep('snapshot');
+      if (['windows', 'selectWindow'].includes(data.desktopAction)) {
+        const id = recording.id;
+        const state = await api('record/' + data.desktopAction, { id, choice: data.choice ? Number(data.choice) : undefined });
+        if (recording?.id === state.id) renderRecording(state);
+      }
       if (data.desktopAction === 'lookup') {
         const current = recording;
         const name = $('#windowsSelector').value.trim();

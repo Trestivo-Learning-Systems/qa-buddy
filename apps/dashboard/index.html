@@ -297,9 +297,11 @@
         </p>
         <div class="actions">
           <button class="light" data-desktop-action="snapshot">Refresh controls</button>
+          <button class="light" data-desktop-action="windows" hidden>Choose window</button>
           <button class="light" data-desktop-action="record">Record next step</button>
           <button data-desktop-action="stop-record">Finish &amp; review</button>
         </div>
+        <div class="actions" id="windowsChoices" hidden></div>
         <details id="windowsLookup" hidden>
           <summary>Inspect a Windows control</summary>
           <p>Find one control in this window, including controls beyond the first 200. Inspection does not record an action.</p>

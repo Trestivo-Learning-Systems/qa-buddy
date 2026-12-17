@@ -113,6 +113,40 @@ internal static class Program
                 next.Activate();
             };
         }
+        if (Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window")
+        {
+            status.Text = "Verified operator";
+            if (Mode == "two-window")
+            {
+                form.KeyPreview = true;
+                form.KeyDown += (_, e) => {
+                    if (e.KeyCode != Keys.F8) return;
+                    Record("F");
+                    var other = new Form { Text = Title, Name = "Destination" };
+                    other.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
+                    other.Controls.Add(new Button { Text = "Panel", Name = "OrdersPanel", Top = 60 });
+                    other.Show();
+                    other.Activate();
+                };
+            }
+            else
+            {
+                primary.Click += (_, _) => {
+                    status.Text = Mode == "missing-owner" ? "Signed out" : "Verified operator";
+                    if (Mode == "duplicate-owner")
+                        panel.Controls.Add(new Label { Text = "Verified operator", AutoSize = true });
+                    using var modal = new Form { Text = Title, Name = "Results" };
+                    modal.Controls.Add(new Label { Name = "ResultsPanel", Text = "Results loaded", AutoSize = true });
+                    var add = new Button { Name = "Add", Text = "Add", Top = 45 };
+                    add.Click += (_, _) => Record("X");
+                    modal.Controls.Add(add);
+                    if (Mode == "expired-modal")
+                        modal.Controls.Add(new Label { Text = "Session expired", Top = 90, AutoSize = true });
+                    modal.ShowDialog(form);
+                };
+            }
+        }
+        if (Mode == "uppercase") search.CharacterCasing = CharacterCasing.Upper;
         if (Mode is "handoff" or "wrong-account")
         {
             form.Shown += async (_, _) => {

@@ -35,3 +35,6 @@ tests/windows/WpfFixture/obj/
 .qa-buddy-stop-*
 infra/installer/bin/
 infra/installer/obj/
+
+tests/windows/Checks/bin/
+tests/windows/Checks/obj/

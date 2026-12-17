@@ -279,6 +279,13 @@ async function remote(app, options) {
   return {
     step: (step) => request({ op: 'step', id, step }),
     ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
+    ...(app.kind === 'windows' && options.execution === 'supervised' ? {
+      windows: async () => (await request({ op: 'windows', id })).choices,
+      selectWindow: async (choice) => {
+        const result = await request({ op: 'selectWindow', id, choice });
+        requireValid(result.selected === true, 'Window selection was not verified.');
+      },
+    } : {}),
     snapshot: (pinned = false) => request({ op: pinned ? 'inspect' : 'snapshot', id }),
     ...(options.discovery ? { discover: (choice) => request({ op: 'discover', id, choice }) } : {}),
     checkLayout: () => request({ op: 'checkLayout', id }),
@@ -368,6 +375,10 @@ export async function session(
         ? { inspectDecision: (step) => guarded(() => windowsDecision(driver, step, !!profile)) }
         : {}),
       ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
+      ...(driver.windows ? {
+        windows: () => guarded(() => driver.windows()),
+        selectWindow: (choice) => guarded(() => driver.selectWindow(choice)),
+      } : {}),
       step: (raw, recovery) => guarded(() => driver.step(raw, recovery)),
       snapshot: (pinned = false) => guarded(() => driver.snapshot(pinned)),
       checkLayout: () => guarded(() => driver.checkLayout?.()),
@@ -506,9 +517,11 @@ export function discoveryControl({ discoveryId, target, stop, choice }) {
   return { choices: run.choices, backend: run.backend, candidates: run.candidates, elapsedMs: run.elapsedMs };
 }
 
-export async function openingSession(target, discoveryId, profile) {
-  if (lookup(target).kind !== 'windows' || profile || !discoveryId)
-    return session(target, 'unattended', false, profile);
+export async function openingSession(target, discoveryId, profile, recordingSession = false) {
+  const windows = lookup(target).kind === 'windows';
+  const execution = windows && recordingSession ? 'supervised' : 'unattended';
+  if (!windows || profile || !discoveryId)
+    return session(target, execution, false, profile);
   requireValid(
     typeof discoveryId === 'string' && /^[a-f0-9-]{36}$/.test(discoveryId) && !discovering.has(discoveryId),
     'Invalid discovery ID.',
@@ -517,7 +530,7 @@ export async function openingSession(target, discoveryId, profile) {
   discovering.set(discoveryId, run);
   let driver;
   try {
-    driver = await session(target, 'unattended', false, undefined, false, {}, true);
+    driver = await session(target, execution, false, undefined, false, {}, true);
     const until = Date.now() + 65000;
     while (!run.stop && Date.now() < until) {
       const choice = run.choice;
@@ -557,7 +570,7 @@ export async function record(action, input) {
         !learn || (!profiles.length && input.sandbox === true),
         'Learning requires a disposable guest session.',
       );
-      const driver = await openingSession(input.target, input.discoveryId, profiles[0]);
+      const driver = await openingSession(input.target, input.discoveryId, profiles[0], true);
       recording = {
         driver,
         learningRequested: learn,
@@ -570,7 +583,25 @@ export async function record(action, input) {
     } else requireValid(recording && input.id === recording.id, 'Recording expired. Start again.', 409);
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
-    if (recording.paused && action !== 'stop' && !(action === 'step' && input.step === 'snapshot'))
+    if (action === 'windows') {
+      requireValid(lookup(target).kind === 'windows' && driver.windows, 'Open a supervised Windows session first.');
+      recording.paused = true;
+      recording.map = recording.preview = recording.windowChoices = null;
+      recording.text = '';
+      const choices = await driver.windows();
+      requireValid(Array.isArray(choices) && choices.length > 0 && choices.length <= 12 &&
+        choices.every(c => Number.isSafeInteger(c?.number) && c.number > 0 && typeof c.active === 'boolean'),
+        'Update the Windows runner for window selection.');
+      recording.windowChoices = choices.map(({ number, active }) => ({ number, active }));
+      return { id, steps, paused: true, controls: [], image: null, choices: recording.windowChoices,
+        text: 'Focus the intended application window on the test desktop, then choose its number. No action will be repeated.' };
+    }
+    if (action === 'selectWindow') {
+      requireValid(recording.windowChoices?.some(c => c.number === input.choice), 'Refresh the window list and choose a number.');
+      recording.windowChoices = null;
+      await driver.selectWindow(input.choice);
+    }
+    if (recording.paused && action !== 'stop' && action !== 'selectWindow' && !(action === 'step' && input.step === 'snapshot'))
       throw Error('Focus the approved window and use Refresh controls before another action.');
     if (action === 'lookup') {
       requireValid(lookup(target).kind === 'windows' && driver.lookup && typeof input.name === 'string' &&
@@ -639,7 +670,9 @@ export async function record(action, input) {
       if (recording.map && lookup(target).kind === 'windows')
         recording.map.verify(await driver.snapshot(true));
       try {
-        await driver.step(step);
+        const result = await driver.step(step);
+        if (Number.isSafeInteger(result?.scans) && Number.isSafeInteger(result.scanMs))
+          guidance = 'Verified with ' + result.scans + ' control scans in ' + result.scanMs + ' ms.';
       } catch (error) {
         if (error.focusRequired && error.stepApplied) steps.push(step);
         throw error;
@@ -648,7 +681,7 @@ export async function record(action, input) {
     }
     try {
       const windows = lookup(target).kind === 'windows';
-      const snapshot = await driver.snapshot(windows && action === 'start' && !recording.profile);
+      const snapshot = await driver.snapshot(windows && (action === 'selectWindow' || (action === 'start' && !recording.profile)));
       const { text, controls } = snapshot;
       if (windows && recording.map && action === 'step' && input.step !== 'snapshot') {
         await verifyTransition(driver, snapshot);
@@ -658,6 +691,7 @@ export async function record(action, input) {
         action === 'step' && input.step !== 'snapshot' ? input.step : undefined,
       );
       recording.paused = false;
+      recording.windowChoices = null;
       recording.text = text.slice(0, 16000);
       const image =
         recording.profile || (windows && recording.learningRequested)
@@ -687,13 +721,13 @@ export async function record(action, input) {
       throw err;
     }
   } catch (error) {
-    if (error.focusRequired && recording && recording.id === input.id && ['step', 'lookup'].includes(action)) {
+    if (error.focusRequired && recording && recording.id === input.id && ['step', 'lookup', 'selectWindow'].includes(action)) {
       recording.paused = true;
       recording.map = recording.preview = null;
       recording.text = '';
       return {
         id: recording.id, steps: recording.steps, controls: [], image: null, paused: true, learning: false,
-        text: 'Focus the launched window on the Windows desktop, then use Refresh controls. No click will be repeated. ' +
+        text: 'Focus the launched window, then use Refresh controls or Choose window. No click will be repeated. ' +
           'Last completed step ' + recording.steps.length + '. This recording will not publish a map. ' + error.message,
       };
     }

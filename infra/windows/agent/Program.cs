@@ -46,7 +46,11 @@ sealed class DesktopAgent : IDisposable
     private OwnedDesktop App => instance ?? throw new Refusal("Launch an allowed application first.");
     private readonly Stopwatch clock = new();
     private Candidate? pin, stable, chosen;
-    private Candidate[] offered = [], selectedGroup = [];
+    private Candidate[] offered = [], selectedGroup = [], windowOffer = [];
+    private Candidate? verifiedOwner;
+    private bool ownerConfirmed;
+    private long offerUntil;
+    private int choiceSequence, choiceBase;
     private string appIdentity = "", stage = "", shape = "";
     private long since;
     private bool opening, partial;
@@ -88,6 +92,8 @@ sealed class DesktopAgent : IDisposable
                         throw new Refusal("Multiple eligible windows. Use supervised discovery to choose the active window.");
                 }
             case "discover": return Discover(command.Choice);
+            case "windows": return Windows();
+            case "selectWindow": return SelectWindow(command.Choice);
             case "identity": return Identity(command);
             case "snapshot": return Snapshot(false);
             case "inspect": return Snapshot(true);
@@ -111,17 +117,25 @@ sealed class DesktopAgent : IDisposable
                     var handle = field.Properties.NativeWindowHandle.ValueOrDefault;
                     if (field.ControlType != ControlType.Edit || field.Patterns.Value.Pattern.IsReadOnly)
                         throw new Refusal("Activate-fill requires a writable edit.");
-                    App.ActivateEdit(CheckPin(), handle);
+                    App.ActivateEdit(CheckPin(), handle, selectedGroup);
                     field = FindNamed(command.Name);
                     if (field.Properties.NativeWindowHandle.ValueOrDefault != handle || field.ControlType != ControlType.Edit ||
                         field.Properties.IsPassword.ValueOrDefault || !field.Patterns.Value.IsSupported)
                         throw new Refusal("Edit changed before filling. Inspect the result.");
                 }
                 var value = field.Patterns.Value.Pattern;
-                CheckPin();
-                value.SetValue(command.Value);
-                if (command.Op == "activate-fill" && value.Value != command.Value)
-                    throw new Refusal("Edit did not retain the requested value. Inspect before retrying.");
+                var target = CheckPin();
+                bool upper = command.Op == "activate-fill" &&
+                    App.UppercaseEdit(target, field.Properties.NativeWindowHandle.ValueOrDefault);
+                var requested = upper ? command.Value.ToUpperInvariant() : command.Value;
+                value.SetValue(requested);
+                if (command.Op == "activate-fill")
+                {
+                    var actual = value.Value;
+                    CheckPin();
+                    if (actual != requested)
+                        throw new Refusal("Edit did not retain the requested value. Inspect before retrying.");
+                }
                 return new(true);
             case "screenshot":
                 App.Print(CheckPin(), RequireAllowedScreenshot(command.Path));
@@ -141,7 +155,7 @@ sealed class DesktopAgent : IDisposable
         if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
-        return new(false, Error: reason, FocusRequired: error is WindowChanged);
+        return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged);
     }
 
     private Response Discover(int? choice)
@@ -203,15 +217,59 @@ sealed class DesktopAgent : IDisposable
         return view;
     }
 
+    private Response Windows()
+    {
+        if (opening) throw new Refusal("Complete discovery first.");
+        // Choosing a window is always explicit. Listing invalidates the old pin.
+        pin = chosen = null;
+        selectedGroup = windowOffer = [];
+        var windows = App.Candidates();
+        if (windows.Length is < 1 or > 12) throw new Refusal("Expected 1 to 12 eligible application windows.");
+        windowOffer = windows;
+        choiceBase = choiceSequence;
+        choiceSequence = checked(choiceSequence + windows.Length);
+        offerUntil = Elapsed + 60000;
+        return new(true, Choices: windows.Select((c, i) =>
+            new Choice(choiceBase + i + 1, OwnedDesktop.Active(c))).ToArray());
+    }
+
+    private Response SelectWindow(int? choice)
+    {
+        var offeredNow = windowOffer;
+        windowOffer = [];
+        pin = chosen = null;
+        selectedGroup = [];
+        int index = choice.GetValueOrDefault() - choiceBase - 1;
+        if (opening || index < 0 || index >= offeredNow.Length || Elapsed >= offerUntil ||
+            !offeredNow.SequenceEqual(App.Candidates()))
+            throw new WindowSetChanged();
+        var current = offeredNow[index];
+        App.VerifyTarget(current, offeredNow);
+        if (offeredNow.Length > 1)
+        {
+            chosen = current;
+            selectedGroup = offeredNow;
+        }
+        pin = current;
+        return new(true, WindowToken: current.Cookie.ToString());
+    }
+
+    private void ValidateSet(Candidate[] windows, Candidate current)
+    {
+        if (selectedGroup.Length > 1)
+        {
+            if (!selectedGroup.SequenceEqual(windows) || chosen != current) throw new WindowSetChanged();
+        }
+        else if (windows.Length != 1 || windows[0] != current) throw new WindowSetChanged();
+        App.Verify(current);
+    }
+
     private Candidate CheckPin()
     {
         try
         {
             if (pin is not Candidate current || opening) throw new Refusal("Take a fresh snapshot before continuing.");
-            var candidates = App.Candidates();
-            if (!candidates.Contains(current) || (candidates.Length > 1 && !selectedGroup.SequenceEqual(candidates)))
-                throw new Refusal("Window set changed. Take a fresh snapshot or restart discovery.");
-            App.Verify(current);
+            ValidateSet(App.Candidates(), current);
             return current;
         }
         catch { pin = null; throw; }
@@ -224,25 +282,48 @@ sealed class DesktopAgent : IDisposable
         Candidate? expected = command.Pinned ? CheckPin() : null;
         pin = null;
         var windows = App.Candidates();
-        if (windows.Length > 1) throw new Refusal("Multiple eligible windows during sign-in.");
-        if (windows.Length == 0 || !OwnedDesktop.Active(windows[0])) throw new WindowChanged();
-        var current = windows[0];
+        if (windows.Length > 1 && opening) throw new Refusal("Multiple eligible windows during sign-in.");
+        if (windows.Length == 0) throw new WindowChanged();
+        var current = chosen ?? windows[0];
+        ValidateSet(windows, current);
         if (expected != null && expected != current) throw new WindowChanged();
         var window = Resolve(current);
         partial = false;
         var visible = Visible(window).ToArray();
         var matched = IdentityCheck.Matches(visible.Select(c => (c.Type.ToString(), c.Name)),
-            command.Marker, command.Expired);
-        var next = App.Candidates();
-        if (next.Length != 1 || next[0] != current) throw new WindowChanged();
-        App.Verify(current);
+            command.Marker, command.Expired, unique: windows.Length > 1);
+        // Never bootstrap a sign-in from a hidden or unrelated window. Only
+        // re-read the previously proven direct owner, before and after each step.
+        var direct = matched;
+        if (!matched && !opening && ownerConfirmed && windows.Length == 1 &&
+            verifiedOwner is Candidate owner && owner != current &&
+            !visible.Any(c => c.Name.Contains(command.Marker, StringComparison.Ordinal)) &&
+            !IdentityCheck.Expired(visible.Select(c => c.Name), command.Expired))
+        {
+            try
+            {
+                App.VerifyModal(owner, current);
+                var ownerView = ResolveOwned(owner);
+                matched = IdentityCheck.Matches(Visible(ownerView).Select(c => (c.Type.ToString(), c.Name)),
+                    command.Marker, command.Expired, unique: true);
+                App.VerifyModal(owner, current);
+            }
+            catch (WindowChanged) { matched = false; }
+        }
+        ValidateSet(App.Candidates(), current);
+        if (direct)
+        {
+            ownerConfirmed = verifiedOwner == current;
+            verifiedOwner = current;
+        }
+        if (!matched) { ownerConfirmed = false; verifiedOwner = null; }
         if (matched)
         {
             pin = current;
             opening = false;
         }
         return new(true, Matched: matched, WindowToken: current.Cookie.ToString(),
-            Partial: partial, Truncated: visible.Length > 200);
+            Partial: partial, Truncated: visible.Length > 200, Selected: windows.Length > 1);
     }
 
     private Response Snapshot(bool pinned)
@@ -253,12 +334,13 @@ sealed class DesktopAgent : IDisposable
             if (pinned) return Read(CheckPin());
             pin = null;
             var candidates = App.Candidates();
-            if (candidates.Length > 1 && !selectedGroup.SequenceEqual(candidates))
-                throw new Refusal("Multiple eligible windows. Restart discovery and choose a window.");
+            if ((candidates.Length > 1 || selectedGroup.Length > 1) && !selectedGroup.SequenceEqual(candidates))
+                throw new WindowSetChanged();
             var active = candidates.FirstOrDefault(OwnedDesktop.Active);
             if (active == default || (candidates.Length > 1 && active != chosen))
                 throw new WindowChanged();
             var view = Read(active);
+            ValidateSet(App.Candidates(), active);
             pin = active;
             return view;
         }
@@ -269,6 +351,11 @@ sealed class DesktopAgent : IDisposable
     {
         // An owned sign-in dialog can appear before the application has a main window.
         App.Verify(candidate);
+        return ResolveOwned(candidate);
+    }
+
+    private Window ResolveOwned(Candidate candidate)
+    {
         var window = automation!.FromHandle(candidate.Handle).AsWindow();
         if (window.Properties.ProcessId.ValueOrDefault != App.Pid)
             throw new Refusal("Window ownership changed. Take a fresh snapshot.");
@@ -364,41 +451,63 @@ sealed class DesktopAgent : IDisposable
     private async Task<Response> Transition(Command command)
     {
         var owner = CheckPin();
-        App.VerifySole(owner);
+        long started = Elapsed;
+        App.VerifyTarget(owner, selectedGroup);
         if (Matches(command.Expected).Length != 0)
             throw new Refusal("Expected result is already visible. No action sent.");
         if (command.Op == "shortcut")
         {
             if (command.Name == null || !Regex.IsMatch(command.Name, @"\AF(?:[1-9]|1[0-2])\z"))
                 throw new Refusal("Use a single function key F1 through F12.");
-            App.Shortcut(owner, int.Parse(command.Name[1..]));
+            App.Shortcut(owner, int.Parse(command.Name[1..]), selectedGroup);
         }
         else
         {
             var button = FindNamed(command.Name);
             if (button.ControlType != ControlType.Button || !button.Patterns.Invoke.IsSupported)
                 throw new Refusal("Submit requires an enabled, invokable button.");
-            App.VerifySole(owner);
-            Activate(button);
+            App.VerifyTarget(owner, selectedGroup);
+            Activate(button, settle: false);
         }
-        // Only repeat observation. Never repeat an input, even on timeout.
-        var deadline = Elapsed + 5000;
-        bool seen = false;
-        while (Elapsed < deadline)
+        // Start observation within five seconds. A slow traversal can finish
+        // later and earn one confirmation pass. Bound the entire operation
+        // below the 25 s protocol timeout. Never submit the command a second time.
+        var budget = new ConfirmationBudget(started, Elapsed);
+        Candidate? seen = null;
+        while (budget.CanStart(Elapsed, seen != null))
         {
             await Task.Delay(150);
-            App.VerifySole(owner);
+            if (!budget.CanStart(Elapsed, seen != null)) break;
+            var current = CheckDestination(owner);
+            var scanStart = Elapsed;
             var results = Matches(command.Expected);
+            budget.Record(Elapsed - scanStart);
             if (results.Length > 1) throw new Refusal("Result is ambiguous. Inspect before retrying.");
             bool visible = results.Length == 1 && results[0].Type != ControlType.Edit;
-            App.VerifySole(owner);
-            if (visible && seen && Elapsed <= deadline) return new(true, Matched: true);
-            seen = visible;
+            if (CheckDestination(owner) != current) throw new WindowChanged();
+            if (visible && seen == current && budget.WithinLimit(Elapsed))
+                return new(true, Matched: true, ScanMs: budget.ScanMs, Scans: budget.Scans,
+                    Selected: selectedGroup.Length > 1, WindowToken: current.Cookie.ToString());
+            seen = visible ? current : null;
         }
-        throw new Refusal("Result did not appear. Outcome unknown. Inspect the window before retrying.");
+        throw new Refusal($"Result not confirmed. Outcome unknown. {budget.Scans} scans took {budget.ScanMs} ms. Inspect before retrying.");
     }
 
-    private Response Activate(AutomationElement element)
+    private Candidate CheckDestination(Candidate owner)
+    {
+        var windows = App.Candidates();
+        if (selectedGroup.Length == 0 && windows.Length == 1 && windows[0] != owner)
+        {
+            App.VerifyModal(owner, windows[0]);
+            pin = windows[0];
+            return windows[0];
+        }
+        ValidateSet(windows, owner);
+        pin = owner;
+        return owner;
+    }
+
+    private Response Activate(AutomationElement element, bool settle = true)
     {
         Action activate;
         if (element.Patterns.Invoke.IsSupported) activate = element.Patterns.Invoke.Pattern.Invoke;
@@ -413,8 +522,8 @@ sealed class DesktopAgent : IDisposable
         {
             // Closing a dialog briefly exposes both windows, or neither.
             // No input and no new pin until a fresh snapshot verifies ownership.
-            if (chosen == null) SettleButton(owner);
-            else pin = null;
+            if (settle && chosen == null) SettleButton(owner);
+            else if (settle) pin = null;
         }
         else activate();
         return new(true);
@@ -499,7 +608,9 @@ sealed class DesktopAgent : IDisposable
         clock.Stop();
         opening = false;
         pin = chosen = stable = null;
-        selectedGroup = offered = [];
+        selectedGroup = offered = windowOffer = [];
+        verifiedOwner = null;
+        ownerConfirmed = false;
         if (instance == null) return;
         lastCount = instance.Count;
         Cleanup = "unverified";
@@ -524,4 +635,5 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
-    bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null);
+    bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
+    bool Selected = false, long? ScanMs = null, int? Scans = null);

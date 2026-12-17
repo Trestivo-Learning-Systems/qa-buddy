@@ -78,10 +78,14 @@ export class JsonLineAgent {
             return this.fail('Mismatched response. Check the Windows runner and agent versions');
           if (
             response.ok &&
-            (!validWindowsResponse(next.op, response) ||
-              ((response.controls || ['identity', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill'].includes(next.op)) && response.backend !== this.backend))
+            (!validWindowsResponse(next.op, response, this.selectedWindow) ||
+              ((response.controls || ['identity', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
+          if (next.op === 'windows' || next.op === 'selectWindow')
+            this.selectedWindow = next.op === 'selectWindow' && response.ok ? response.windowToken : undefined;
+          if (next.op === 'discover' && response.controls && response.candidates > 1)
+            this.selectedWindow = response.windowToken;
           if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
         }
         this.pending.shift();
@@ -155,7 +159,17 @@ export class JsonLineAgent {
   }
 }
 
-function validWindowsResponse(op, response) {
+function validWindowsResponse(op, response, selectedWindow) {
+  const approved = response.candidates === 1 || (selectedWindow && response.selected === true &&
+    response.windowToken === selectedWindow && Number.isInteger(response.candidates) &&
+    response.candidates > 1 && response.candidates <= 12);
+  if (op === 'windows') return Array.isArray(response.choices) && response.choices.length > 0 &&
+    response.choices.length <= 12 && response.choices.length === response.candidates &&
+    response.choices.every(c => Number.isSafeInteger(c?.number) && c.number > 0 && typeof c.active === 'boolean') &&
+    new Set(response.choices.map(c => c.number)).size === response.candidates &&
+    response.choices.filter(c => c.active).length <= 1;
+  if (op === 'selectWindow') return typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken) &&
+    Number.isInteger(response.candidates) && response.candidates >= 1 && response.candidates <= 12;
   if (op === 'close') return ['closed', 'none'].includes(response.cleanup);
   if (op === 'lookup') {
     const info = response.detail;
@@ -164,8 +178,8 @@ function validWindowsResponse(op, response) {
       info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
   }
   if (op === 'contains') return typeof response.matched === 'boolean';
-  if (op === 'shortcut' || op === 'submit') return response.matched === true && response.candidates === 1;
-  if (op === 'identity') return typeof response.matched === 'boolean' && response.candidates === 1 &&
+  if (op === 'shortcut' || op === 'submit') return response.matched === true && approved;
+  if (op === 'identity') return typeof response.matched === 'boolean' && approved &&
       typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (response.pending === true)
     return (
@@ -596,7 +610,7 @@ export async function waitForWindowsIdentity(snapshot, verify, timeoutMs) {
   throw new AuthenticationRequired('Windows sign-in timed out. Return to the launched app and verify the profile marker.');
 }
 
-async function nativeSession(app, { mobile, profile, discovery }) {
+async function nativeSession(app, { mobile, profile, discovery, execution }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args, app);
   const poll = app.kind === 'windows' && discovery === true && !profile;
@@ -664,6 +678,26 @@ async function nativeSession(app, { mobile, profile, discovery }) {
           },
         }
       : {}),
+    ...(execution === 'supervised' && app.kind === 'windows' && (!profile || identity) ? {
+      async windows() {
+        const { choices } = await agent.call({ op: 'windows' });
+        return choices.map(({ number, active }) => ({ number, active }));
+      },
+      async selectWindow(choice) {
+        if (!Number.isSafeInteger(choice) || choice <= 0) throw Error('Choose an offered window.');
+        const { windowToken } = await agent.call({ op: 'selectWindow', choice });
+        // No titles, snapshots or control information until both pinned
+        // identity checks pass on the same freshly selected handle.
+        if (identity) {
+          for (let i = 0; i < 2; i++) {
+            if (i) await new Promise(resolve => setTimeout(resolve, 250));
+            const view = await identify(true);
+            requireMatch(view);
+            if (view.windowToken !== windowToken) throw new AuthenticationRequired();
+          }
+        }
+      },
+    } : {}),
     verifyIdentity: async (refresh = false) => identity
       ? requireMatch(await identify(!refresh))
       : verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile),
@@ -711,7 +745,9 @@ async function nativeSession(app, { mobile, profile, discovery }) {
       if (app.kind === 'windows' && /^(shortcut|submit|activate-fill) /.test(raw)) {
         const command = windowsAction(raw);
         if (!command) throw Error('Use activate-fill Label = value, shortcut F8 -> Panel or submit Button -> Results.');
-        await agent.call(command);
+        const response = await agent.call(command);
+        if (Number.isSafeInteger(response.scans) && Number.isSafeInteger(response.scanMs))
+          return { scans: response.scans, scanMs: response.scanMs };
         return;
       }
       const { action, value } = parseStep(raw);
@@ -815,7 +851,7 @@ export async function openSession(
     throw new Error('Electron uses its bundled Chromium engine.');
   const driver = await (['web', 'electron'].includes(app.kind)
     ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
-    : nativeSession(app, { mobile, profile, discovery }));
+    : nativeSession(app, { mobile, profile, discovery, execution }));
   if (!profile) return driver;
   const guarded = async (action, refresh = false, transition = false) => {
     if (app.kind === 'windows') {
@@ -839,6 +875,7 @@ export async function openSession(
     }
   };
   return {
+    ...(driver.windows ? { windows: driver.windows, selectWindow: driver.selectWindow } : {}),
     snapshot: (pinned = false) => guarded(() => driver.snapshot(app.kind === 'windows'), !pinned),
     ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
     ...(driver.inspectDecision

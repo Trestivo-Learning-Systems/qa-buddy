@@ -86,6 +86,13 @@ async function dispatch({
         'Restart with a current Windows runner.',
       );
       return session.discover(choice);
+    case 'windows':
+      requireValid(session.windows, 'Open a supervised Windows session first.');
+      return { choices: await session.windows() };
+    case 'selectWindow':
+      requireValid(session.selectWindow && Number.isSafeInteger(choice), 'Choose an offered application window.');
+      await session.selectWindow(choice);
+      return { selected: true };
     case 'inspect':
       requireValid(app.kind === 'windows', 'Unsupported native probe.');
       return session.snapshot(true);
@@ -95,10 +102,13 @@ async function dispatch({
       return session.lookup(step.trim());
     case 'snapshot':
       return session.snapshot();
-    case 'step':
+    case 'step': {
       checkStep(step, app.public);
-      await session.step(step);
+      const result = await session.step(step);
+      if (app.kind === 'windows' && Number.isSafeInteger(result?.scans) && Number.isSafeInteger(result.scanMs))
+        return { scans: result.scans, scanMs: result.scanMs };
       return {};
+    }
     case 'checkLayout':
       await session.checkLayout?.();
       return {};

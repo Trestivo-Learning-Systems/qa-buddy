@@ -107,9 +107,13 @@ node tests/windows/runner-transitions.mjs artifacts/windows-fixture/Fixture.exe
 node --test apps/runner/windows-handoff.test.mjs apps/runner/native-protocol.test.mjs
 ```
 
-The test uses QA Buddy's driver for ten scenarios on each of UIA3 and UIA2. Check startup Cancel, Details opening a blocking modal, unknown activation with a single recorded click, simulated provider return, a wrong-account label with a matching prefix, a label beyond the displayed 200 controls and ambiguous windows. The separate provider has the same title and a misleading identity label. It receives no runner input. The crowded case requires the native check to pass even when the inventory omits the label.
+The test uses QA Buddy's driver for sixteen scenarios on each of UIA3 and UIA2. Check startup Cancel, Details opening a blocking modal, unknown activation with a single recorded click, simulated provider return, a wrong-account label with a matching prefix, a label beyond the displayed 200 controls and ambiguous windows. The separate provider has the same title and a misleading identity label. It receives no runner input. The crowded case requires the native check to pass even when the inventory omits the label.
 
 The custom fixture places a menu group and clickable label beyond the preview. It verifies an F8 navigation, an ordinary fill that leaves the placeholder active, a single unsuccessful submission, explicit activation of the edit and a successful submission with a newly visible result. The extra and replaced window cases must reject a shortcut before sending input. A separate same-title watcher must receive no actions. Run the full set on an unlocked interactive Windows session.
+
+The two-window case transfers focus after F8, refuses the background choice and verifies the explicitly selected window. The modal cases check successful identity continuity and refusal on expired, missing or duplicate markers. The uppercase fixture checks mixed-case input. To run only these cases, append `two-window owned-modal expired-modal missing-owner duplicate-owner uppercase` to the transition command.
+
+Run `dotnet run --project tests/windows/Checks` with the .NET 8 runtime on any host to test a 5,000-control identity list and a simulated slow traversal against the confirmation deadline.
 
 ### Default browser extension
 

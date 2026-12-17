@@ -111,6 +111,36 @@ test('Windows transitions reject an unverified result and malformed lookup metad
   }
 });
 
+test('Windows rejects ambiguous, invalid and unapproved window selections', async (t) => {
+  for (const choices of [
+    [],
+    [
+      { number: 1, active: true },
+      { number: 1, active: false },
+    ],
+    [
+      { number: 1, active: true },
+      { number: 2, active: true },
+    ],
+    [{ number: 2, active: 'yes' }],
+  ]) {
+    const agent = helper(
+      t,
+      'send({...message,backend:"uia2",candidates:' +
+        choices.length +
+        ',choices:' +
+        JSON.stringify(choices) +
+        '})',
+    );
+    await assert.rejects(agent.call({ op: 'windows' }), /Incomplete Windows response/);
+  }
+  const agent = helper(
+    t,
+    'send({...message,backend:"uia2",candidates:2,selected:true,matched:true,windowToken:"2"})',
+  );
+  await assert.rejects(agent.call({ op: 'identity' }), /Incomplete Windows response/);
+});
+
 test('macOS keeps its untagged protocol', async (t) => {
   const mac = helper(t, 'send({ok: requestId == null})', { kind: 'macos' });
   await mac.call({ op: 'readiness' });

@@ -158,19 +158,44 @@ sealed class OwnedDesktop : IDisposable
             throw new WindowChanged();
     }
 
-    public void VerifySole(Candidate owner)
+    public void VerifyTarget(Candidate owner, Candidate[]? group = null)
     {
         var windows = Candidates();
-        if (windows.Length != 1 || windows[0] != owner)
-            throw new Refusal("Expected one unchanged Windows application window. Inspect before retrying.");
+        if (group is { Length: > 1 }
+            ? !windows.SequenceEqual(group) || !group.Contains(owner)
+            : windows.Length != 1 || windows[0] != owner)
+            throw new WindowSetChanged();
         Verify(owner);
+    }
+
+    // The foreground modal must be the sole eligible window. Its previously
+    // verified, disabled owner must still exist with its original process cookie.
+    public void VerifyModal(Candidate owner, Candidate modal)
+    {
+        VerifyTarget(modal);
+        var thread = GetWindowThreadProcessId(owner.Handle, out var pid);
+        if (thread == 0 || pid != Pid || owner == modal ||
+            GetWindowThreadProcessId(modal.Handle, out _) != thread ||
+            GetProp(owner.Handle, property) != owner.Cookie || !IsWindowVisible(owner.Handle) ||
+            IsIconic(owner.Handle) || IsWindowEnabled(owner.Handle) ||
+            GetWindow(modal.Handle, 4 /* GW_OWNER */) != owner.Handle)
+            throw new WindowChanged();
+    }
+
+    public bool UppercaseEdit(Candidate owner, IntPtr handle)
+    {
+        Verify(owner);
+        GetWindowThreadProcessId(handle, out var pid);
+        const int Uppercase = 0x08, Lowercase = 0x10, Password = 0x20;
+        return pid == Pid && IsChild(owner.Handle, handle) &&
+            (GetWindowLong(handle, -16) & (Uppercase | Lowercase | Password)) == Uppercase;
     }
 
     // Address the verified WinForms control's message queue, never the global
     // keyboard. WinForms processes command keys before dispatching a message.
-    private IntPtr FocusedTarget(Candidate owner)
+    private IntPtr FocusedTarget(Candidate owner, Candidate[] group)
     {
-        VerifySole(owner);
+        VerifyTarget(owner, group);
         var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
         uint thread = GetWindowThreadProcessId(owner.Handle, out var pid);
         if (thread == 0 || pid != Pid || !GetGUIThreadInfo(thread, ref info) ||
@@ -183,22 +208,22 @@ sealed class OwnedDesktop : IDisposable
         return info.Focus;
     }
 
-    public void Shortcut(Candidate owner, int number)
+    public void Shortcut(Candidate owner, int number, Candidate[] group)
     {
         if (number is < 1 or > 12) throw new Refusal("Use a single function key F1 through F12.");
         foreach (var key in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
             if (GetAsyncKeyState(key) < 0) throw new Refusal("Release modifier keys before the shortcut.");
-        var target = FocusedTarget(owner);
+        var target = FocusedTarget(owner, group);
         int vk = 0x70 + number - 1;
         int bits = 1 | ((int)MapVirtualKey((uint)vk, 0) << 16);
         if (!PostMessage(target, 0x100, vk, bits)) throw new Refusal("Could not queue the function key.");
-        if (FocusedTarget(owner) != target || !PostMessage(target, 0x101, vk, bits | unchecked((int)0xC0000000)))
+        if (FocusedTarget(owner, group) != target || !PostMessage(target, 0x101, vk, bits | unchecked((int)0xC0000000)))
             throw new UnknownActivation();
     }
 
     // Some legacy edits keep placeholder state until a click. Only opt-in
     // activate-fill can send this pair to an unobscured WinForms edit HWND.
-    public void ActivateEdit(Candidate owner, IntPtr target)
+    public void ActivateEdit(Candidate owner, IntPtr target, Candidate[] group)
     {
         var name = new StringBuilder(256);
         if (target == IntPtr.Zero || GetClassName(target, name, name.Capacity) == 0 ||
@@ -210,7 +235,7 @@ sealed class OwnedDesktop : IDisposable
         if (!ClientToScreen(target, ref point)) throw new Refusal("Cannot locate the approved edit.");
         foreach (uint message in new uint[] { 0x201, 0x202 })
         {
-            VerifySole(owner);
+            VerifyTarget(owner, group);
             GetWindowThreadProcessId(target, out var pid);
             if (pid != Pid || !IsChild(owner.Handle, target) || !IsWindowEnabled(target) ||
                 !IsWindowVisible(target) || WindowFromPoint(point) != target || (GetWindowLong(target, -16) & 0x20) != 0)
@@ -218,7 +243,7 @@ sealed class OwnedDesktop : IDisposable
             if (SendMessageTimeout(target, message, message == 0x201 ? 1 : 0, coords, 3, 800, out _) == IntPtr.Zero)
                 throw new UnknownActivation();
         }
-        if (FocusedTarget(owner) != target) throw new Refusal("Edit did not receive focus. Nothing filled.");
+        if (FocusedTarget(owner, group) != target) throw new Refusal("Edit did not receive focus. Nothing filled.");
     }
 
     public void Print(Candidate candidate, string path)
@@ -318,5 +343,6 @@ sealed class OwnedDesktop : IDisposable
 }
 
 class Refusal(string reason) : Exception(reason);
+sealed class WindowSetChanged() : Refusal("Window set changed. Use supervised window selection and take a fresh snapshot. Inspect any pending result before retrying.");
 sealed class WindowChanged() : Refusal("Active window changed. Focus the approved window and take a fresh snapshot.");
 sealed class UnknownActivation() : Refusal("Windows activation outcome unknown. Inspect the result before retrying.");
