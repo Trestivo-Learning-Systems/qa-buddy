@@ -233,3 +233,19 @@ test('explorer shortcut requires two destination scans on the approved Windows b
   const agent=helper(t,'send({...message,...'+JSON.stringify(reply)+'})');
   assert.equal((await agent.call({op:'exploreShortcut'})).matched,true);
 });
+
+test('stamped navigation tracks only the latest verified owned window for identity checks', async (t) => {
+  const agent = helper(t, `
+    send({...message,backend:'uia2',candidates:2,selected:true,matched:true,
+      windowToken: requestId === 3 || requestId === 4 ? '3' : '2'});
+  `);
+  for (const token of ['2', '3']) {
+    await agent.call({ op: 'navigate', expected: 'a'.repeat(64) });
+    assert.equal((await agent.call({ op: 'identity', pinned: true })).windowToken, token);
+  }
+  await assert.rejects(agent.call({ op: 'identity' }), /Incomplete Windows response/);
+  for (const change of [{ candidates: 3 }, { windowToken: '' }]) {
+    const invalid = helper(t, `send({...message,backend:'uia2',candidates:2,selected:true,windowToken:'2',...${JSON.stringify(change)}})`);
+    await assert.rejects(invalid.call({ op: 'navigate' }), /Incomplete Windows response/);
+  }
+});

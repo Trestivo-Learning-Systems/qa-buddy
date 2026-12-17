@@ -246,5 +246,65 @@ test('a map-only shortcut can be confirmed only when UIA has no contradicting ac
   assert.deepEqual(fresh.clarification.keys, ['F8']);
   assert.equal(s.calls.length, 0);
   await s.run({ id: fresh.clarification.id, choice: 0, confirmKey: 'F8' });
-  assert.deepEqual(s.calls, [['shortcut F8 -> Entry panel', { shortcutStamp: s.initial.shortcutStamp, binding: '' }]]);
+  assert.deepEqual(s.calls, [
+    ['shortcut F8 -> Entry panel', { shortcutStamp: s.initial.shortcutStamp, binding: '' }],
+  ]);
+});
+
+test('menu discovery uses a stamped selector, never model keystrokes', async () => {
+  const entry = {
+    ...target,
+    name: 'F7 Reports',
+    controlType: 'MenuShortcut',
+    automationId: 'groupReports',
+    selector: '@id:groupReports',
+  };
+  const initial = { ...view(201, true), navigation: [entry] };
+  const s = supervised(initial, { ...view(1), text: 'Reports menu' });
+  s.options.interpret = async () => ({ answer: 'open', selector: entry.selector });
+  await s.run();
+  assert.deepEqual(s.calls, [['click @id:groupReports', { navigationStamp: initial.navigationStamp }]]);
+  assert.deepEqual(s.steps, []);
+  for (const selector of ['F7', 'shortcut F7 -> Reports', '@id:unknown']) {
+    const attempt = supervised(initial);
+    attempt.options.interpret = async () => ({ answer: 'guess', selector });
+    await attempt.run();
+    assert.equal(attempt.calls.length, 0);
+  }
+  const stale = supervised(initial);
+  stale.options.interpret = async () => {
+    stale.change({ ...initial, navigationStamp: 'c'.repeat(64) });
+    return { answer: 'open', selector: entry.selector };
+  };
+  await stale.run();
+  assert.equal(stale.calls.length, 0);
+});
+
+test('blank editor launch needs an explicit goal and a verified, unambiguous ellipsis button', async () => {
+  const entry = {
+    ...target,
+    name: 'New...',
+    controlType: 'BlankFormLauncher',
+    selector: 'New...',
+    automationId: 'btnNew',
+  };
+  const goal = 'Open a blank new supplier form and stop before saving.';
+  for (const [request, navigation, expected] of [
+    [goal, [entry], 1],
+    [goal, [{ ...entry, automationId: '129500' }], 1],
+    ['Do not open a blank supplier form and stop before saving.', [entry], 0],
+    ['Open a supplier', [entry], 0],
+    ['Open a blank supplier form and save', [entry], 0],
+    [goal, [entry, entry], 0],
+    [goal, [entry, { ...entry, name: 'Add…', selector: 'Add…', automationId: 'btnAdd' }], 0],
+    [goal, [{ ...entry, controlType: 'Button' }], 0],
+    [goal, [{ ...entry, name: 'Add' }], 0],
+    [goal, [{ ...entry, enabled: false }], 0],
+  ]) {
+    const s = supervised({ ...view(201, true), navigation }, { ...view(1), text: 'Editor' });
+    s.options.goal = request;
+    s.options.interpret = async () => ({ answer: 'open', selector: entry.selector });
+    await s.run();
+    assert.equal(s.calls.length, expected);
+  }
 });

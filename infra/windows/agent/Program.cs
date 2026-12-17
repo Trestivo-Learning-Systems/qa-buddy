@@ -48,6 +48,10 @@ sealed class DesktopAgent : IDisposable
     private Candidate? pin, stable, chosen;
     private Candidate[] offered = [], selectedGroup = [], windowOffer = [];
     private Candidate? verifiedOwner;
+    private bool sandboxMenus, blankForms, followedSearch;
+    private string? expandedMenu;
+    private string[] priorItems = [];
+    private Candidate? menuRoot;
     private (Candidate Root, Candidate Child, Candidate? Via)? identityPath;
     private bool ownerConfirmed;
     private long offerUntil;
@@ -77,6 +81,14 @@ sealed class DesktopAgent : IDisposable
                 if (command.Backend is not (null or "uia2" or "uia3")) throw new Refusal("Choose uia3 or uia2.");
                 automation?.Dispose();
                 automation = Backend == "uia2" ? new UIA2Automation() : new UIA3Automation();
+                sandboxMenus = string.Equals(Environment.GetEnvironmentVariable("QA_BUDDY_SANDBOX_MENUS"),
+                    fullPath, StringComparison.OrdinalIgnoreCase);
+                blankForms = sandboxMenus && string.Equals(Environment.GetEnvironmentVariable("QA_BUDDY_SANDBOX_BLANK_FORMS"),
+                    fullPath, StringComparison.OrdinalIgnoreCase);
+                followedSearch = false;
+                priorItems = [];
+                expandedMenu = null;
+                menuRoot = null;
                 appIdentity = Hash(Environment.MachineName, fullPath.ToUpperInvariant(),
                     FileVersionInfo.GetVersionInfo(fullPath).FileVersion, Backend);
                 instance = new OwnedDesktop(fullPath);
@@ -158,7 +170,7 @@ sealed class DesktopAgent : IDisposable
     {
         var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
         if (error is not Refusal) pin = null;
-        if (op is "screenshot" or "point" or "activate-fill" or "shortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
+        if (op is "navigate" or "screenshot" or "point" or "activate-fill" or "shortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
         return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
@@ -377,6 +389,48 @@ sealed class DesktopAgent : IDisposable
     private static string Hash(params string?[] fields) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields)));
 
+    // Some desktop menus expose a group pane and a child label, without Invoke
+    // or AcceleratorKey. Bind only to a unique direct label under a named menu.
+    private record MenuHint(Item Parent, string Key, string Label, bool Group);
+    private static IEnumerable<MenuHint> MenuHints(Item[] tree)
+    {
+        foreach (var item in tree)
+        {
+            if (item.DataRegion || item.Type is not (ControlType.Pane or ControlType.Text) ||
+                item.MenuParent is not Item parent || parent.Type != ControlType.Pane ||
+                !Regex.IsMatch(parent.Id, @"^(group|item)[A-Z][A-Za-z0-9_]{1,70}$")) continue;
+            var match = Regex.Match(item.Name, @"^(F(?:[1-9]|1[0-2]))\b[\s:–-]+([\p{L}][\p{L}0-9 &-]{0,70})$");
+            if (match.Success)
+                yield return new(parent, match.Groups[1].Value, match.Groups[2].Value,
+                    parent.Id.StartsWith("group", StringComparison.Ordinal));
+        }
+    }
+
+    private Response FollowOwned(Candidate root, Candidate? previous = null)
+    {
+        var until = Elapsed + 7000;
+        while (Elapsed < until)
+        {
+            Thread.Sleep(200);
+            var windows = App.Candidates();
+            if (windows.Length == 1 && windows[0] == root) continue;
+            if (previous != null && windows.Contains(previous.Value)) continue;
+            if (windows.Length != 2 || !windows.Contains(root)) throw new WindowSetChanged();
+            var child = windows.Single(c => c != root);
+            if (!OwnedDesktop.Active(child)) continue;
+            App.VerifyOwner(root, child, windows);
+            Thread.Sleep(250);
+            App.VerifyOwner(root, child, windows);
+            chosen = pin = child;
+            selectedGroup = windows;
+            identityPath = (root, child, null);
+            menuRoot = root;
+            followedSearch = previous == null;
+            return new(true, Selected: true, WindowToken: child.Cookie.ToString());
+        }
+        throw new UnknownActivation();
+    }
+
     private Response Read(Candidate candidate, bool inspect = false, Command? navigation = null)
     {
         var window = Resolve(candidate);
@@ -424,11 +478,24 @@ sealed class DesktopAgent : IDisposable
                 bindings[key] = bindings.ContainsKey(key) || !control.Enabled || control.Selector == null ||
                     item.Opaque || item.DataRegion || control.Role != "button" ? "" : control.Selector;
             }
-            if (partial || truncated)
+            // The operator must have verified that the ellipsis command in the
+            // sandbox search window opens an empty editor without creating data.
+            bool formScope = blankForms && followedSearch && menuRoot != null && identityPath?.Child == candidate &&
+                Regex.IsMatch(window.Name ?? "", @"\b(Search|Lookup|Find)\b", RegexOptions.IgnoreCase);
+            bool menuScope = sandboxMenus && menuRoot == null && selectedGroup.Length == 0;
+            if (partial || truncated || formScope || menuScope)
             {
                 var eligible = new List<(Item Item, Control Control)>();
                 foreach (var (item, control) in described)
                 {
+                    if (formScope && item.Type == ControlType.Button && !item.DataRegion && control.Enabled &&
+                        Regex.IsMatch(item.Name, @"^&?(Add|New)(\.\.\.|…)$", RegexOptions.IgnoreCase) &&
+                        Regex.IsMatch(item.Id, @"^((btn|button)(Add|New)|[0-9]{1,18})$", RegexOptions.IgnoreCase) &&
+                        names[item.Name] == 1 && ids[item.Id] == 1 && item.Element.Patterns.Invoke.IsSupported)
+                    {
+                        eligible.Add((item, control with { ControlType = "BlankFormLauncher", Role = "button", Selector = item.Name }));
+                        continue;
+                    }
                     var custom = item.Type == ControlType.Custom || item.Opaque;
                     if (item.DataRegion) { Skip("dataRegion"); continue; }
                     if (item.Type is not (ControlType.MenuItem or ControlType.TabItem or ControlType.TreeItem or
@@ -442,13 +509,38 @@ sealed class DesktopAgent : IDisposable
                     if (custom && !item.Element.Patterns.Invoke.IsSupported) { Skip("noInvoke"); continue; }
                     eligible.Add((item, custom ? control with { Role = "button", ControlType = "CustomInvoke" } : control));
                 }
+                var hints = new List<MenuHint>();
+                IntPtr menuFocus = IntPtr.Zero;
+                if (eligible.Count(t => t.Control.ControlType == "BlankFormLauncher") > 1)
+                    eligible.RemoveAll(t => t.Control.ControlType == "BlankFormLauncher");
+                if (menuScope)
+                {
+                    try { menuFocus = App.NavigationFocus(candidate); }
+                    catch (Refusal) { Skip("focusUnavailable"); }
+                    if (menuFocus != IntPtr.Zero) hints.AddRange(MenuHints(visible).Distinct());
+                }
+                foreach (var hint in hints)
+                {
+                    var parent = hint.Parent;
+                    if (ids[parent.Id] != 1 || bindings.ContainsKey(hint.Key) ||
+                        !parent.Element.Properties.IsEnabled.ValueOrDefault ||
+                        hints.Count(h => h.Parent == parent) != 1) continue;
+                    var peers = hints.Where(h => h.Key == hint.Key && !priorItems.Contains(h.Parent.Id)).ToArray();
+                    if (peers.Length != 1 || peers[0] != hint) continue;
+                    if (expandedMenu != null && !hints.Any(h => h.Group && h.Parent.Id == expandedMenu)) continue;
+                    if (expandedMenu == null ? !hint.Group :
+                        hint.Group || !Regex.IsMatch(hint.Label, @"^(Search|Find|Browse)\b", RegexOptions.IgnoreCase)) continue;
+                    eligible.Add((parent, new Control(hint.Key + " " + hint.Label, "button", parent.Id,
+                        "MenuShortcut", true, "@id:" + parent.Id, true, parent.Depth)));
+                }
                 var targets = eligible.OrderByDescending(t => t.Item.Chrome)
                     .ThenBy(t => t.Item.Type == ControlType.Button).Take(513).ToArray();
                 if (eligible.Count > 512) excluded["indexLimit"] = eligible.Count - 512;
                 if (targets.Length > 512) reasons.Add("navigationLimit");
                 choices = targets.Take(512).Select(t => t.Control).ToArray();
                 stamp = Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
-                    JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons));
+                    JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons), menuFocus.ToString(),
+                    JsonSerializer.Serialize(hints.Select(h => new { h.Key, h.Label, h.Parent.Id })));
                 if (navigation != null && navigation.Expected == stamp)
                 {
                     var index = Array.FindIndex(choices, c => c.Selector == navigation.Name);
@@ -460,12 +552,28 @@ sealed class DesktopAgent : IDisposable
                         if (element.Properties.ProcessId.ValueOrDefault != App.Pid ||
                             element.Properties.IsPassword.ValueOrDefault || element.Properties.IsOffscreen.ValueOrDefault ||
                             !element.Properties.IsEnabled.ValueOrDefault || element.BoundingRectangle.IsEmpty ||
-                            (element.Name?.Trim() ?? "") != selected.Control.Name ||
+                            (element.Name?.Trim() ?? "") != selected.Item.Name ||
                             (element.Properties.AutomationId.ValueOrDefault?.Trim() ?? "") != selected.Control.AutomationId ||
                             element.ControlType != selected.Item.Type ||
-                            (selected.Control.ControlType == "CustomInvoke" && !element.Patterns.Invoke.IsSupported))
+                            ((selected.Control.ControlType is "CustomInvoke" or "BlankFormLauncher") && !element.Patterns.Invoke.IsSupported))
                             throw new Refusal("Navigation control changed. No action sent.");
                         CheckPin();
+                        if (selected.Control.ControlType == "BlankFormLauncher" && formScope)
+                        {
+                            followedSearch = false;
+                            Activate(element, settle: false);
+                            return FollowOwned(menuRoot!.Value, candidate);
+                        }
+                        if (selected.Control.ControlType == "MenuShortcut")
+                        {
+                            var hint = hints.Single(h => h.Parent == selected.Item);
+                            App.Shortcut(candidate, int.Parse(hint.Key[1..]), selectedGroup, menuFocus);
+                            priorItems = hints.Select(h => h.Parent.Id).ToArray();
+                            expandedMenu = hint.Parent.Id;
+                            if (!hint.Group) return FollowOwned(candidate);
+                            Thread.Sleep(500);
+                            return new(true);
+                        }
                         return Activate(element);
                     }
                 }
@@ -487,8 +595,8 @@ sealed class DesktopAgent : IDisposable
             WindowToken: candidate.Cookie.ToString());
     }
 
-    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false);
-    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false)
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null);
+    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false, bool inMenu = false, Item? menuParent = null)
     {
         if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
@@ -501,12 +609,18 @@ sealed class DesktopAgent : IDisposable
             var data = dataRegion || type is ControlType.DataGrid or ControlType.Document;
             var uncertain = opaque || data || type == ControlType.Custom;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
+            Item? current = null;
             if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
                 if (uncertain) partial = opaqueRegion = true;
-                yield return new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain, data);
+                current = new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent);
+                yield return current;
             }
-            foreach (var child in Visible(e, bar, depth + 1, uncertain, data)) yield return child;
+            // Hidden ancestors are omitted from the inventory. Keep the actual direct
+            // parent so a label cannot attach to a previous visible sibling.
+            var nested = inMenu || (sandboxMenus && current?.Id.EndsWith("Menu", StringComparison.Ordinal) == true);
+            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null))
+                yield return child;
         }
     }
 

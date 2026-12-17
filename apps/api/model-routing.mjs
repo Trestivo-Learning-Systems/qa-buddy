@@ -89,10 +89,11 @@ export function routeScreens(models, interpret, notices) {
         Math.round(performance.now() - start) +
         ' ms' +
         (Number.isInteger(status) ? ' · HTTP ' + status : '') +
-        ['load', 'queue', 'prompt', 'firstToken', 'generation', 'afterFirstToken']
+        ['load', 'queue', 'prompt', 'firstToken', 'generation', 'afterFirstToken', 'lastDelta', 'maxGap']
           .filter((k) => Number.isSafeInteger(metrics[k]) && metrics[k] >= 0)
           .map((k) => ' · ' + k + ' ' + metrics[k] + ' ms')
-          .join('');
+          .join('') +
+        (Number.isSafeInteger(metrics.deltas) ? ' · deltas ' + metrics.deltas : '');
       try {
         next = await interpret(
           input,

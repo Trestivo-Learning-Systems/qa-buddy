@@ -10,7 +10,27 @@ export function readTimings(data, metrics) {
   }
 }
 
-export async function readVisionStream(response, metrics, start) {
+// Bound connection/first token, inactivity and total time separately. SSE heartbeats
+// and empty deltas are not progress. Only deep local streams get the extra budget.
+export function generationBudget(firstMs, idleMs, totalMs) {
+  const controller = new AbortController();
+  const expire = (phase) => controller.abort(new DOMException(phase, 'TimeoutError'));
+  const hard = setTimeout(expire, totalMs, 'total');
+  let timer = setTimeout(expire, firstMs, 'first token');
+  return {
+    signal: controller.signal,
+    progress() {
+      clearTimeout(timer);
+      timer = setTimeout(expire, idleMs, 'idle');
+    },
+    close() {
+      clearTimeout(timer);
+      clearTimeout(hard);
+    },
+  };
+}
+
+export async function readVisionStream(response, metrics, start, budget) {
   let buffer = '',
     content = '',
     finish,
@@ -29,7 +49,18 @@ export async function readVisionStream(response, metrics, start) {
     readTimings(data, metrics);
     const choice = data.choices?.[0];
     const delta = choice?.delta;
-    if (delta?.content || delta?.reasoning || delta?.reasoning_content) metrics.firstToken ??= elapsed();
+    if (
+      [delta?.content, delta?.reasoning, delta?.reasoning_content].some(
+        (s) => typeof s === 'string' && s.length,
+      )
+    ) {
+      const now = elapsed();
+      metrics.firstToken ??= now;
+      metrics.maxGap = Math.max(metrics.maxGap ?? 0, now - (metrics.lastDelta ?? now));
+      metrics.lastDelta = now;
+      metrics.deltas = (metrics.deltas ?? 0) + 1;
+      budget?.progress();
+    }
     if (typeof delta?.content === 'string') content += delta.content;
     if (choice?.finish_reason) finish = choice.finish_reason;
   }

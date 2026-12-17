@@ -239,3 +239,72 @@ test('local streaming timeout keeps only guidance and a subsequent escalation ca
   assert.match(notices.at(-1), /load 1 ms.*queue 2 ms.*firstToken \d+ ms.*generation 5 ms.*afterFirstToken/);
   assert.doesNotMatch(notices.join(), /private|synthetic|Reports/);
 });
+
+test('deep stream separates first delta, idle and hard deadlines and clears timers', async (t) => {
+  const { generationBudget } = await import('./vision-timing.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = (ms) => t.mock.timers.tick(ms);
+  const initial = generationBudget(20, 10, 50);
+  tick(20);
+  assert.equal(initial.signal.reason.message, 'first token');
+  initial.close();
+  const stalled = generationBudget(20, 10, 50);
+  stalled.progress();
+  tick(10);
+  assert.equal(stalled.signal.reason.message, 'idle');
+  stalled.close();
+  const active = generationBudget(20, 10, 50);
+  for (let i = 0; i < 9; i++) {
+    tick(5);
+    active.progress();
+    assert.equal(active.signal.aborted, false);
+  }
+  tick(5);
+  assert.equal(active.signal.reason.message, 'total');
+  active.close();
+  const closed = generationBudget(20, 10, 50);
+  closed.close();
+  tick(100);
+  assert.equal(closed.signal.aborted, false);
+});
+
+test('only generated content extends a stream, never empty frames or heartbeat comments', async () => {
+  const { readVisionStream } = await import('./vision-timing.mjs');
+  let count = 0;
+  const lines = [{}, { reasoning: 'private' }, { content: '' }, { content: 'body' }].map(
+    (delta) => 'data: ' + JSON.stringify({ choices: [{ delta }] }),
+  );
+  const response = new Response([': pulse', ...lines, 'data: [DONE]', ''].join('\n'));
+  const metrics = {};
+  const result = await readVisionStream(response, metrics, performance.now(), {
+    progress() {
+      count++;
+    },
+  });
+  assert.equal(count, 2);
+  assert.equal(metrics.deltas, 2);
+  assert.ok(metrics.lastDelta >= metrics.firstToken);
+  assert.equal(result.choices[0].finish_reason, 'length');
+  assert.doesNotMatch(JSON.stringify(metrics), /body|private/);
+});
+
+test('deep local streaming sends a bounded token budget and honors high effort', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  let body;
+  globalThis.fetch = async (_, options) => {
+    body = JSON.parse(options.body);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ answer: 'Review' }) } }] });
+  };
+  await interpretScreen({ question: 'Show the directory', image: 'test', controls: [] }, undefined, {
+    ...models[0],
+    effort: 'high',
+  });
+  assert.equal(body.max_tokens, 6000);
+  assert.equal(body.reasoning_effort, 'high');
+  assert.equal(body.stream, true);
+  assert.equal(body.max_completion_tokens, undefined);
+  assert.equal(body.response_format, undefined);
+});

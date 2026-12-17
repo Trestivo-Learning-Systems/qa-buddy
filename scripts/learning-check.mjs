@@ -92,6 +92,13 @@ try {
   env.DATABASE_URL = database.href;
   browser = await chromium.launch();
   const apps = [];
+  const blankGoal = 'Open a blank supplier form and stop before saving.';
+  const menu = [
+    ['F7 Suppliers', 'groupSuppliers', '@id:groupSuppliers'],
+    ['F2 Search', 'itemSearch', '@id:itemSearch'],
+    ['New...', 'btnNew', 'New...'],
+  ];
+  let menuStage;
   for (const runner of ['east', 'west']) {
     let ready = false;
     const port = await listen(async (req, res) => {
@@ -110,6 +117,27 @@ try {
         result = { pending: false, backend: 'uia2', candidates: 1, elapsedMs: 500 };
       if (input.op === 'close') result = { cleanup: 'closed' };
       if (input.op === 'snapshot' || input.op === 'inspect') result = snapshot(ready);
+      if (menuStage != null) {
+        const stamp = String(menuStage + 1).repeat(64);
+        if (input.op === 'navigate') {
+          assert.equal(input.navigationStamp, stamp);
+          assert.equal(input.step, 'click ' + menu[menuStage][2]);
+          menuStage++;
+        }
+        if (input.op === 'inspect' || input.op === 'snapshot') {
+          const [name, automationId, selector] = menu[menuStage] || ['Supplier editor', 'editor', null];
+          const partial = menuStage === 0;
+          const control = { name, automationId, selector, role: 'button', enabled: true, controlType: 'Button' };
+          Object.assign(result, {
+            windowToken: String(Math.max(1, menuStage)), windowIdentity: stamp, candidates: menuStage < 2 ? 1 : 2,
+            text: name, controls: [control], partial, coverageReasons: partial ? ['opaqueRegion'] : [],
+          });
+          if (input.op === 'inspect' && selector) {
+            result.navigationStamp = stamp;
+            result.navigation = [{ ...control, controlType: menuStage < 2 ? 'MenuShortcut' : 'BlankFormLauncher' }];
+          }
+        }
+      }
       if (input.op === 'screenshot')
         result = {
           image:
@@ -145,6 +173,7 @@ try {
         : { answer: 'Try Pickup', selector: 'Pickup' };
       if (prompt.includes('"question":"Find pickup status"') && !arrived)
         advice = { answer: 'Which tab?', selector: 'Pickup', evidence: 'Orders' };
+      if (prompt.includes(blankGoal)) advice = { answer: 'Open', selector: menu[menuStage][2] };
       if (prompt.includes('"task":{')) {
         const { task, sources, previousSteps, options } = JSON.parse(
           prompt.slice(prompt.indexOf('{"question":')),
@@ -293,6 +322,14 @@ try {
   await page.click('#routePanel summary');
   assert(await page.isHidden('#visionPanel'));
   assert.equal(await page.locator('#desktopPreview').count(), 0);
+  menuStage = 0;
+  await page.fill('#routeGoal', blankGoal);
+  await page.check('#routeVision');
+  await page.click('#exploreGoal');
+  await page.locator('#routeStatus').filter({ hasText: 'Editor opened' }).waitFor();
+  assert.equal(menuStage, 3);
+  assert.equal(await page.inputValue('#desktopSteps'), '');
+  menuStage = undefined;
   await page.fill('#routeGoal', 'Find pickup status');
   await page.click('#exploreGoal');
   await page.getByText(/approve sharing for this route first/).waitFor();

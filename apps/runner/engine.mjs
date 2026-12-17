@@ -88,6 +88,9 @@ export class JsonLineAgent {
             this.selectedWindow = next.op === 'selectWindow' && response.ok ? response.windowToken : undefined;
           if (next.op === 'discover' && response.controls && response.candidates > 1)
             this.selectedWindow = response.windowToken;
+          // A stamped menu action can move a signed-in session to a verified owned window.
+          if (next.op === 'navigate' && response.ok && response.selected === true)
+            this.selectedWindow = response.windowToken;
           if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
         }
         this.pending.shift();
@@ -189,6 +192,8 @@ function validWindowsResponse(op, response, selectedWindow) {
       info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
   }
   if (op === 'contains') return typeof response.matched === 'boolean';
+  if (op === 'navigate' && response.selected === true)
+    return response.candidates === 2 && typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (op === 'exploreShortcut') return response.matched === true && approved && Number.isSafeInteger(response.scans) && response.scans >= 2;
   if (op === 'shortcut' || op === 'submit') return response.matched === true && approved;
   if (op === 'identity') return typeof response.matched === 'boolean' && approved &&

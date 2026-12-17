@@ -309,7 +309,7 @@ function navigable(c) {
     !c.name.startsWith('@id:') &&
     !risk.test(label) &&
     !mutation.test(label) &&
-    (/^(MenuItem|TabItem|TreeItem|Hyperlink|link|tab|menu)$/i.test(c.controlType) ||
+    (/^(MenuShortcut|MenuItem|TabItem|TreeItem|Hyperlink|link|tab|menu)$/i.test(c.controlType) ||
       c.controlType === 'ReviewedIcon' ||
       (/^(button|CustomInvoke)$/i.test(c.controlType) && navigationLabel.test(c.name)))
   );
@@ -330,11 +330,12 @@ function navigationIndex(snapshot) {
     !snapshot.windowIdentity ||
     !['uia2', 'uia3'].includes(snapshot.backend) ||
     !Array.isArray(reasons) ||
-    !reasons.length ||
     !reasons.every((r) => ['inventoryLimit', 'opaqueRegion', 'navigationLimit'].includes(r)) ||
     (snapshot.partial && !reasons.includes('opaqueRegion')) ||
     (snapshot.truncated && !reasons.includes('inventoryLimit')) ||
     !Array.isArray(snapshot.navigation) ||
+    (!reasons.length &&
+      !snapshot.navigation.some((c) => ['BlankFormLauncher', 'MenuShortcut'].includes(c?.controlType))) ||
     snapshot.navigation.length > 512 ||
     !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)
   )
@@ -400,7 +401,7 @@ function approvedKeys(target, snapshot, history, entries) {
   });
 }
 
-function filters(source, prior, notices, snapshot, limit) {
+function filters(source, prior, notices, snapshot, limit, goal, indexed) {
   const candidates = !limit && source ? available(source) : [];
   const rejected = {};
   const choices = [];
@@ -411,10 +412,33 @@ function filters(source, prior, notices, snapshot, limit) {
     if (byKey(source, c.selector, candidates) !== c) return 'ambiguous';
     if (c.controlType === 'CustomInvoke' && (!c.automationId || c.selector !== '@id:' + c.automationId))
       return 'customIdentity';
+    if (
+      c.controlType === 'MenuShortcut' &&
+      (!indexed ||
+        c.selector !== '@id:' + c.automationId ||
+        !/^(group|item)[A-Z][a-zA-Z0-9_]{1,70}$/.test(c.automationId) ||
+        !/^F(?:[1-9]|1[0-2]) /.test(c.name))
+    )
+      return 'shortcutIdentity';
+    if (c.controlType === 'BlankFormLauncher') {
+      const requested =
+        indexed &&
+        /^open (?:a |an |the )?blank [\p{L}0-9 -]{1,100} form (?:and )?stop before saving[.!]?$/iu.test(
+          goal.trim(),
+        );
+      return requested &&
+        source.controls.filter((item) => item.controlType === 'BlankFormLauncher').length === 1 &&
+        /^&?(Add|New)(\.\.\.|…)$/i.test(c.name) &&
+        /^((btn|button)(Add|New)|[0-9]{1,18})$/i.test(c.automationId) &&
+        c.selector === c.name &&
+        !prior.length
+        ? undefined
+        : 'unsafe';
+    }
     const label = c.name + ' ' + c.automationId;
     if (risk.test(label) || mutation.test(label)) return 'unsafe';
     if (!navigable(c)) return 'navigationLabel';
-    if (prior.some(h => h.selector === c.selector)) return 'alreadyTried';
+    if (prior.some((h) => h.selector === c.selector)) return 'alreadyTried';
   }
   for (const c of source?.controls || []) {
     if (c.role !== 'button') continue;
@@ -476,9 +500,9 @@ export async function exploreGoal({
   const prior = history.filter((h) => h.from === screen.digest);
   const complete = !screen.partial && !screen.truncated && screen.provider !== 'legacy';
   const limit = history.length >= 5 || steps.length >= 23;
-  const index = pinned && !complete ? navigationIndex(snapshot) : undefined;
-  const source = complete ? screen : index;
-  const choices = filters(source, prior, pinned && notices, snapshot, limit);
+  const index = pinned ? navigationIndex(snapshot) : undefined;
+  const source = index || (complete ? screen : undefined);
+  const choices = filters(source, prior, pinned && notices, snapshot, limit, goal, !!index);
   const keys = pinned && source && !limit && route ? approvedKeys(target, snapshot, history, shortcuts) : [];
   const offered = [...choices, ...keys];
   const reasons = Array.isArray(snapshot.coverageReasons)
@@ -594,12 +618,17 @@ export async function exploreGoal({
     return ask('Confirm this navigation control before invoking it. ' + note);
   const step = 'click ' + next.selector;
   await driver.step(step, index ? { navigationStamp: snapshot.navigationStamp } : undefined);
-  steps.push(step);
+  // These commands are bound to one live agent. A plain 'click' would not
+  // reproduce their focus, ownership and menu checks on replay.
+  const ephemeral = ['MenuShortcut', 'BlankFormLauncher'].includes(next.controlType);
+  if (!ephemeral) steps.push(step);
   const after = await driver.snapshot();
   if (pinned) await verifyTransition(driver, after);
-  observe(after, step);
+  observe(after, ephemeral ? undefined : step);
   history.push({ from: screen.digest, name: next.name, selector: next.selector });
   if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)
     return ask('No new screen detected after ' + next.name + '. Check the result.', false);
+  if (next.controlType === 'BlankFormLauncher')
+    return stop('Editor opened. Verify the destination before any further action.');
   return { guidance: 'Opened ' + next.name + '. ' + note, more: true };
 }
