@@ -634,7 +634,7 @@ export async function record(action, input) {
         ...(inventory ? { inventory, target } : {}),
       };
     }
-    let guidance;
+    let guidance, scanTiming;
     if (action === 'navigate') {
       requireValid(
         recording.map &&
@@ -672,7 +672,7 @@ export async function record(action, input) {
       try {
         const result = await driver.step(step);
         if (Number.isSafeInteger(result?.scans) && Number.isSafeInteger(result.scanMs))
-          guidance = 'Verified with ' + result.scans + ' control scans in ' + result.scanMs + ' ms.';
+          scanTiming = { scans: result.scans, scanMs: result.scanMs };
       } catch (error) {
         if (error.focusRequired && error.stepApplied) steps.push(step);
         throw error;
@@ -707,6 +707,7 @@ export async function record(action, input) {
         id,
         steps,
         guidance,
+        scanTiming,
         previewId: recording.preview?.previewId,
         text: recording.text,
         controls: controls.slice(0, 200),

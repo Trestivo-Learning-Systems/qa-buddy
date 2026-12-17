@@ -48,6 +48,7 @@ require('node:readline')
         screen = 'b';
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
       }
+      Object.assign(reply, { scans: 2, scanMs: 6000 });
       reply.matched =
         expected === '@id:ResultsPanel' && (op === 'shortcut' ? name === 'F8' : name === '@id:SearchButton');
     } else if (op === 'activate-fill') {

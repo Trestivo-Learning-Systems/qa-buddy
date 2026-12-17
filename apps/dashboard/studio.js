@@ -410,7 +410,11 @@ function renderRecording(state) {
     $('#desktopAction').disabled = true;
     $('[data-desktop-action="record"]').disabled = true;
   }
-  $('#desktopSession .muted').textContent = (state.guidance ? state.guidance + ' ' : '') + (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
+  const timing = state.scanTiming
+    ? 'Verified with ' + state.scanTiming.scans + ' control scans in ' + state.scanTiming.scanMs + ' ms. '
+    : '';
+  $('#desktopSession .muted').textContent =
+    timing + (state.partial ? 'Partial coverage. Embedded or custom content needs review. ' : '') + state.text;
   const locked = Boolean(state.id);
   document.querySelectorAll('[name=surface]').forEach((input) => (input.disabled = locked));
   $('#desktopPath').disabled = locked;

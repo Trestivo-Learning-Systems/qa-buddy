@@ -225,7 +225,9 @@ test(
         await perform('available @id:Outside');
         await perform('see Off-list text');
         assert.equal((await perform('click @id:Outside')).controls[0].selector, '@id:Cancel');
-        await perform('shortcut F8 -> @id:ResultsPanel');
+        const confirmed = await perform('shortcut F8 -> @id:ResultsPanel');
+        assert.deepEqual(confirmed.scanTiming, { scans: 2, scanMs: 6000 });
+        assert.equal(confirmed.guidance, undefined);
         await perform('activate-fill @id:SearchInput = QA123');
         await perform('submit @id:SearchButton -> @id:ResultsPanel');
         await assert.rejects(perform('absent Off-list text'), /Text is present/);
