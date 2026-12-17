@@ -48,12 +48,17 @@ require('node:readline')
         screen = 'b';
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
       }
-      if (mode === 'blocked-result' && op === 'submit')
+      const blocked = {
+        'blocked-result': 'intermediateHidden',
+        'unowned-result': 'intermediateOwnerAbsent',
+        'other-owner-result': 'intermediateOwnerDifferent',
+      }[mode];
+      if (blocked && op === 'submit')
         Object.assign(reply, {
           ok: false,
           error: 'PRIVATE contents',
-          identityReason: 'intermediateHidden',
-          destinationStatus: 'observed',
+          identityReason: blocked,
+          destinationStatus: mode === 'blocked-result' ? 'observed' : 'unknown',
         });
       if (mode === 'expired-result' && op === 'submit') screen = 'b';
       Object.assign(reply, { scans: 2, scanMs: 6000 });
@@ -65,7 +70,7 @@ require('node:readline')
       identityReads++;
       if (identityReads === 1) {
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Focus the approved window.' });
-      } else if (mode === 'expired-result' || mode === 'blocked-result') {
+      } else if (mode.endsWith('-result')) {
         Object.assign(reply, {
           matched: screen === 'a',
           identityReason: screen === 'a' ? 'matched' : 'expired',

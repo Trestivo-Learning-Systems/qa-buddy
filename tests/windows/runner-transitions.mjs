@@ -34,16 +34,23 @@ async function check(backend, mode) {
   process.env.QA_BUDDY_FIXTURE_MODE = mode;
   process.env.QA_BUDDY_FIXTURE_ACTIONS = actions;
   const app = { id: 'fixture', kind: 'windows', path, backend, profiles };
-  const modal = [
-    'owned-modal',
-    'expired-modal',
-    'missing-owner',
-    'duplicate-owner',
-    'intermediate-modal',
-    'expired-intermediate',
-    'hidden-intermediate',
-    'hidden-root',
-  ].includes(mode);
+  const blocked = {
+    'hidden-root': ['rootHidden', 'unknown'],
+    'hidden-intermediate': ['intermediateHidden', 'observed'],
+    'hidden-intermediate-unowned': ['intermediateOwnerAbsent', 'unknown'],
+    'hidden-intermediate-other': ['intermediateOwnerDifferent', 'unknown'],
+    'hidden-intermediate-ambiguous': ['intermediateHidden', 'unknown'],
+  }[mode];
+  const modal =
+    !!blocked ||
+    [
+      'owned-modal',
+      'expired-modal',
+      'missing-owner',
+      'duplicate-owner',
+      'intermediate-modal',
+      'expired-intermediate',
+    ].includes(mode);
   const modeless = ['two-window', 'owned-modeless', 'unowned-modeless', 'other-owner-modeless'].includes(
     mode,
   );
@@ -87,9 +94,8 @@ async function check(backend, mode) {
     }
     if (modal) {
       const submit = session.step('submit @id:Primary -> @id:ResultsPanel');
-      if (mode === 'hidden-intermediate' || mode === 'hidden-root') {
-        const reason = mode === 'hidden-intermediate' ? 'intermediateHidden' : 'rootHidden';
-        const status = mode === 'hidden-intermediate' ? 'observed' : 'unknown';
+      if (blocked) {
+        const [reason, status] = blocked;
         await assert.rejects(
           submit,
           (error) => error.identityReason === reason && error.destinationStatus === status,
@@ -230,6 +236,9 @@ try {
           'other-owner-modeless',
           'hidden-root',
           'hidden-intermediate',
+          'hidden-intermediate-unowned',
+          'hidden-intermediate-other',
+          'hidden-intermediate-ambiguous',
           'intermediate-modal',
           'expired-intermediate',
           'owned-modal',

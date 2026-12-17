@@ -22,6 +22,8 @@ const identityFailures = new Map([
   ['ownerDifferent', 'Windows reported a different owner. Check the form’s owner or expose its own identity label.'],
   ['rootHidden', 'The original owner is hidden. Keep the verified window visible.'],
   ['rootMinimized', 'The original owner is minimized. Restore it before inspection.'],
+  ['intermediateOwnerAbsent', 'The intermediate form has no Windows owner. Check its link to the original window.'],
+  ['intermediateOwnerDifferent', 'The intermediate form belongs to a different window. Check its link to the original window.'],
   ['intermediateHidden', 'The intermediate owner is hidden. Check which form opens the dialog.'],
   ['intermediateMinimized', 'The intermediate owner is minimized. Restore it before inspection.'],
   ['ownerState', 'The owner enabled state differs from the expected window relationship.'],

@@ -176,18 +176,25 @@ test(
           (error) => error.authRequired === true && !error.message.includes('Verified operator'),
         );
         await assert.rejects(record('step', { id: signedIn.id, step: 'snapshot' }), /Recording expired/);
-        for (const mode of ['blocked-result', 'expired-result']) {
+        for (const [mode, reason, status] of [
+          ['blocked-result', 'intermediateHidden', 'observed'],
+          ['unowned-result', 'intermediateOwnerAbsent', 'unknown'],
+          ['other-owner-result', 'intermediateOwnerDifferent', 'unknown'],
+          ['expired-result', 'expired', 'observed'],
+        ]) {
           await writeFile(path, mode);
           const { id } = await record('start', { target, profiles: ['sso'] });
           await assert.rejects(
             record('step', { id, step: 'submit @id:SearchButton -> @id:ResultsPanel' }),
             (error) =>
-              error.destinationStatus === 'observed' &&
-              error.identityReason === (mode === 'blocked-result' ? 'intermediateHidden' : 'expired') &&
-              error.message.includes('destination was observed') &&
+              error.destinationStatus === status &&
+              error.identityReason === reason &&
+              error.message.includes(
+                status === 'unknown' ? 'could not be assessed' : 'destination was observed',
+              ) &&
               !error.message.includes('PRIVATE'),
           );
-          if (mode === 'blocked-result') {
+          if (mode !== 'expired-result') {
             const stopped = await record('stop', { id });
             assert.equal(stopped.script, '');
           } else await assert.rejects(record('step', { id, step: 'snapshot' }), /Recording expired/);

@@ -20,6 +20,8 @@ test('only fixed identity diagnostic codes can reach a protected session', () =>
     'ownerDifferent',
     'rootHidden',
     'rootMinimized',
+    'intermediateOwnerAbsent',
+    'intermediateOwnerDifferent',
     'intermediateHidden',
     'intermediateMinimized',
   ])

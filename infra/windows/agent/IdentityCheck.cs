@@ -22,6 +22,15 @@ internal static class IdentityCheck
         return actual == expected ? null : "ownerDifferent";
     }
 
+    // An invisible intermediate alone cannot establish a path to the root.
+    // An unproven link must prevent even the one post-action observation.
+    public static (bool Linked, string? Failure) IntermediateOwner(IntPtr actual, IntPtr expected, string? visibility)
+    {
+        if (actual == IntPtr.Zero) return (false, "intermediateOwnerAbsent");
+        if (actual != expected) return (false, "intermediateOwnerDifferent");
+        return (true, visibility);
+    }
+
     public static string FromOwner(string owner, string intermediate, bool viaIntermediate)
     {
         if (intermediate == "expired" || owner == "expired") return "ownerExpired";

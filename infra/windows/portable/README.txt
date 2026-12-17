@@ -51,7 +51,12 @@ If ownerAbsent or ownerDifferent appears, check whether the modeless form
 has an explicit Windows owner. An independent form must expose its own
 current identity label. An ownerMissing result means the original label
 was absent. rootHidden and rootMinimized identify the original window.
-intermediateHidden and intermediateMinimized identify an intervening form.
+intermediateOwnerAbsent means the intervening form has no Windows owner.
+intermediateOwnerDifferent means it points to a different window. Both
+prevent a destination read, even when the intervening form is hidden.
+intermediateHidden and intermediateMinimized mean the link was present
+when checked. A status of "unknown" then means no conclusive observation
+was possible. A later snapshot cannot confirm what happened at submission.
 A form created but never shown is ineligible. Use a visible, verified owner.
 Inspect the existing result before considering any retry.
 

@@ -113,9 +113,11 @@ internal static class Program
                 next.Activate();
             };
         }
-        if (Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window"
+        bool hiddenIntermediate = Mode is "hidden-intermediate" or "hidden-intermediate-unowned"
+            or "hidden-intermediate-other" or "hidden-intermediate-ambiguous";
+        if (hiddenIntermediate || Mode is "owned-modal" or "expired-modal" or "missing-owner" or "duplicate-owner" or "two-window"
             or "owned-modeless" or "unowned-modeless" or "other-owner-modeless"
-            or "intermediate-modal" or "expired-intermediate" or "hidden-intermediate" or "hidden-root")
+            or "intermediate-modal" or "expired-intermediate" or "hidden-root")
         {
             status.Text = "Verified operator";
             if (Mode is "two-window" or "owned-modeless" or "unowned-modeless" or "other-owner-modeless")
@@ -152,18 +154,28 @@ internal static class Program
                     modal.Controls.Add(add);
                     if (Mode == "expired-modal")
                         modal.Controls.Add(new Label { Text = "Session expired", Top = 90, AutoSize = true });
-                    if (Mode is "intermediate-modal" or "expired-intermediate" or "hidden-intermediate")
+                    if (hiddenIntermediate || Mode is "intermediate-modal" or "expired-intermediate")
                     {
+                        using var unrelated = new Form { Text = Title, Name = "Unrelated" };
                         using var intermediate = new Form { Text = Title, Name = "Intermediate" };
                         intermediate.Controls.Add(new Label {
                             Text = Mode == "expired-intermediate" ? "Session expired" : "Search",
                             AutoSize = true
                         });
-                        if (Mode == "hidden-intermediate")
+                        if (hiddenIntermediate)
                         {
-                            // Create a real HWND with a verified parent, but never show it.
-                            intermediate.Owner = form;
+                            // Keep the same foreground dialog and vary just the hidden form's link.
+                            if (Mode == "hidden-intermediate-other")
+                            {
+                                _ = unrelated.Handle;
+                                intermediate.Owner = unrelated;
+                            }
+                            else if (Mode != "hidden-intermediate-unowned") intermediate.Owner = form;
                             _ = intermediate.Handle;
+                            if (Mode == "hidden-intermediate-ambiguous")
+                                modal.Controls.Add(new Label {
+                                    Name = "ResultsPanel", Text = "Second result", Top = 90, AutoSize = true
+                                });
                         }
                         else intermediate.Show(form);
                         modal.ShowDialog(intermediate);

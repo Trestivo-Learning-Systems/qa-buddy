@@ -146,6 +146,26 @@ test('a refused submission reports only the destination category and never resen
   }
 });
 
+test('an unproven intermediate link reports only the failed link and no observation', async (t) => {
+  for (const [identityReason, diagnostic] of [
+    ['intermediateOwnerAbsent', /no Windows owner/],
+    ['intermediateOwnerDifferent', /different window/],
+  ]) {
+    const body = { ok: false, identityReason, destinationStatus: 'unknown', error: 'PRIVATE' };
+    const agent = helper(t, 'send({...message,...' + JSON.stringify(body) + '})');
+    await assert.rejects(
+      agent.call({ op: 'submit' }),
+      (error) =>
+        error.identityReason === identityReason &&
+        error.destinationStatus === 'unknown' &&
+        diagnostic.test(error.message) &&
+        !error.message.includes('PRIVATE'),
+    );
+    assert.equal(agent.sequence, 1);
+    assert.equal(agent.lastSuccess, undefined);
+  }
+});
+
 test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
   for (const op of ['shortcut', 'submit', 'lookup', 'contains']) {
     const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');

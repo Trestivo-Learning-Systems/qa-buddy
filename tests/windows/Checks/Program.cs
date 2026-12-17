@@ -36,6 +36,12 @@ Check(IdentityCheck.VisibilityFailure(true, true, true) == "intermediateMinimize
 Check(IdentityCheck.VisibilityFailure(true, false, true) == "intermediateMinimized");
 Check(IdentityCheck.VisibilityFailure(false, true, false) == null);
 Check(IdentityCheck.VisibilityFailure(true, true, false) == null);
+foreach (string? visibility in new string?[] { "intermediateHidden", "intermediateMinimized", null })
+{
+    Check(IdentityCheck.IntermediateOwner(1, 1, visibility) == (true, visibility));
+    Check(IdentityCheck.IntermediateOwner(0, 1, visibility) == (false, "intermediateOwnerAbsent"));
+    Check(IdentityCheck.IntermediateOwner(2, 1, visibility) == (false, "intermediateOwnerDifferent"));
+}
 Check(IdentityCheck.Observation(0, false, false) == "notObserved");
 Check(IdentityCheck.Observation(0, false, true) == "unknown");
 Check(IdentityCheck.Observation(1, true, false) == "observed");

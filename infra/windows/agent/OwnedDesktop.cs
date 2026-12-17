@@ -198,9 +198,10 @@ sealed class OwnedDesktop : IDisposable
         if (failure == null) return null;
         if (!modal || parent == IntPtr.Zero || parent == child.Handle)
             throw new OwnerFailure(failure);
-        var blocked = VerifyLink(parent, intermediate: true);
-        var rootFailure = IdentityCheck.LinkFailure(GetWindow(parent, 4 /* GW_OWNER */), owner.Handle);
-        if (rootFailure != null) throw new OwnerFailure(blocked ?? rootFailure);
+        var visibility = VerifyLink(parent, intermediate: true);
+        var (linked, blocked) = IdentityCheck.IntermediateOwner(
+            GetWindow(parent, 4 /* GW_OWNER */), owner.Handle, visibility);
+        if (!linked) throw new OwnerFailure(blocked!);
         // A short-lived intermediate form may already have been disabled
         // before the first enumeration. Bind it before reading its tree.
         var cookie = GetProp(parent, property);
