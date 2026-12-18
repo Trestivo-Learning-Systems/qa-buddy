@@ -705,10 +705,16 @@ upload Evidence = sample.pdf | see Ready</pre
     <div class="migration-files">
       <details>
         <summary>Import a UFT Windows test folder (preview)</summary>
-        <p>Select an approved synthetic CSV first, then choose the folder containing Action0.
-        Each row becomes a scenario. Only use non-sensitive paths and control IDs.
-        Scenarios and source links are included in saved plans. Unsupported statements block the workflow.</p>
+        <p>Select a synthetic CSV first, then choose a folder containing one or more UFT tests.
+        Each Action0 starts a separate workflow for each row. Use non-sensitive paths and control IDs only.
+        Saved plans include scenarios and source links. Unsupported statements block the workflow.</p>
         <label>Synthetic data<input id="uftData" type="file" accept=".csv" /></label>
+        <label>Reviewed action aliases (optional)
+          <textarea id="uftAliases" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"
+            placeholder="AuditPanel = Orchid/Action1" aria-describedby="uftAliasHelp"></textarea>
+        </label>
+        <small id="uftAliasHelp">Enter one name = folder path per line. Include the folder you select.
+          For example, AuditPanel = Suite/Orchid/Action1. Aliases apply to the next import only.</small>
         <label>UFT project<input id="uftFolder" type="file" webkitdirectory multiple /></label>
       </details>
       <label>Add documents<input type="file" multiple id="migrationFiles" accept=".txt,.md,.markdown,.csv,.tsv,.docx,.xlsx,.pdf,.json" /></label>

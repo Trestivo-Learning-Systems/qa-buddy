@@ -39,14 +39,44 @@ function repository(xml) {
   return ids;
 }
 
-export async function readUft(files, approvedCsv) {
+function actionNames(text) {
+  if (/<!DOCTYPE|<!ENTITY/i.test(text)) return [];
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const root = doc.documentElement;
+  if (doc.querySelector('parsererror') || !['Action', 'ActionInfo'].includes(root.tagName)) return [];
+  return ['Name', 'ActionName', 'LogicalName']
+    .map((attribute) => root.getAttribute(attribute)?.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+const workflowLimit = 50000;
+
+async function readScript(action) {
+  if (action.script) return action.script;
+  if (action.file.size > 1024 * 1024) return { error: 'Script exceeds 1 MB' };
+  try {
+    const text = await decode(action.file);
+    action.script = { lines: text.split('\n', workflowLimit + 1) };
+  } catch {
+    action.script = { error: 'Invalid script encoding or unreadable file' };
+  }
+  return action.script;
+}
+
+function projectFor(root) {
+  return root.key === 'action0' ? '' : root.key.slice(0, -'/action0'.length);
+}
+
+export async function readUft(files, approvedCsv, reviewedAliases = {}) {
   if (files.length > 3000 || files.reduce((s, f) => s + f.size, 0) > 100 * 1024 * 1024)
     throw Error('Choose a UFT project up to 100 MB and 3,000 files.');
   const assets = new Map(),
     actions = new Map(),
+    selectedActions = new Map(),
     repos = new Map();
   for (const file of files) {
-    const path = file.webkitRelativePath.split('/').slice(1).join('/');
+    const selectedPath = file.webkitRelativePath;
+    const path = selectedPath.split('/').slice(1).join('/');
     if (path.length > 512 || !path || /(^|\/)\.\.?(\/|$)|[\\\x00-\x1f]/.test(path))
       throw Error('Invalid project path.');
     const key = path.toLowerCase();
@@ -54,22 +84,104 @@ export async function readUft(files, approvedCsv) {
     assets.set(key, file);
     const match = /^(.+)\/script\.mts$/i.exec(path);
     if (!match) continue;
-    if (file.size > 1024 * 1024) throw Error(path + ' exceeds 1 MB.');
-    let lines;
-    try {
-      lines = (await decode(file)).split('\n');
-    } catch {
-      throw Error(path + ': invalid script encoding.');
-    }
-    actions.set(match[1].toLowerCase(), { path, lines });
+    const actionKey = match[1].toLowerCase();
+    const selectedKey = selectedPath.replace(/\/script\.mts$/i, '').toLowerCase();
+    actions.set(actionKey, { key: actionKey, path, file });
+    selectedActions.set(selectedKey, actionKey);
   }
-  const root = actions.get('action0');
-  if (
-    !root?.lines.some((l) =>
-      /^\s*(RunAction\b|RepositoriesCollection\.Add\b|(?:Window|WpfWindow)\()/i.test(l),
-    )
-  )
+  const roots = [...actions.values()].filter((action) => /(^|\/)action0$/.test(action.key));
+  let recognized = false;
+  for (const root of roots) {
+    const { lines, error } = await readScript(root);
+    if (
+      error ||
+      lines.length > workflowLimit ||
+      lines.some((line) =>
+        /^\s*(RunAction\b|RepositoriesCollection\.Add\b|(?:Window|WpfWindow|SwfWindow)\()/i.test(line),
+      )
+    ) {
+      recognized = true;
+      break;
+    }
+  }
+  if (!recognized)
     throw Error('Choose the UFT test folder containing Action0/Script.mts with UFT statements.');
+  if (!reviewedAliases || typeof reviewedAliases !== 'object' || Array.isArray(reviewedAliases))
+    throw Error('Use reviewed action aliases as an object.');
+  const projects = new Map(roots.map((root) => [projectFor(root), root]));
+  function owner(key) {
+    let dir = key;
+    while (dir.includes('/')) {
+      dir = dir.slice(0, dir.lastIndexOf('/'));
+      if (projects.has(dir)) return projects.get(dir);
+    }
+    return key.startsWith('shared/') ? undefined : projects.get('');
+  }
+  const shared = (key) => !owner(key) && key.startsWith('shared/');
+  const aliases = new Map(roots.map((root) => [projectFor(root), new Map()]));
+  const sharedAliases = new Map();
+  const addAlias = (project, alias, key) => {
+    if (typeof alias !== 'string' || !alias || alias.length > 4096 || /["\x00-\x1f]/.test(alias))
+      throw Error('Invalid action alias.');
+    const names = project == null ? sharedAliases : aliases.get(project);
+    const normalized = alias.replaceAll('\\', '/').toLowerCase();
+    if (!names.has(normalized)) names.set(normalized, new Set());
+    names.get(normalized).add(key);
+  };
+  const metadataNames = new Map();
+  for (const [key, file] of assets) {
+    const metadata = /^(.*)\/actioninfo(?:\.xml)?$/i.exec(key);
+    if (!metadata || !actions.has(metadata[1])) continue;
+    const action = actions.get(metadata[1]);
+    const root = owner(action.key);
+    if ((!root && !shared(action.key)) || file.size > 1024 * 1024) continue;
+    if (!metadataNames.has(action.key)) metadataNames.set(action.key, new Set());
+    const names = metadataNames.get(action.key);
+    const xml = await decode(file).catch(() => '');
+    if (xml) {
+      try {
+        for (const name of actionNames(xml)) {
+          if (name.length > 4096 || /["\x00-\x1f]/.test(name)) action.invalidMetadata = true;
+          else names.add(name.replaceAll('\\', '/'));
+        }
+      } catch {
+        action.invalidMetadata = true;
+      }
+    }
+  }
+  for (const [key, names] of metadataNames) {
+    const root = owner(key);
+    const project = root ? projectFor(root) : null;
+    for (const name of names) addAlias(project, name, key);
+  }
+  const warnings = [];
+  const selectedFolder = files[0].webkitRelativePath.split('/')[0].toLowerCase() + '/';
+  for (const [path, names] of Object.entries(reviewedAliases)) {
+    if (
+      !Array.isArray(names) ||
+      !path ||
+      /[\\\x00-\x1f]/.test(path) ||
+      path.split('/').some((part) => !part || part === '.' || part === '..') ||
+      path !== path.trim()
+    )
+      throw Error('Use project-relative action paths and alias arrays.');
+    const full = path.toLowerCase();
+    const key = selectedActions.get(full);
+    const relative = full.startsWith(selectedFolder) ? full.slice(selectedFolder.length) : null;
+    const targetRoot = relative && owner(relative);
+    if (!key)
+      warnings.push('A reviewed alias points to a missing action. Check the selected folder and path.');
+    if (!relative || (!targetRoot && !shared(relative))) {
+      if (key) warnings.push('Choose an action inside a project or the shared folder.');
+      // An unscoped mapping must block that name, including a direct folder
+      // match. Other names and workflows remain available for review.
+      for (const alias of names) addAlias(null, alias, null);
+      continue;
+    }
+    // Preserve an unresolved target in its own scope. Never silently fall back
+    // to another folder with the same logical name.
+    for (const alias of names) addAlias(targetRoot ? projectFor(targetRoot) : null, alias, key ?? null);
+  }
   let rows = [{}];
   if (approvedCsv) {
     if (approvedCsv.size > 102400) throw Error('Use a synthetic CSV under 100 KB.');
@@ -83,114 +195,197 @@ export async function readUft(files, approvedCsv) {
       throw Error('Use 1–100 synthetic rows with unique, non-secret column names.');
     rows = data.map((values) => Object.fromEntries(header.map((h, i) => [h, values[i]])));
   }
-  let budget = 50000;
+  const count = roots.length * rows.length;
+  if (count > 1000) throw Error('Split the UFT import into at most 1,000 scenarios.');
+  // Reserve each row its own share so the first project cannot starve later ones.
+  const workShare = Math.min(workflowLimit, Math.floor(200000 / count));
+  const outputShare = Math.min(1000000, Math.floor(3500000 / count));
   const cases = [];
-  for (const [index, row] of rows.entries()) {
-    const steps = [],
-      trace = [],
-      gaps = [],
-      active = new Set(),
-      loaded = new Set();
-    async function visit(key, param) {
-      const { path, lines } = actions.get(key);
-      active.add(key);
-      for (const [i, raw] of lines.entries()) {
-        if (--budget < 0) throw Error('Split this project into smaller workflows.');
-        const line = raw.trim(),
-          at = path + ':' + (i + 1);
-        if (!line || /^('|Rem(?:\s|$)|Option Explicit$)/i.test(line)) continue;
-        const gap = (reason) => gaps.push(at + ' — ' + reason);
-        if (line.length > 4096) {
-          gap('Statement too long');
-          continue;
+  for (const root of roots)
+    for (const [index, row] of rows.entries()) {
+      const steps = [],
+        trace = [],
+        gaps = [],
+        active = new Set(),
+        loaded = new Set();
+      let budget = workShare;
+      let output = 0;
+      const record = (list, line) => {
+        output += line.length + 1;
+        list.push(line);
+      };
+      let blockedCheckpoint = false,
+        dependencyBlocked = false;
+      async function visit(key, param, caller) {
+        const action = actions.get(key);
+        // A shared action has no access to its caller's private action or repository namespace.
+        const scope = owner(key);
+        const project = scope ? projectFor(scope) : 'shared';
+        const visible = (path) => shared(path) || (!!scope && owner(path) === scope);
+        const { path } = action;
+        const { lines, error } = action.invalidMetadata
+          ? { error: 'Invalid action metadata. Review the action name.' }
+          : await readScript(action);
+        if (error) {
+          dependencyBlocked = true;
+          record(gaps, (caller ? caller + ' — ' : '') + path + ':1 — ' + error);
+          return;
         }
-        const data = (expr) => {
-          const col = /^DataTable\("(\w+)"(?:,\s*dtGlobalSheet)?\)$/i.exec(expr);
-          return col && Object.hasOwn(row, col[1])
-            ? row[col[1]]
-            : /^Parameter\("Input"\)$/i.test(expr)
-              ? param
-              : undefined;
-        };
-        const call = /^RunAction\s+"([^"]+)"(?:,\s*oneIteration(?:,\s*(.+))?)?$/i.exec(line);
-        if (call) {
-          const child = call[1].replaceAll('\\', '/').toLowerCase();
-          trace.push(at + ' RunAction');
-          const arg = call[2] && data(call[2]);
-          if (!actions.has(child)) gap('Missing action or unresolved action alias');
-          else if (active.has(child) || active.size > 24) gap('Recursive or excessive action nesting');
-          else if (call[2] && !arg) gap('Unresolved action parameter');
-          else await visit(child, arg);
-          continue;
-        }
-        const add = /^RepositoriesCollection\.Add\s+"([^"]+)"$/i.exec(line);
-        if (add) {
-          const ref = add[1].replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
-          const file = /\.tsr$/i.test(ref) ? (assets.get(ref + '.xml') ?? assets.get(ref)) : assets.get(ref);
-          if (!file) gap('Missing object repository');
-          else
-            try {
-              if (file.size > 2e6) throw Error();
-              if (repos.get(ref) === null) throw Error();
-              if (!repos.has(ref)) repos.set(ref, repository(await decode(file)));
-              loaded.add(repos.get(ref));
-              trace.push(at + ' Repository');
-            } catch {
-              repos.set(ref, null);
-              gap('Unsupported repository. Export XML with AutomationId.');
-            }
-          continue;
-        }
-        const op =
-          /^(?:Window|WpfWindow)\("[^"]+"\)\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"(?:name|acc_name)",\s*.+)$/i.exec(
-            line,
-          );
-        if (!op) {
-          gap('Unsupported statement or dynamic dependency');
-          continue;
-        }
-        const [, kind, obj, method] = op;
-        const direct = /^automation ?id:=(\w[\w.-]*)$/i.exec(obj);
-        const matches = [...loaded].filter((r) => r.has(obj.toLowerCase()));
-        const id = direct?.[1] ?? (matches.length === 1 && matches[0].get(obj.toLowerCase()));
-        if (
-          typeof id !== 'string' ||
-          !/^[\w.-]{1,80}$/.test(id) ||
-          /password|secret|token|passcode/i.test(id)
-        ) {
-          gap('Missing, ambiguous or sensitive control');
-          continue;
-        }
-        let step;
-        if (/^click$/i.test(method)) step = 'click @id:' + id;
-        else {
-          const fill = /^set\s/i.test(method);
-          const value = data(method.replace(/^(?:set\s+|CheckProperty\s+"(?:name|acc_name)",\s*)/i, ''));
-          if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value) || (fill && !/Edit$/i.test(kind))) {
-            gap('Bind approved synthetic data. Literal or unsupported value withheld.');
+        active.add(key);
+        for (const [i, raw] of lines.entries()) {
+          const at = path + ':' + (i + 1);
+          if (--budget < 0 || output > outputShare) {
+            budget = -1;
+            // Discard partial output so an excessive expansion cannot fill the queue.
+            steps.length = trace.length = gaps.length = 0;
+            dependencyBlocked = true;
+            blockedCheckpoint = false;
+            gaps.push(at + ' — Workflow limit exceeded. Split this workflow into smaller tests.');
+            return;
+          }
+          const line = raw.trim();
+          if (!line || /^('|Rem(?:\s|$)|Option Explicit$)/i.test(line)) continue;
+          const gap = (reason) => record(gaps, at + ' — ' + reason);
+          if (line.length > 4096) {
+            gap('Statement too long');
             continue;
           }
-          step = (fill ? 'fill ' : 'exact-name ') + '@id:' + id + ' = ' + value;
+          const data = (expr) => {
+            const col = /^DataTable\("(\w+)"(?:,\s*dtGlobalSheet)?\)$/i.exec(expr);
+            return col && Object.hasOwn(row, col[1])
+              ? row[col[1]]
+              : /^Parameter\("Input"\)$/i.test(expr)
+                ? param
+                : undefined;
+          };
+          const call = /^RunAction\s+"([^"]+)"(?:,\s*oneIteration(?:,\s*(.+))?)?$/i.exec(line);
+          if (call) {
+            const child = call[1].replaceAll('\\', '/').toLowerCase();
+            record(trace, at + ' RunAction');
+            const arg = call[2] && data(call[2]);
+            const candidates = new Set(scope ? aliases.get(project)?.get(child) : []);
+            for (const key of sharedAliases.get(child) ?? []) candidates.add(key);
+            const relative = project ? project + '/' + child : child;
+            for (const key of [relative, selectedActions.get(child), child]) {
+              if (key && actions.has(key) && visible(key)) candidates.add(key);
+            }
+            const target = candidates.size === 1 ? [...candidates][0] : null;
+            const declared = metadataNames.get(target);
+            if (candidates.size > 1 || (declared?.size > 1 && declared.has(child))) {
+              dependencyBlocked = true;
+              gap('Ambiguous reviewed action alias or conflicting action metadata');
+            } else if (!target) {
+              dependencyBlocked = true;
+              gap('Missing action or unresolved action alias');
+            } else if (active.has(target) || active.size > 24) {
+              dependencyBlocked = true;
+              gap('Recursive or excessive action nesting');
+            } else if (call[2] && !arg) {
+              dependencyBlocked = true;
+              gap('Unresolved action parameter');
+            } else await visit(target, arg, at);
+            if (budget < 0) return;
+            continue;
+          }
+          const add = /^RepositoriesCollection\.Add\s+"([^"]+)"$/i.exec(line);
+          if (add) {
+            const ref = add[1].replaceAll('\\', '/').replace(/^\.\//, '').toLowerCase();
+            const actionDir = key.split('/').slice(0, -1).join('/');
+            const paths = [
+              ...new Set([actionDir && actionDir + '/' + ref, project && project + '/' + ref, ref]),
+            ]
+              .filter((path) => path && visible(path))
+              .map((path) => (/\.tsr$/i.test(path) && assets.has(path + '.xml') ? path + '.xml' : path))
+              .filter((path) => assets.has(path));
+            const file = paths.length === 1 ? assets.get(paths[0]) : null;
+            if (!file)
+              gap(
+                paths.length > 1
+                  ? 'Ambiguous object repository in project scope'
+                  : 'Missing object repository in project scope',
+              );
+            else
+              try {
+                if (file.size > 2e6) throw Error();
+                const repositoryKey = paths[0];
+                if (repos.get(repositoryKey) === null) throw Error();
+                if (!repos.has(repositoryKey)) repos.set(repositoryKey, repository(await decode(file)));
+                loaded.add(repositoryKey);
+                record(trace, at + ' Repository');
+              } catch {
+                repos.set(paths[0], null);
+                gap('Unsupported repository. Export XML with AutomationId.');
+              }
+            continue;
+          }
+          const op =
+            /^(?:Window|WpfWindow|SwfWindow)\("[^"]+"\)\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"(?:name|acc_name)",\s*.+)$/i.exec(
+              line,
+            );
+          if (!op) {
+            if (/^RunAction\b/i.test(line)) dependencyBlocked = true;
+            if (/\.CheckProperty\s+"(?:name|acc_name)"\s*,/i.test(line)) blockedCheckpoint = true;
+            gap('Unsupported statement or dynamic dependency');
+            continue;
+          }
+          const [, kind, obj, method] = op;
+          const checkpoint = /^CheckProperty\b/i.test(method);
+          blockedCheckpoint = checkpoint;
+          const direct = /^automation ?id:=(\w[\w.-]*)$/i.exec(obj);
+          const matches = [...loaded]
+            .filter(visible)
+            .map((path) => repos.get(path))
+            .filter((r) => r.has(obj.toLowerCase()));
+          const id = direct?.[1] ?? (matches.length === 1 && matches[0].get(obj.toLowerCase()));
+          if (
+            typeof id !== 'string' ||
+            !/^[\w.-]{1,80}$/.test(id) ||
+            /password|secret|token|passcode/i.test(id)
+          ) {
+            gap('Missing, ambiguous or sensitive control');
+            continue;
+          }
+          let step;
+          if (/^click$/i.test(method)) step = 'click @id:' + id;
+          else {
+            const fill = /^set\s/i.test(method);
+            const value = data(method.replace(/^(?:set\s+|CheckProperty\s+"(?:name|acc_name)",\s*)/i, ''));
+            if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value) || (fill && !/Edit$/i.test(kind))) {
+              gap('Bind approved synthetic data. Literal or unsupported value withheld.');
+              continue;
+            }
+            step = (fill ? 'fill ' : 'exact-name ') + '@id:' + id + ' = ' + value;
+          }
+          if (!validStep(step, { kind: 'windows' })) gap('Invalid Windows step');
+          else {
+            blockedCheckpoint = checkpoint && gaps.length > 0;
+            steps.push(step);
+            record(trace, at + ' ' + step);
+          }
         }
-        if (!validStep(step, { kind: 'windows' })) gap('Invalid Windows step');
-        else {
-          steps.push(step);
-          trace.push(at + ' ' + step);
-        }
+        active.delete(key);
       }
-      active.delete(key);
+      await visit(root.key);
+      if (blockedCheckpoint) gaps.push(root.path + ' — Unreachable final exact checkpoint');
+      else if (dependencyBlocked)
+        gaps.push(root.path + ' — Final checkpoint unknown until action dependencies are resolved');
+      else if (!steps.at(-1)?.startsWith('exact-name '))
+        gaps.push(root.path + ' — Missing final exact checkpoint');
+      const item = {
+        source: root.path + ' · row ' + (index + 1),
+        title: 'UFT Windows workflow',
+        steps: trace.join('\n'),
+        expected: steps.filter((s) => s.startsWith('exact-name ')).join('\n'),
+        script: gaps.length ? '' : steps.join(' | '),
+        migrationGap: gaps.join('\n'),
+        sourceMap: trace.join('\n'),
+      };
+      if (JSON.stringify(item).length > outputShare) {
+        item.steps = item.expected = item.script = item.sourceMap = '';
+        item.migrationGap =
+          root.path + ':1 — Workflow output limit exceeded. Split this import into smaller batches.';
+      }
+      cases.push(item);
     }
-    await visit('action0');
-    if (!steps.at(-1)?.startsWith('exact-name ')) gaps.push(root.path + ' — Missing final exact checkpoint');
-    cases.push({
-      source: root.path + ' · row ' + (index + 1),
-      title: 'UFT Windows workflow',
-      steps: trace.join('\n'),
-      expected: steps.filter((s) => s.startsWith('exact-name ')).join('\n'),
-      script: gaps.length ? '' : steps.join(' | '),
-      migrationGap: gaps.join('\n'),
-      sourceMap: trace.join('\n'),
-    });
-  }
-  return { cases, warnings: [] };
+  return { cases, warnings: [...new Set(warnings)] };
 }

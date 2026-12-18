@@ -38,7 +38,13 @@ internal static class Program
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
         form.Controls.Add(panel);
         var search = new TextBox { Name = "SearchInput", AccessibleName = "Search" };
-        var status = new Label { Name = "Status", Text = Mode == "decoy" ? "decoy" : "Ready", AutoSize = true };
+        // This controlled, visible label is used to exercise exact checkpoint
+        // behavior through both UIA implementations.  It must never accept a
+        // prefix as an assertion match.
+        var status = new Label {
+            Name = "Status", Text = Mode == "decoy" ? "decoy" : Mode == "checkpoint" ? "QA-123" : "Ready",
+            AutoSize = true
+        };
         var primary = new Button { Name = "Primary", Text = "Open" };
         var details = new Button { Name = "Details", Text = "Details" };
         bool placeholder = Mode == "custom";

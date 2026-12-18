@@ -11,6 +11,10 @@ function action(folder, text) {
   const f = new File([text], 'Script.mts');
   return Object.assign(f, { webkitRelativePath: 'Demo/' + folder + '/Script.mts' });
 }
+function selected(path, text) {
+  const f = new File([text], path.split('/').at(-1));
+  return Object.assign(f, { webkitRelativePath: path });
+}
 const entry = action(
   'Action0',
   'RunAction "Login", oneIteration\nRunAction "Search", oneIteration, DataTable("Query", dtGlobalSheet)',
@@ -55,26 +59,335 @@ test('missing and unsupported dependencies block planning and suppress literals'
   await assert.rejects(readUft([action('Action0', 'export const x = 1;')]), /UFT/);
 });
 
-test(
-  'Windows protocol distinguishes exact record from prefix without resubmitting',
-  { skip: process.platform === 'win32' },
-  async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), 'uft-'));
-    t.after(() => rm(dir, { recursive: true, force: true }));
-    const agent = join(dir, 'mock');
-    await writeFile(
-      agent,
-      '#!/usr/bin/env node\n' +
-        'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{' +
-        'const {op,requestId,name,value}=JSON.parse(line); console.log(JSON.stringify({op,requestId,ok:true,backend:"uia3",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
-      { mode: 0o700 },
-    );
-    const session = await openSession({ kind: 'windows', agent, path: 'demo' });
-    try {
-      await session.step('exact-name @id:result = QA-123');
-      await assert.rejects(session.step('exact-name @id:result = QA-12'), /did not match/);
-    } finally {
-      await session.close();
-    }
-  },
-);
+test('UFT resolves only reviewed or authoritative aliases within each selected project', async () => {
+  const files = [
+    selected('Suite/Orchid/Action0/Script.mts', 'RunAction "AuditPanel", oneIteration'),
+    selected(
+      'Suite/Orchid/Action1/Script.mts',
+      'SwfWindow("Orchid").SwfButton("automationid:=lamp").CheckProperty "name", DataTable("Caption")',
+    ),
+    selected('Suite/Other/Action0/Script.mts', 'RunAction "AuditPanel", oneIteration'),
+    selected(
+      'Suite/Other/Action1/Script.mts',
+      'Window("Other").WinButton("automationid:=lamp").CheckProperty "name", DataTable("Caption")',
+    ),
+  ];
+  const input = new File(['Caption\nLit'], 'synthetic.csv');
+  const { cases } = await readUft(files, input, { 'Suite/Orchid/Action1': ['AuditPanel'] });
+  assert.equal(cases.length, 2);
+  assert.equal(cases[0].script, 'exact-name @id:lamp = Lit');
+  assert.match(cases[1].migrationGap, /Missing action/);
+});
+
+test('independent numbered actions retain their own aliases and source lines through export', async () => {
+  const projects = ['North', 'South'];
+  const files = projects.flatMap((project) => [
+    selected(`Batch/${project}/Action0/Script.mts`, 'RunAction "Inspect"'),
+    selected(
+      `Batch/${project}/Action1/Script.mts`,
+      `SwfWindow("Panel").SwfButton("automationid:=${project}").CheckProperty "name", DataTable("State")`,
+    ),
+  ]);
+  const { cases } = await readUft(files.reverse(), new File(['State\nReady'], 'states.csv'), {
+    'Batch/North/Action1': ['Inspect'],
+    'Batch/South/Action1': ['Inspect'],
+  });
+  classify(cases);
+  const exported = planManifest('', cases).plans.flatMap((plan) => plan.sourceCases);
+  assert.equal(exported.length, 2);
+  for (const project of projects) {
+    const item = exported.find((entry) => entry.scenario === `exact-name @id:${project} = Ready`);
+    assert.deepEqual(item.sourceMap, [
+      `${project}/Action0/Script.mts:1 RunAction`,
+      `${project}/Action1/Script.mts:1 exact-name @id:${project} = Ready`,
+    ]);
+  }
+});
+
+test('UFT supports explicit selected-root shared paths and rejects ambiguous bindings', async () => {
+  const input = new File(['Caption\nLit'], 'synthetic.csv');
+  const shared = await readUft(
+    [
+      selected('Suite/Orchid/Action0/Script.mts', 'RunAction "Suite/Shared/Action2", oneIteration'),
+      selected(
+        'Suite/Shared/Action2/Script.mts',
+        'SwfWindow("Orchid").SwfButton("automationid:=lamp").CheckProperty "name", DataTable("Caption")',
+      ),
+    ],
+    input,
+  );
+  assert.equal(shared.cases[0].script, 'exact-name @id:lamp = Lit');
+  const ambiguous = await readUft(
+    [
+      selected('Suite/Orchid/Action0/Script.mts', 'RunAction "AuditPanel", oneIteration'),
+      selected('Suite/Orchid/AuditPanel/Script.mts', 'Window("D").WinButton("automationid:=a").Click'),
+      selected(
+        'Suite/Orchid/Action1/Script.mts',
+        'Window("D").WinButton("automationid:=b").CheckProperty "name", DataTable("Caption")',
+      ),
+    ],
+    input,
+    { 'Suite/Orchid/Action1': ['AuditPanel'] },
+  );
+  assert.match(ambiguous.cases[0].migrationGap, /Ambiguous reviewed action alias/);
+});
+
+test('UFT blocks cross-project paths, including folders with shared in the name', async () => {
+  const { cases } = await readUft(
+    [
+      selected('Suite/A/Action0/Script.mts', 'RunAction "Suite/B/Shared/Action1"'),
+      selected('Suite/B/Action0/Script.mts', 'RunAction "AuditPanel"'),
+      selected(
+        'Suite/B/Shared/Action1/Script.mts',
+        'SwfWindow("D").SwfButton("automationid:=lamp").CheckProperty "name", DataTable("Caption")',
+      ),
+    ],
+    new File(['Caption\nLit'], 'values.csv'),
+    { 'Suite/B/Shared/Action1': ['AuditPanel'] },
+  );
+  assert.match(cases[0].migrationGap, /A\/Action0\/Script.mts:1 .*Missing action/);
+  assert.equal(cases[1].script, 'exact-name @id:lamp = Lit');
+});
+
+test('UFT differentiates absent checkpoints from checkpoints blocked by a dependency', async () => {
+  const missing = await readUft([action('Action0', 'Window("D").WinButton("automationid:=lamp").Click')]);
+  assert.match(missing.cases[0].migrationGap, /Missing final exact checkpoint/);
+  const unreachable = await readUft([action('Action0', 'RunAction "Missing", oneIteration')]);
+  assert.match(unreachable.cases[0].migrationGap, /Final checkpoint unknown/);
+  const blocked = await readUft(
+    [
+      action(
+        'Action0',
+        'RunAction "Missing", oneIteration\nSwfWindow("D").SwfButton("automationid:=lamp").CheckProperty "name", DataTable("Caption")',
+      ),
+    ],
+    new File(['Caption\nLit'], 'values.csv'),
+  );
+  assert.match(blocked.cases[0].migrationGap, /Unreachable final exact checkpoint/);
+  assert.equal(blocked.cases[0].script, '');
+  const later = await readUft(
+    [
+      action(
+        'Action0',
+        'SwfWindow("Panel").SwfButton("automationid:=status").CheckProperty "name", DataTable("State")\nRunAction "Absent"',
+      ),
+    ],
+    new File(['State\nReady'], 'states.csv'),
+  );
+  assert.equal(later.cases[0].script, '');
+  assert.equal(later.cases[0].expected, 'exact-name @id:status = Ready');
+  assert.match(later.cases[0].migrationGap, /Action0\/Script.mts:2 .*Missing action/);
+  assert.match(later.cases[0].migrationGap, /Final checkpoint unknown/);
+  assert.doesNotMatch(later.cases[0].migrationGap, /Unreachable|Missing final/);
+  const unsupported = await readUft([
+    action('Action0', 'SwfWindow("D").SwfButton("automationid:=lamp").CheckProperty "enabled", "PRIVATE"'),
+  ]);
+  assert.match(unsupported.cases[0].migrationGap, /Unsupported statement/);
+  assert.match(unsupported.cases[0].migrationGap, /Missing final exact checkpoint/);
+  assert.doesNotMatch(unsupported.cases[0].migrationGap, /Unreachable/);
+  assert.doesNotMatch(JSON.stringify(unsupported), /PRIVATE/);
+});
+
+for (const backend of ['uia3', 'uia2'])
+  test(
+    backend + ' distinguishes exact record from prefix and recovers without resubmitting',
+    { skip: process.platform === 'win32' },
+    async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), 'uft-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const agent = join(dir, 'mock.cjs');
+      await writeFile(
+        agent,
+        '#!/usr/bin/env node\n' +
+          'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{' +
+          'const {op,requestId,name,value}=JSON.parse(line); console.log(JSON.stringify({op,requestId,ok:true,backend:"' +
+          backend +
+          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
+        { mode: 0o700 },
+      );
+      const session = await openSession({ kind: 'windows', backend, agent, path: 'demo' });
+      try {
+        await session.step('exact-name @id:result = QA-123');
+        await assert.rejects(session.step('exact-name @id:result = QA-12'), /did not match/);
+        await session.step('exact-name @id:result = QA-123');
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+const panelCheck =
+  'SwfWindow("Panel").SwfButton("automationid:=lamp").CheckProperty "name", DataTable("State")';
+const states = new File(['State\nReady\nIdle'], 'states.csv');
+
+test('unreadable actions block only their callers and bad entry points stay isolated', async () => {
+  const invalid = Uint8Array.of(0xc3, 0x28);
+  const oversized = new Uint8Array(1024 * 1024 + 1);
+  const unused = selected('Pack/Green/Action9/Script.mts', invalid);
+  let reads = 0;
+  unused.arrayBuffer = async () => {
+    reads++;
+    return invalid.buffer;
+  };
+  const { cases } = await readUft(
+    [
+      selected('Pack/Red/Action0/Script.mts', 'RunAction "Inspect"\n' + panelCheck),
+      selected('Pack/Shared/Action2/Script.mts', invalid),
+      selected('Pack/Orange/Action0/Script.mts', 'RunAction "Action1"'),
+      selected('Pack/Orange/Action1/Script.mts', oversized),
+      selected('Pack/Blue/Action0/Script.mts', invalid),
+      selected('Pack/Green/Action0/Script.mts', panelCheck),
+      unused,
+      selected('Pack/Green/Unused/Script.mts', oversized),
+    ],
+    states,
+    { 'Pack/Shared/Action2': ['Inspect'] },
+  );
+  assert.equal(reads, 0);
+  assert.equal(cases.length, 8);
+  assert.match(
+    cases[0].migrationGap,
+    /Red\/Action0\/Script.mts:1 .*Shared\/Action2\/Script.mts:1 .*encoding/,
+  );
+  assert.match(cases[0].migrationGap, /Unreachable final/);
+  assert.match(cases[2].migrationGap, /Orange\/Action1\/Script.mts:1 .*exceeds 1 MB/);
+  assert.match(cases[4].migrationGap, /Blue\/Action0\/Script.mts:1 .*encoding/);
+  assert.ok(cases.slice(0, 6).every((item) => !item.script && item.migrationGap));
+  classify(cases);
+  assert.deepEqual(
+    planManifest('', cases).plans.flatMap((plan) => plan.sourceCases.map((item) => item.scenario)),
+    ['exact-name @id:lamp = Ready', 'exact-name @id:lamp = Idle'],
+  );
+});
+
+test('nested expansion limits stop only the affected workflow and reset for every row', async () => {
+  const padding = "' comment\n".repeat(26000);
+  const { cases } = await readUft(
+    [
+      action('Large/Action0', 'RunAction "Action1"\nRunAction "Action1"\n' + panelCheck),
+      action('Large/Action1', padding + panelCheck),
+      action('Small/Action0', padding + panelCheck),
+    ],
+    states,
+  );
+  assert.equal(cases.length, 4);
+  for (const item of cases.slice(0, 2)) {
+    assert.match(item.migrationGap, /Large\/Action1\/Script.mts:\d+ .*Workflow limit/);
+    assert.equal(item.script, '');
+    assert.equal(item.expected, '');
+    assert.equal(item.sourceMap, '');
+  }
+  assert.deepEqual(
+    cases.slice(2).map((item) => item.script),
+    ['exact-name @id:lamp = Ready', 'exact-name @id:lamp = Idle'],
+  );
+});
+
+test('a shared alias resolves independently of local conflicts and cycles', async () => {
+  const { cases } = await readUft(
+    [
+      action('East/Action0', 'RunAction "Inspect"'),
+      action('West/Action0', 'RunAction "Inspect"'),
+      action('West/Action1', panelCheck),
+      action('Central/Action0', 'RunAction "Start"'),
+      action('Central/Action1', 'RunAction "Finish"'),
+      action('Central/Action2', 'RunAction "Start"'),
+      action('Shared/Action3', panelCheck),
+    ],
+    new File(['State\nReady'], 'state.csv'),
+    {
+      'Demo/Shared/Action3': ['Inspect'],
+      'Demo/West/Action1': ['Inspect'],
+      'Demo/Central/Action1': ['Start'],
+      'Demo/Central/Action2': ['Finish'],
+    },
+  );
+  assert.equal(cases[0].script, 'exact-name @id:lamp = Ready');
+  assert.match(cases[0].sourceMap, /Shared\/Action3\/Script.mts:1 exact-name/);
+  assert.match(cases[1].migrationGap, /West\/Action0\/Script.mts:1 .*Ambiguous/);
+  assert.match(cases[2].migrationGap, /Central\/Action2\/Script.mts:1 .*Recursive/);
+  assert.ok(cases.slice(1).every((item) => !item.script));
+});
+
+test('batch work and output limits preserve smaller independent workflows', async () => {
+  const input = new File(['State\n' + Array(20).fill('Ready').join('\n')], 'states.csv');
+  const large = action('Work/Action0', "' comment\n".repeat(4500) + panelCheck);
+  const verbose = action(
+    'Verbose/Action0',
+    'Window("Panel").WinButton("automationid:=light").Click\n'.repeat(750) + panelCheck,
+  );
+  const small = action('Small/Action0', panelCheck);
+  const { cases } = await readUft([large, verbose, small], input);
+  assert.equal(cases.length, 60);
+  assert.match(cases[0].migrationGap, /Workflow limit/);
+  assert.match(cases[20].migrationGap, /output limit/);
+  assert.ok(cases.slice(40).every((item) => item.script === 'exact-name @id:lamp = Ready'));
+  assert.ok(saveQueue(cases).length < 4000000);
+  await assert.rejects(
+    readUft(
+      Array.from({ length: 51 }, (_, i) => action('Test' + i + '/Action0', panelCheck)),
+      input,
+    ),
+    /1,000 scenarios/,
+  );
+});
+
+test('missing reviewed targets block only callers and retain source lines', async () => {
+  const { cases, warnings } = await readUft(
+    [
+      selected('Batch/North/Action0/Script.mts', '\nRunAction "Inspect"'),
+      selected('Batch/South/Action0/Script.mts', 'RunAction "Inspect"'),
+      selected('Batch/South/Action1/Script.mts', panelCheck),
+    ],
+    new File(['State\nReady'], 'values.csv'),
+    { 'Batch/North/Action1': ['Inspect'], 'Batch/South/Action1': ['Inspect'] },
+  );
+  assert.match(warnings[0], /missing action/);
+  assert.match(cases[0].migrationGap, /North\/Action0\/Script.mts:2 .*Missing action/);
+  assert.equal(cases[1].script, 'exact-name @id:lamp = Ready');
+});
+
+test('unscoped missing targets never fall back to a matching folder', async () => {
+  const { cases } = await readUft(
+    [
+      action('Action0', 'RunAction "Inspect"'),
+      action('Inspect', panelCheck),
+      action('Other/Action0', panelCheck),
+    ],
+    new File(['State\nReady'], 'values.csv'),
+    { 'Previous/Action1': ['Inspect'] },
+  );
+  assert.equal(cases[0].script, '');
+  assert.match(cases[0].migrationGap, /Action0\/Script.mts:1 .*Ambiguous/);
+  assert.equal(cases[1].script, 'exact-name @id:lamp = Ready');
+});
+
+test('top-level and nested projects can both call a shared reviewed action', async () => {
+  const { cases } = await readUft(
+    [
+      action('Action0', 'RunAction "Inspect"'),
+      action('Shared/Action1', panelCheck),
+      action('Other/Action0', 'RunAction "Inspect"'),
+    ],
+    new File(['State\nReady'], 'values.csv'),
+    { 'Demo/Shared/Action1': ['Inspect'] },
+  );
+  assert.deepEqual(
+    cases.map((c) => c.script),
+    Array(2).fill('exact-name @id:lamp = Ready'),
+  );
+});
+
+test('nested shared actions never resolve through the calling project', async () => {
+  const input = new File(['State\nReady'], 'states.csv');
+  const files = [
+    action('A/Action0', 'RunAction "Shared/Start"'),
+    action('A/Action1', panelCheck),
+    action('Shared/Start', 'RunAction "Action1"'),
+  ];
+  const blocked = await readUft(files, input);
+  assert.match(blocked.cases[0].migrationGap, /Shared\/Start\/Script.mts:1 .*Missing action/);
+  const valid = await readUft([...files, action('Shared/Action1', panelCheck)], input);
+  assert.equal(valid.cases[0].script, 'exact-name @id:lamp = Ready');
+  assert.match(valid.cases[0].sourceMap, /Shared\/Action1\/Script.mts/);
+});

@@ -131,6 +131,14 @@ async function check(backend, mode) {
       await expectView(session, 'Matched QA123');
       return;
     }
+    if (mode === 'checkpoint') {
+      await session.step('exact-name @id:Status = QA-123');
+      await assert.rejects(session.step('exact-name @id:Status = QA-12'), /did not match/);
+      // A rejected prefix check leaves the session usable.  The retry must
+      // independently re-read the control and confirm the exact value.
+      await session.step('exact-name @id:Status = QA-123');
+      return;
+    }
     if (mode === 'replaced' || mode === 'extra') {
       await session.step('click @id:Primary');
       await assert.rejects(
@@ -246,6 +254,7 @@ try {
           'missing-owner',
           'duplicate-owner',
           'uppercase',
+          'checkpoint',
           'replaced',
           'extra',
         ]) {

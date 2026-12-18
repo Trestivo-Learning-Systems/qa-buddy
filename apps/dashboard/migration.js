@@ -1,5 +1,17 @@
 const $ = (id) => document.getElementById(id);
 
+function parseAliases(text) {
+  const aliases = Object.create(null);
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (!line.trim()) continue;
+    const pair = line.split('=').map((part) => part.trim());
+    if (pair.length !== 2 || !pair[0] || pair[0].length>120 || /["\x00-\x1f]/.test(pair[0]) || !pair[1])
+      throw Error('Alias line ' + (index + 1) + ' must use name = folder path.');
+    (aliases[pair[1]] ??= []).push(pair[0]);
+  }
+  return aliases;
+}
+
 export function mountMigration({ esc, apply, existing }) {
   const dialog = $('migration');
   const notice = $('migrationNotice');
@@ -174,6 +186,8 @@ export function mountMigration({ esc, apply, existing }) {
     const files = [...event.target.files];
     event.target.value = '';
     if (!files.length) return;
+    const aliases = folder ? $('uftAliases').value : '';
+    if (folder) $('uftAliases').value = '';
     tools ??= await import('./migration-cases.js');
     if (!folder && files.length > 20) {
       notice.textContent = 'Choose up to 20 files at once.';
@@ -187,7 +201,7 @@ export function mountMigration({ esc, apply, existing }) {
         notice.textContent = 'Reading ' + file.name + '…';
         try {
           const result = folder
-            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0])
+            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0], parseAliases(aliases))
             : /\.json$/i.test(file.name)
             ? { cases: await tools.restoreQueue(file), warnings: [] }
             : await tools.readCases(file);
