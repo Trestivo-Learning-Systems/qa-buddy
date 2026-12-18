@@ -2,7 +2,7 @@
 
 Choose **Report an issue** from Results. Describe how to reproduce the issue, what you expected and what happened. Leaving Desktop ends the supervised session. Its last available preview can be selected on the issue form. Alternatively select one saved QA Buddy PNG up to 1 MB. Review the image before sending. Only synthetic data belongs here. Exclude passwords, credentials, patient records and personal data.
 
-The dashboard sends the title, notes, version, an optional PNG, a random issue ID and an opaque reporter key to JCA. The key is scoped to the installation, project, signed-in account and browser profile. Clearing site storage or switching profiles breaks that association. No raw account name, email address, runner credentials, browser storage or other run history is added by the reporter.
+The dashboard sends the title, notes, version, an optional PNG, a random issue ID and an opaque reporter key to JCA. JCA uses Codex to review your notes and any attached screenshot. The key is scoped to the installation, project, signed-in account and browser profile. Clearing site storage or switching profiles breaks that association. No raw account name, email address, runner credentials, browser storage or other run history is added by the reporter.
 
 While open, the dashboard checks at startup and every five minutes. Opening the form and submitting a report also refresh status. A build notice links to the GitHub prerelease for that report. Installation is manual. No update is downloaded or applied in the background.
 

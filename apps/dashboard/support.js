@@ -83,7 +83,7 @@ function reportList(reports) {
 
 function display(root, state) {
   const reports = Array.isArray(state.reports) ? state.reports : [];
-  root.innerHTML = `<div class="support-head"><div><h1>Report an issue</h1><p>Send your notes to JCA. This browser checks for a new build every five minutes while QA Buddy is open. Updates are installed manually. A current supervised capture is attached only after you review and opt in.</p></div></div>
+  root.innerHTML = `<div class="support-head"><div><h1>Report an issue</h1><p>Your notes and any screenshot you choose to attach go to JCA for review with Codex. Use synthetic data only. This browser checks for a new build every five minutes while QA Buddy is open. Updates are installed manually. A current supervised capture is attached only after you review and opt in.</p></div></div>
     <form id="supportForm" class="support-form">
       <label>What happened?<input name="title" maxlength="160" required placeholder="Short issue title" /></label>
       <label>Details<textarea name="description" rows="6" maxlength="6000" required placeholder="Steps, expected result, actual result and any synthetic reference."></textarea></label>

@@ -37,6 +37,14 @@ test('reviewed supervised capture is frozen and issue updates retain form state'
     document.body.replaceChildren(root);
     await renderSupport(root, { capture: () => 'data:image/png;base64,iVBORw0KGgo=' });
   });
+  const heading = page.locator('.support-head');
+  assert.equal(await heading.isVisible(), true);
+  const notice = await heading.innerText();
+  assert.match(notice, /Your notes and any screenshot you choose to attach go to JCA for review with Codex/);
+  assert.match(notice, /Use synthetic data only/);
+  assert.match(notice, /every five minutes/);
+  assert.match(notice, /Updates are installed manually/);
+  assert.equal(await page.isChecked('[name=capture]'), false);
   await page.check('[name=capture]');
   assert.equal(await page.locator('.support-preview').isVisible(), true);
   assert.match(await page.locator('.support-preview').getAttribute('src'), /^data:image\/png/);
