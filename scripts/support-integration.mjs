@@ -1,6 +1,6 @@
 // Synthetic end-to-end contract check. It never calls JCA, GitHub, or a runner.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,7 +40,7 @@ const service = supportService(
   {
     QA_BUDDY_SUPPORT_URL: 'https://support.example.test/api/qa-buddy',
     QA_BUDDY_SUPPORT_TOKEN: clientToken,
-    PACK_AUTH_STATE_KEY: 'state-' + 'c'.repeat(32),
+    PACK_AUTH_STATE_KEY: randomUUID(),
     QA_BUDDY_VERSION: '0.2.0-beta.4',
   },
   clientFetch,

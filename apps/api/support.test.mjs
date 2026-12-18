@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { supportService } from './support.mjs';
@@ -5,7 +6,7 @@ import { supportService } from './support.mjs';
 const env = {
   QA_BUDDY_SUPPORT_URL: 'https://support.example.test/api/qa-buddy',
   QA_BUDDY_SUPPORT_TOKEN: 'x'.repeat(24),
-  PACK_AUTH_STATE_KEY: 'a'.repeat(24),
+  PACK_AUTH_STATE_KEY: randomUUID(),
   QA_BUDDY_VERSION: '1.2.3',
 };
 const member = { name: 'person', role: 'tester' };
