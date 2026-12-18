@@ -63,6 +63,72 @@ async function readScript(action) {
   return action.script;
 }
 
+// Descriptors are data. Only look up selected Script.mts files owned by this project.
+async function readDescriptor(file, project, root, actions, owner, addAlias) {
+  const source = file.webkitRelativePath.split('/').slice(1).join('/');
+  if (file.size > 1024 * 1024) return source + ' — descriptor exceeds 1 MB';
+  let text;
+  try {
+    text = await decode(file);
+  } catch {
+    return source + ' — invalid descriptor encoding';
+  }
+  let active = false;
+  for (const [i, raw] of text.split('\n').entries()) {
+    const line = raw.trim();
+    if (!line || /^[;#]/.test(line)) continue;
+    const at = source + ':' + (i + 1);
+    if (line.length > 4096) return at + ' — descriptor line too long';
+    const section = /^\[([^\]]+)\]\s*(?:[;#].*)?$/.exec(line);
+    const eq = line.indexOf('=');
+    if (section) {
+      // A numbered comment can also look like a bracketed alias. Never
+      // treat the following section as actions or fall back to a folder.
+      if (active && eq >= 0) {
+        const label = section[1].trim();
+        for (const alias of new Set([label, '[' + label + ']', line.slice(0, eq).trim()])) {
+          if (alias && !/["\x00-\x1f]/.test(alias))
+            addAlias(project, alias, null, at, 'Blocked ambiguous .usr section or alias');
+        }
+      }
+      active = section[1].trim().toLowerCase() === 'actions';
+      continue;
+    }
+    if (!active) continue;
+    if (eq < 1) {
+      if (line.startsWith('[')) active = false;
+      continue;
+    }
+    const name = line.slice(0, eq).trim();
+    if (!name || /["\x00-\x1f]/.test(name)) return at + ' — invalid .usr action name';
+    const path = line
+      .slice(eq + 1)
+      .trim()
+      .replace(/^"([^"]+)"$/, '$1')
+      .replaceAll('\\', '/')
+      .replace(/^\.\//, '');
+    const parts = path.split('/');
+    const valid =
+      parts.length >= 2 &&
+      parts.pop().toLowerCase() === 'script.mts' &&
+      parts.every(
+        (part) =>
+          part && part.trim() === part && !/[:\x00-\x1f"]/.test(part) && part !== '.' && part !== '..',
+      );
+    const key = (project ? project + '/' : '') + parts.join('/').toLowerCase();
+    const problem = !valid
+      ? 'Invalid or unsafe .usr action path'
+      : owner(key) !== root
+        ? 'Out-of-project .usr action target'
+        : !actions.has(key)
+          ? 'Missing .usr action target'
+          : null;
+    const bracket = /^\[([^\]]+)\]$/.exec(name);
+    for (const alias of new Set([name, bracket?.[1].trim()].filter(Boolean)))
+      addAlias(project, alias, problem ? null : key, at + ' automatic alias', problem);
+  }
+}
+
 function projectFor(root) {
   return root.key === 'action0' ? '' : root.key.slice(0, -'/action0'.length);
 }
@@ -120,13 +186,18 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
   const shared = (key) => !owner(key) && key.startsWith('shared/');
   const aliases = new Map(roots.map((root) => [projectFor(root), new Map()]));
   const sharedAliases = new Map();
-  const addAlias = (project, alias, key) => {
+  const provenance = new Map();
+  const descriptorErrors = new Map();
+  const addAlias = (project, alias, key, source = 'reviewed alias', problem) => {
     if (typeof alias !== 'string' || !alias || alias.length > 4096 || /["\x00-\x1f]/.test(alias))
       throw Error('Invalid action alias.');
     const names = project == null ? sharedAliases : aliases.get(project);
     const normalized = alias.replaceAll('\\', '/').toLowerCase();
     if (!names.has(normalized)) names.set(normalized, new Set());
-    names.get(normalized).add(key);
+    const targets = names.get(normalized);
+    targets.add(key);
+    if (!provenance.has(targets)) provenance.set(targets, []);
+    provenance.get(targets).push({ source, problem });
   };
   const metadataNames = new Map();
   for (const [key, file] of assets) {
@@ -152,7 +223,15 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
   for (const [key, names] of metadataNames) {
     const root = owner(key);
     const project = root ? projectFor(root) : null;
-    for (const name of names) addAlias(project, name, key);
+    for (const name of names) addAlias(project, name, key, 'ActionInfo metadata');
+  }
+  for (const [path, file] of assets) {
+    if (!path.endsWith('.usr')) continue;
+    const project = path.split('/').slice(0, -1).join('/');
+    const root = projects.get(project);
+    if (!root) continue;
+    const error = await readDescriptor(file, project, root, actions, owner, addAlias);
+    if (error) descriptorErrors.set(root, error);
   }
   const warnings = [];
   const selectedFolder = files[0].webkitRelativePath.split('/')[0].toLowerCase() + '/';
@@ -263,8 +342,25 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
             const child = call[1].replaceAll('\\', '/').toLowerCase();
             record(trace, at + ' RunAction');
             const arg = call[2] && data(call[2]);
-            const candidates = new Set(scope ? aliases.get(project)?.get(child) : []);
-            for (const key of sharedAliases.get(child) ?? []) candidates.add(key);
+            const local = scope ? aliases.get(project)?.get(child) : null;
+            const common = sharedAliases.get(child);
+            const candidates = new Set(local);
+            for (const key of common ?? []) candidates.add(key);
+            let issue;
+            const sources = [];
+            for (const set of [local, common]) {
+              for (const { source, problem } of provenance.get(set) ?? []) {
+                sources.push(source);
+                record(trace, at + ' mapped via ' + source);
+                if (problem) issue = problem + ' at ' + source;
+                if (output > outputShare) break;
+              }
+            }
+            if (issue) {
+              dependencyBlocked = true;
+              gap(issue);
+              continue;
+            }
             const relative = project ? project + '/' + child : child;
             for (const key of [relative, selectedActions.get(child), child]) {
               if (key && actions.has(key) && visible(key)) candidates.add(key);
@@ -273,7 +369,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
             const declared = metadataNames.get(target);
             if (candidates.size > 1 || (declared?.size > 1 && declared.has(child))) {
               dependencyBlocked = true;
-              gap('Ambiguous reviewed action alias or conflicting action metadata');
+              gap('Ambiguous reviewed action alias or conflicting action metadata. ' + sources.join(', '));
             } else if (!target) {
               dependencyBlocked = true;
               gap('Missing action or unresolved action alias');
@@ -365,7 +461,10 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
         }
         active.delete(key);
       }
-      await visit(root.key);
+      if (descriptorErrors.has(root)) {
+        dependencyBlocked = true;
+        record(gaps, descriptorErrors.get(root));
+      } else await visit(root.key);
       if (blockedCheckpoint) gaps.push(root.path + ' — Unreachable final exact checkpoint');
       else if (dependencyBlocked)
         gaps.push(root.path + ' — Final checkpoint unknown until action dependencies are resolved');

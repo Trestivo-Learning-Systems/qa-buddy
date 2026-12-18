@@ -99,6 +99,7 @@ test('independent numbered actions retain their own aliases and source lines thr
     const item = exported.find((entry) => entry.scenario === `exact-name @id:${project} = Ready`);
     assert.deepEqual(item.sourceMap, [
       `${project}/Action0/Script.mts:1 RunAction`,
+      `${project}/Action0/Script.mts:1 mapped via reviewed alias`,
       `${project}/Action1/Script.mts:1 exact-name @id:${project} = Ready`,
     ]);
   }
