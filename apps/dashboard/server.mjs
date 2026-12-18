@@ -117,6 +117,8 @@ async function serve(req, res) {
         '/style.css',
         '/reports.js',
         '/reports.css',
+        '/support.js',
+        '/support.css',
         '/run.js',
         '/run.css',
         '/exports.js',

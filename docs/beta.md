@@ -1,4 +1,6 @@
-# Self-hosted beta · 0.2.0-beta.4
+# Self-hosted beta · 0.2.0-beta.5
+
+[Report an issue and track a build](support.md) from the dashboard. Screenshots are optional. Updates remain manual.
 
 QA Buddy defaults to one local owner and one active campaign at a time. [Team roles and parallel runners](learning.md#shared-knowledge-and-optional-management) are optional. Keep standalone services on loopback. Follow the [team server guide](central.md) for an HTTPS dashboard with separate project libraries and permissions. Use separate [test identities](authentication.md) for the applications you test.
 

@@ -909,6 +909,7 @@ async function render() {
     'connections',
     'desktop',
     'reports',
+    'support',
     'runs',
     'detail',
     'result',
@@ -919,7 +920,7 @@ async function render() {
   document.querySelectorAll('main > section').forEach((section) => (section.hidden = section.id !== view));
   navigate(view);
   try {
-    if (view === 'reports' || view === 'result') {
+    if (view === 'reports' || view === 'support' || view === 'result') {
       const root = $('#' + view);
       root.replaceChildren();
       root.setAttribute('aria-busy', 'true');
@@ -927,6 +928,10 @@ async function render() {
         if (view === 'reports') {
           const { renderReports } = await import('./reports.js');
           if (request === version) await renderReports(root);
+        } else if (view === 'support') {
+          const { renderSupport } = await import('./support.js');
+          if (request === version)
+            await renderSupport(root, { capture: () => issueCapture });
         } else {
           const [{ renderRun }, data] = await Promise.all([
             import('./run.js'),
@@ -1985,7 +1990,15 @@ document.addEventListener('click', async (event) => {
     }
   }
 });
-window.onhashchange = () => {
+let issueCapture = '';
+window.onhashchange = (event) => {
+  // Leaving the desktop stops the recorder and removes its preview.
+  issueCapture = location.hash === '#support' && new URL(event.oldURL || location.href).hash === '#desktop'
+    ? $('#desktopPreview')?.src || '' : '';
+  if (location.hash !== '#support') {
+    $('#support')._supportAbort?.abort();
+    $('#support').replaceChildren();
+  }
   if (connectionPane && connectionPane !== 'applications') {
     const previous = $('#' + connectionPane);
     previous.hidden = true;
@@ -2003,3 +2016,8 @@ window.onhashchange = () => {
   render();
 };
 render();
+void import('./support.js').then(({ startSupportPolling }) =>
+  startSupportPolling(() => {
+    $('#supportReady').hidden = false;
+  }),
+);

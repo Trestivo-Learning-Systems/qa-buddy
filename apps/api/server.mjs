@@ -21,6 +21,7 @@ import { coveragePreview } from './planner.mjs';
 import { approveVisual, readVisual, ensureVisualTable } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
+import { supportService } from './support.mjs';
 const worker = process.env.QA_WORKER_SECRET;
 if (worker) {
   process.once('disconnect', () => process.exit(0));
@@ -46,6 +47,7 @@ const account = team || worker ? null : await localAccount(db, PORT);
 const MAX_BODY = 50 * 1024 * 1024;
 
 const issues = issueChannels();
+const support = supportService();
 
 function json(res, status, body) {
   res.writeHead(status, {
@@ -163,6 +165,18 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/api/knowledge/get' && req.method === 'GET')
       return json(res, 200, await getKnowledge({ target: url.searchParams.get('target') }));
+    if (path === '/api/support') {
+      const device = url.searchParams.get('device');
+      requireValid(!device || /^[a-f0-9-]{36}$/i.test(device), 'Invalid reporting device.');
+      const reporter = { ...member, device };
+      if (req.method === 'GET') return json(res, 200, await support.get(reporter));
+      requireValid(req.method === 'POST', 'Use GET or POST for issue reporting.', 405);
+      requireValid(req.headers['content-type']?.split(';')[0].trim() === 'application/json', 'Send JSON.', 415);
+      const input = await body(req, 2 * 1024 * 1024);
+      requireValid(input && typeof input === 'object' && !Array.isArray(input), 'Send a JSON object.');
+      authorize(member, req.method, path, input);
+      return json(res, 201, await support.create(reporter, input));
+    }
     if (path === '/api/library' && req.method === 'GET') return json(res, 200, await listTests());
     const actions = new Map([
       ['/api/research', (v) => projectLearning(v,member)],

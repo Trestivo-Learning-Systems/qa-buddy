@@ -1,6 +1,6 @@
 {
   "name": "jca-qa-buddy",
-  "version": "0.2.0-beta.4",
+  "version": "0.2.0-beta.5",
   "private": true,
   "author": "Trestivo Learning Systems LLC d/b/a James Cloud Advisory",
   "license": "MIT",
@@ -46,6 +46,7 @@
     "setup:check": "node scripts/install-local.mjs --check",
     "setup:guided": "node scripts/install-local.mjs",
     "recover:owner": "node --env-file-if-exists=.env scripts/recover-owner.mjs",
+    "support:review": "node --env-file-if-exists=data/support-review.env scripts/support/worker.mjs",
     "update:stage": "node scripts/stage-update.mjs",
     "start:local": "node scripts/launch-local.mjs --guided",
     "stop:local": "node scripts/launch-local.mjs --stop",

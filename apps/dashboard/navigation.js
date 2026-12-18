@@ -6,6 +6,7 @@ const icons = {
   library: 'M4 4h6v16H4z M13 5l5-1 3 15-5 1z M4 8h6',
   desktop: 'M3 4h18v13H3z M12 17v4 M8 21h8',
   intelligence: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14',
+  support: 'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2z M12 7v4 M12 14v.1',
   reports: 'M4 3v17h17 M9 15v-4 M14 15V5 M19 15V8',
   runs: 'M3 5v5h5 M4 9a9 9 0 1 1 1 9 M12 7v6l4 2',
   connections: 'M9 15l6-6 M10 6l2-2a5 5 0 0 1 8 8l-2 2 M14 18l-2 2a5 5 0 0 1-8-8l2-2',

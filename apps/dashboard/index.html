@@ -6,6 +6,7 @@
   <title>JCA QA Buddy · Campaign journal</title>
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/reports.css" />
+  <link rel="stylesheet" href="/support.css" />
   <link rel="stylesheet" href="/run.css" />
   <link rel="stylesheet" href="/beta.css" />
   <link rel="stylesheet" href="/knowledge.css" />
@@ -37,6 +38,7 @@
         <a href="#intelligence" class="extra">Knowledge</a>
         <span>Results</span>
         <a href="#reports">Reports</a>
+        <a href="#support">Report an issue</a>
         <a href="#runs" class="extra">Run history</a>
         <span>Setup</span>
         <a href="#connections" class="extra">Connections</a>
@@ -44,6 +46,7 @@
       </nav>
       <button id="help" aria-haspopup="dialog" aria-keyshortcuts="?">Guide <kbd>?</kbd></button>
       <button class="light" id="signOut" hidden>Sign out</button>
+      <a id="supportReady" href="#support" role="status" hidden>New build ready for a reported issue</a>
       <span id="health">Connecting…</span>
     </div>
   </header>
@@ -135,6 +138,7 @@
       <div id="campaigns"></div>
     </section>
     <section id="reports" hidden></section>
+    <section id="support" hidden></section>
     <section id="runs" hidden>
       <div class="row">
         <h1>Run history</h1>
