@@ -125,6 +125,7 @@ export async function advanceTask({
   reply,
   interactive = false,
 }) {
+  requireValid(!task.pendingOutcome, 'Outcome unknown. Inspect before starting another task.');
   const pinned = kind === 'windows';
   const snapshot = await driver.snapshot(pinned);
   const screen = screenOf(snapshot, kind);
@@ -352,6 +353,9 @@ export async function advanceTask({
       return { ...finish('approval', advice.answer), approval: decision.id, label };
     }
   }
+  // A transport error or a lost window after dispatch cannot prove a click failed.
+  if (pinned && decision.action === 'click')
+    task.pendingOutcome = { destination: task.destination, expected: task.expected };
   try {
     await driver.step(decision.step, pinned ? { taskStamp: snapshot.taskStamp, receipt: decision.id } : undefined);
   } catch (error) {
@@ -374,5 +378,17 @@ export async function advanceTask({
     task.used.add(decision.field);
   }
   observe(after, decision.step);
+  delete task.pendingOutcome;
   return finish('running', decision.label);
+}
+
+
+// Evidence for the operator only. A visible reference is not a persistence receipt.
+export function inspectOutcome(snapshot, outcome) {
+  if (!snapshot.windowToken || snapshot.truncated || snapshot.partial)
+    return 'Incomplete window evidence. Choose the result window again or verify independently.';
+  const unique = (name) => snapshot.controls.filter((c) => c.name === name).length === 1;
+  return unique(outcome.destination) && unique(outcome.expected)
+    ? 'Destination and expected reference both visible. Verify persistence before starting another task.'
+    : 'Result unconfirmed. Choose another owned window or verify independently. Do not resubmit.';
 }

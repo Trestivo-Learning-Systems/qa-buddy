@@ -48,3 +48,15 @@ Check(IdentityCheck.Observation(1, true, false) == "observed");
 Check(IdentityCheck.Observation(1, false, false) == "unknown");
 Check(IdentityCheck.Observation(2, true, false) == "unknown");
 Console.WriteLine("Passed identity evidence, owner links, visibility, observation, ambiguity, expiry and slow checks.");
+
+var us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+var gb = System.Globalization.CultureInfo.GetCultureInfo("en-GB");
+Check(DateReceipt.Canonical("04/17/1988", us, false) == "1988-04-17");
+Check(DateReceipt.Canonical("4/17/1988", us, false) == "1988-04-17");
+Check(DateReceipt.Canonical("17/04/1988", gb, false) == "1988-04-17");
+Check(DateReceipt.Canonical("1988-04-17", gb, false) == "1988-04-17");
+Check(DateReceipt.Canonical("4/17/1988 12:00:00 AM", us, true) == "1988-04-17");
+Check(DateReceipt.Canonical("4/18/1988", us, true) != "1988-04-17");
+foreach (var invalid in new[] { null, "", "2/29/2025", "4/17/88", "4/17/1988 12:00:01 AM", "1988-04-17Z", "17/04/1988", "123" })
+    Check(DateReceipt.Canonical(invalid, us, true) == null);
+Check(DateReceipt.Canonical("4/17/1988 12:00:00 AM", us, false) == null);

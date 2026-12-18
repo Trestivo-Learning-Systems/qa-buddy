@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { openSession } from '../runner/engine.mjs';
-import { beginTask, advanceTask } from './goal-task.mjs';
+import { beginTask, advanceTask, inspectOutcome } from './goal-task.mjs';
 import { exploreGoal, sessionMap } from './navigation.mjs';
 
 async function web(t, html) {
@@ -371,4 +371,26 @@ test('Windows fill mismatches pause locally and a later change invalidates appro
   assert.equal(task.pending, null);
   assert.equal(steps.length, 1);
   assert.equal(images, 1);
+});
+
+test('unconfirmed Windows clicks require fresh read-only evidence and never replay', async () => {
+  const task = beginTask({ sandbox:true, goal:'Save', data:'City = Demo', destination:'Locations', expected:'QA-1' });
+  const view = {backend:'uia3', windowToken:'1', windowIdentity:'form', taskStamp:'a'.repeat(64),
+    controls:[{name:'Save',role:'button',selector:'@id:save',enabled:true,directTarget:true,automationId:'save'}]};
+  let calls=0;
+  const args={task,steps:[],kind:'windows',observe(){},driver:{
+    snapshot:async()=>view,screenshot:async()=>Buffer.from('test'),
+    step:async()=>{calls++; throw Error('Outcome unknown');}},
+    interpret:async()=>({action:'click',selector:'@id:save',answer:'Review save'})};
+  const proposal=await advanceTask(args);
+  assert.equal(proposal.status,'approval');
+  await assert.rejects(advanceTask({...args,approval:proposal.approval}),/Outcome unknown/);
+  assert.ok(task.pendingOutcome);
+  await assert.rejects(advanceTask({...args,approval:proposal.approval}), /Outcome unknown/);
+  const after={windowToken:'2',controls:[{name:'Locations'},{name:'QA-10'}]};
+  assert.match(inspectOutcome(after,task.pendingOutcome),/unconfirmed/);
+  after.controls[1].name='QA-1';
+  assert.match(inspectOutcome(after,task.pendingOutcome),/both visible/);
+  assert.match(inspectOutcome({...after,truncated:true},task.pendingOutcome),/Incomplete/);
+  assert.equal(calls,1);
 });

@@ -1,7 +1,7 @@
 import {videoPolicy,keepVideo} from './video-policy.mjs';
 import { outbound, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { loadOutcomes } from './outcomes.mjs';
-import { beginTask, advanceTask } from './goal-task.mjs';
+import { beginTask, advanceTask, inspectOutcome } from './goal-task.mjs';
 import { interpretScreen } from './screen-advice.mjs';
 import { windowsDecision, sessionMap, exploreGoal, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
@@ -625,6 +625,9 @@ export async function record(action, input, actor) {
     if (action !== 'navigate' || !input.task) recording.task = null;
     clearTimeout(timer);
     const { driver, target, id, steps } = recording;
+    if (recording.pendingOutcome)
+      requireValid(['windows', 'selectWindow', 'stop'].includes(action),
+        'Outcome unknown. Choose a window for read-only verification or stop.');
     if (action === 'windows') {
       requireValid(lookup(target).kind === 'windows' && driver.windows, 'Open a supervised Windows session first.');
       recording.paused = true;
@@ -732,6 +735,7 @@ export async function record(action, input, actor) {
         } else guidance = await navigateRoute(options);
       } catch (e) {
         if (recording.task) {
+          recording.pendingOutcome = recording.task.pendingOutcome;
           taskResult = { status: 'blocked', findings: recording.task.findings };
           recording.task = null;
         }
@@ -750,6 +754,21 @@ export async function record(action, input, actor) {
           console.error('Workflow save failed',error.code || error.name);
         }
       }
+    }
+    if (recording.pendingOutcome) {
+      recording.paused = true;
+      recording.preview = recording.map = null;
+      recording.text = '';
+      let text = 'Activation outcome unknown. Choose window for a read-only check. Do not repeat the action.';
+      if (action === 'selectWindow') {
+        try {
+          text = inspectOutcome(await driver.snapshot(true), recording.pendingOutcome);
+        } catch (error) {
+          if (error.authRequired) throw error;
+          text = 'Window changed. Choose window again for a read-only check.';
+        }
+      }
+      return { id, steps, paused: true, controls: [], image: null, text, taskResult, guidance, more: false };
     }
     if (action === 'step' && input.step !== 'snapshot') {
       const step = input.step;

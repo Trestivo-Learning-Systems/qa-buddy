@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../infra/windows/agent/DateReceipt.cs" Link="DateReceipt.cs" />
     <Compile Include="../../../infra/windows/agent/IdentityCheck.cs" Link="IdentityCheck.cs" />
   </ItemGroup>
 </Project>

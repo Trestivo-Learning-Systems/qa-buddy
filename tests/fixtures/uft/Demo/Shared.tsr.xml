@@ -1,0 +1,6 @@
+<ObjectRepository>
+<Object Name="Guest"><Description><Property Name="AutomationId"><Value>Guest</Value></Property></Description></Object>
+<Object Name="Query"><Description><Property Name="AutomationId"><Value>Query</Value></Property></Description></Object>
+<Object Name="Find"><Description><Property Name="AutomationId"><Value>Find</Value></Property></Description></Object>
+<Object Name="Record"><Description><Property Name="AutomationId"><Value>Record</Value></Property></Description></Object>
+</ObjectRepository>

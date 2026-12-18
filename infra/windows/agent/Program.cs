@@ -49,7 +49,7 @@ sealed class DesktopAgent : IDisposable
     private Candidate[] offered = [], selectedGroup = [], windowOffer = [];
     private Candidate? verifiedOwner;
     // Never return a field value or its hash. Only the receipt of a matching task fill leaves the agent.
-    private readonly Dictionary<(Candidate Window, string Selector), (string Digest, string Receipt)> fills = new();
+    private readonly Dictionary<(Candidate Window, string Selector), (string Digest, string? DateDigest, string Receipt)> fills = new();
     private bool sandboxMenus, blankForms, followedSearch;
     private string? expandedMenu;
     private string[] priorItems = [];
@@ -117,6 +117,12 @@ sealed class DesktopAgent : IDisposable
                     throw new Refusal("Refresh navigation choices.");
                 return Read(CheckPin(), true, command);
             case "lookup": return Lookup(command.Name);
+            case "exactName":
+                if (command.Name?.StartsWith("@id:", StringComparison.Ordinal) != true || string.IsNullOrWhiteSpace(command.Value))
+                    throw new Refusal("Expected an AutomationId and visible name.");
+                var equal = Unique(command.Name).Name == command.Value;
+                CheckPin();
+                return new(true, Matched: equal);
             case "contains":
                 if (string.IsNullOrWhiteSpace(command.Name)) throw new Refusal("Expected visible text.");
                 var match = Visible(Resolve(CheckPin())).Any(c => c.Name.Contains(command.Name, StringComparison.Ordinal));
@@ -152,7 +158,10 @@ sealed class DesktopAgent : IDisposable
                 var requested = upper ? command.Value.ToUpperInvariant() : command.Value;
                 value.SetValue(requested);
                 if (command.Op == "taskFill")
-                    fills[(target, command.Name!)] = (Hash(requested), command.Marker!);
+                {
+                    var date = DateReceipt.Canonical(requested, System.Globalization.CultureInfo.CurrentCulture, false);
+                    fills[(target, command.Name!)] = (Hash(requested), date == null ? null : Hash(date), command.Marker!);
+                }
                 if (command.Op == "activate-fill")
                 {
                     var actual = value.Value;
@@ -471,9 +480,15 @@ sealed class DesktopAgent : IDisposable
             {
                 try
                 {
-                    if (!c.Element.Properties.IsPassword.ValueOrDefault && c.Element.Patterns.Value.IsSupported &&
-                        Hash(c.Element.Patterns.Value.Pattern.Value.Value) == prior.Digest)
-                        receipt = prior.Receipt;
+                    if (!c.Element.Properties.IsPassword.ValueOrDefault && c.Element.Patterns.Value.IsSupported)
+                    {
+                        var actual = c.Element.Patterns.Value.Pattern.Value.Value;
+                        if (Hash(actual) == prior.Digest ||
+                            (prior.DateDigest != null &&
+                             DateReceipt.Canonical(actual, System.Globalization.CultureInfo.CurrentCulture, true) is string date &&
+                             Hash(date) == prior.DateDigest))
+                            receipt = prior.Receipt;
+                    }
                 }
                 catch (Exception) { /* Unreadable fields cannot confirm retention. */ }
             }

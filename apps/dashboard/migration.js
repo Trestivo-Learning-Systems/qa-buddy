@@ -92,6 +92,10 @@ export function mountMigration({ esc, apply, existing }) {
       <label>Proposed scenario<textarea id="caseEdit" rows="2" maxlength="12000" ${item.staged ? 'readonly' : ''}></textarea></label>
       <small>Separate steps with | and end with an assertion, e.g. click Add to cart | see $13.75</small>
       <button class="light" id="reviewCase">${item.staged ? 'Return to queue' : 'Confirm reviewed scenario'}</button>`;
+    if (item.sourceMap != null) {
+      $('caseEdit').readOnly = true;
+      if (!item.staged) $('reviewCase').remove();
+    }
     const edit = $('caseEdit');
     edit.oninput = () => {
       item.draft = edit.value;
@@ -108,6 +112,7 @@ export function mountMigration({ esc, apply, existing }) {
       count();
     };
     edit.value = item.draft ?? item.script;
+    if (!$('reviewCase')) return;
     $('reviewCase').onclick = () => {
       if (item.staged) item.staged = false;
       else {
@@ -164,23 +169,26 @@ export function mountMigration({ esc, apply, existing }) {
     render();
   };
 
-  picker.onchange = async () => {
-    const files = [...picker.files];
-    picker.value = '';
+  $('uftFolder').onchange = picker.onchange = async (event) => {
+    const folder = event.target === $('uftFolder');
+    const files = [...event.target.files];
+    event.target.value = '';
     if (!files.length) return;
     tools ??= await import('./migration-cases.js');
-    if (files.length > 20) {
+    if (!folder && files.length > 20) {
       notice.textContent = 'Choose up to 20 files at once.';
       return;
     }
     const messages = [];
-    busy = picker.disabled = $('clearMigration').disabled = true;
+    busy = $('uftFolder').disabled = picker.disabled = $('clearMigration').disabled = true;
     count();
     try {
-      for (const file of files) {
+      for (const file of folder ? [{name:'UFT project'}] : files) {
         notice.textContent = 'Reading ' + file.name + '…';
         try {
-          const result = /\.json$/i.test(file.name)
+          const result = folder
+            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0])
+            : /\.json$/i.test(file.name)
             ? { cases: await tools.restoreQueue(file), warnings: [] }
             : await tools.readCases(file);
           if (cases.length + result.cases.length > 1000)
@@ -196,7 +204,7 @@ export function mountMigration({ esc, apply, existing }) {
         }
       }
     } finally {
-      busy = picker.disabled = $('clearMigration').disabled = false;
+      busy = $('uftFolder').disabled = picker.disabled = $('clearMigration').disabled = false;
       notice.textContent = messages.join('\n');
       search.value = filter.value = '';
       render();
@@ -267,6 +275,7 @@ export function mountMigration({ esc, apply, existing }) {
   };
   $('clearMigration').onclick = () => {
     if (!confirm('Remove all cases from this queue? Existing campaign drafts will stay unchanged.')) return;
+    $('uftData').value = '';
     cases.length = 0;
     search.value = filter.value = notice.textContent = '';
     render();

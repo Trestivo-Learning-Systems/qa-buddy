@@ -192,10 +192,10 @@ export function classify(cases) {
     if (item.staged) seen.set(scenarioKey(item.script), item.source);
   }
   for (const item of cases) {
-    item.issue =
+    item.issue = item.migrationGap || (
       item.draft != null
         ? problem(item.draft) || 'Confirm your changes before adding this case.'
-        : problem(item.script) || (item.reviewed ? '' : item.note);
+        : problem(item.script) || (item.reviewed ? '' : item.note));
     const key = scenarioKey(item.script);
     const result = key.split('|').at(-1);
     item.related = '';
@@ -263,12 +263,14 @@ export function planManifest(existing, cases) {
         title: item.title || null,
         source: item.source,
         scenario: item.script,
+        ...(item.sourceMap ? {sourceMap:item.sourceMap.split('\n')} : {}),
       })),
     })),
   };
 }
 
 const savedKeys = [
+  'sourceMap', 'migrationGap',
   'source',
   'id',
   'title',

@@ -699,6 +699,14 @@ upload Evidence = sample.pdf | see Ready</pre
     <p>Review manual tests and add a batch to campaign setup. Files stay in this tab until you reload.
       Use synthetic data only.</p>
     <div class="migration-files">
+      <details>
+        <summary>Import a UFT Windows test folder (preview)</summary>
+        <p>Select an approved synthetic CSV first, then choose the folder containing Action0.
+        Each row becomes a scenario. Only use non-sensitive paths and control IDs.
+        Scenarios and source links are included in saved plans. Unsupported statements block the workflow.</p>
+        <label>Synthetic data<input id="uftData" type="file" accept=".csv" /></label>
+        <label>UFT project<input id="uftFolder" type="file" webkitdirectory multiple /></label>
+      </details>
       <label>Add documents<input type="file" multiple id="migrationFiles" accept=".txt,.md,.markdown,.csv,.tsv,.docx,.xlsx,.pdf,.json" /></label>
       <small>Word, Excel or searchable PDF up to 10 MB. CSV, TSV, TXT or Markdown up to 1 MB.
         You can also reopen a saved migration JSON file.</small>

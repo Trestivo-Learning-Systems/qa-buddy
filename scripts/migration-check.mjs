@@ -62,6 +62,12 @@ try {
   await page.setContent('<p>see Subtotal</p>');
   const pdf = file('cart.pdf', await page.pdf());
   await open();
+  await page.setInputFiles('#uftData', 'tests/fixtures/uft/synthetic.csv');
+  await page.setInputFiles('#uftFolder', 'tests/fixtures/uft/Demo');
+  await counts.filter({ hasText: '1 Ready' }).waitFor();
+  assert.equal(await page.inputValue('#caseEdit'),
+    'click @id:Guest | fill @id:Query = Demo | click @id:Find | exact-name @id:Record = QA-123');
+  await open();
   await picker.setInputFiles([
     word,
     excel,

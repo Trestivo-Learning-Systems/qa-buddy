@@ -1,4 +1,4 @@
-export const assertion = /^(available|see|absent|ocr|image|status|json|outcome) /;
+export const assertion = /^(exact-name|available|see|absent|ocr|image|status|json|outcome) /;
 // Explicit Windows actions. No inferred shortcut, modifier, key sequence or
 // unverified submission. A transition must name the expected new control.
 export function windowsAction(step) {
@@ -24,6 +24,9 @@ export function windowsAction(step) {
 export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path, status 200 or json /field = true. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome, status or json.';
 export function validStep(step, app) {
+  if (typeof step === 'string' && step.startsWith('exact-name '))
+    return (!app || app.kind === 'windows') && step.length <= 250 &&
+      /^exact-name @id:[\w.-]+ = [\w.-][\w .-]*$/.test(step) && step.trim() === step;
   if (typeof step === 'string' && /^(shortcut|submit|activate-fill) /.test(step))
     return (!app || app.kind === 'windows') && !!windowsAction(step);
   if (typeof step === 'string' && step.startsWith('outcome ')) {

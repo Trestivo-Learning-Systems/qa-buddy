@@ -1,4 +1,4 @@
-# Self-hosted beta · 0.2.0-beta.3
+# Self-hosted beta · 0.2.0-beta.4
 
 QA Buddy defaults to one local owner and one active campaign at a time. [Team roles and parallel runners](learning.md#shared-knowledge-and-optional-management) are optional. Keep standalone services on loopback. Follow the [team server guide](central.md) for an HTTPS dashboard with separate project libraries and permissions. Use separate [test identities](authentication.md) for the applications you test.
 
@@ -70,3 +70,14 @@ For local development use an isolated database and API. The Studio and beta smok
 ## Beta limits
 
 Evidence is stored locally. With a single owner, approvals share one identity. Tracker updates are scoped to each campaign. Issue closure and deployment remain external. Visual comparison is pixel-based and expects stable guest screens. Accessibility checks are limited heuristics. The testing modes cover functional behavior and ordinary edge cases. Validate integrations with your own sandbox before using them for a release decision.
+
+## Windows and UFT preview in beta.4
+
+Update the dashboard, API and Windows runner together. For a supervised click with an uncertain result, select **Choose window** and identify the owned result window. QA Buddy checks the destination and expected reference without clicking again. A visible match does not prove persistence. Verify independently, stop the read-only session and start fresh.
+
+In the migration center, expand **Import a UFT Windows test folder**. Select the synthetic CSV in [the sample](../tests/fixtures/uft), then select its Demo folder. Review the action order and source lines and export the plan. A ready scenario still requires a compatible Windows target and campaign approval.
+
+- The entry point is Action0/Script.mts. Use literal RunAction names matching relative action folders and oneIteration. Each CSV row supplies a separate scenario. A single input can bind to Parameter("Input").
+- Supported Windows operations include Click, edit Set and CheckProperty on name or acc_name. The target must expose the same unique AutomationId and UI Automation name. An exact-name assertion compares the full name on that control. Changing the sample expectation to QA-12 should fail against QA-123.
+- Use an explicit AutomationId or a referenced XML export with literal AutomationId properties. For a shared repository named Shared.tsr, put the export alongside it as Shared.tsr.xml. The sample illustrates the supported XML subset.
+- Use synthetic identifiers, paths and data only. Generated steps and manifests contain the approved CSV values. Sign in separately using a verified test profile. No script, function library or embedded credential is executed. The importer blocks unsupported statements. It cannot infer hidden dependencies from binary test metadata, decode binary repositories or workbooks, or reconstruct arbitrary VBScript, custom checkpoints or iteration ranges.

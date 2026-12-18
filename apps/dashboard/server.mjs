@@ -102,6 +102,7 @@ async function serve(req, res) {
         '/migration.js',
         '/migration.css',
         '/migration-cases.js',
+        '/uft.js',
         '/office.js',
         '/navigation.css',
         '/navigation.js',

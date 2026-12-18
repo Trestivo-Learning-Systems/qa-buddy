@@ -167,7 +167,7 @@ test('an unproven intermediate link reports only the failed link and no observat
 });
 
 test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
-  for (const op of ['shortcut', 'submit', 'lookup', 'contains']) {
+  for (const op of ['shortcut', 'submit', 'lookup', 'exactName', 'contains']) {
     const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');
     await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
   }
