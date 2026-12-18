@@ -392,3 +392,97 @@ test('nested shared actions never resolve through the calling project', async ()
   assert.equal(valid.cases[0].script, 'exact-name @id:lamp = Ready');
   assert.match(valid.cases[0].sourceMap, /Shared\/Action1\/Script.mts/);
 });
+
+test('recorded window blocks match qualified calls through queue planning', async () => {
+  const win = 'SwfWindow("Pilot\'s ""Board""")';
+  const controls = [
+    '.SwfEdit("automationid:=city").Set DataTable("City")',
+    '.SwfButton("automationid:=apply").Click',
+    '.SwfObject("automationid:=summary").CheckProperty "name", DataTable("Label")',
+  ];
+  const input = new File(['City,Label\nOslo,North-42'], 'cities.csv');
+  const block = [
+    'wItH ' + win + " ' note",
+    "' ignored",
+    ...controls.map((call) => '  ' + call + " ' omitted-marker \""),
+    "End With ' done",
+  ];
+  const { cases } = await readUft([action('Action0', block.join('\r\n'))], input);
+  const qualified = await readUft(
+    [action('Action0', controls.map((call) => win + call + "' note").join('\n'))],
+    input,
+  );
+  assert.equal(cases[0].script, qualified.cases[0].script);
+  assert.doesNotMatch(JSON.stringify(cases), /omitted-marker/);
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+  classify(restored);
+  const [planned] = planManifest('', restored).plans[0].sourceCases;
+  assert.equal(planned.scenario, 'fill @id:city = Oslo | click @id:apply | exact-name @id:summary = North-42');
+  assert.match(planned.sourceMap[0], /Script.mts:3 fill/);
+  assert.match(planned.sourceMap[1], /Script.mts:4 click/);
+  assert.match(planned.sourceMap[2], /Script.mts:5 exact-name/);
+});
+
+test('recorded blocks stay local to each action and workflow', async () => {
+  const start = 'With SwfWindow("Board")';
+  const check = '.SwfObject("automationid:=summary").CheckProperty "name", DataTable("State")';
+  const input = new File(['State\nDone'], 'states.csv');
+  for (const [body, reason] of [
+    [start + '\n' + check, /:1 .*Missing End With/],
+    ['End With', /:1 .*Unmatched End With/],
+    [start + '\n' + start, /:2 .*nested With/],
+    ['With dynamicTarget', /:1 .*With target/],
+    [start + '\nRunAction "Child"\nEnd With', /Child\/Script.mts:1 .*outside With/],
+  ]) {
+    const { cases } = await readUft([
+      action('Broken/Action0', body),
+      action('Broken/Child', check),
+      action('Good/Action0', start + '\n' + check + '\nEnd With'),
+    ], input);
+    assert.match(cases[0].migrationGap, reason);
+    assert.equal(cases[0].script, '');
+    assert.equal(cases[1].script, 'exact-name @id:summary = Done');
+  }
+});
+
+test('recorded unsupported constructs block planning with literal-free diagnostics', async () => {
+  for (const [line, construct] of [
+    ['.SwfCheckBox("hidden-marker").Set "ON"', 'SwfCheckBox.Set'],
+    ['.SwfRadioButton("hidden-marker").Set', 'SwfRadioButton.Set'],
+    ['.SwfComboBox("hidden-marker").Select 1', 'SwfComboBox.Select'],
+    ['.SwfObject("hidden-marker").Type "text"', 'SwfObject.Type'],
+    ['.Dialog("hidden-marker").WinButton("ok").Click', 'Dialog.WinButton.Click'],
+    ['If .Dialog("hidden-marker").Exist Then', 'If Dialog.Exist'],
+    ['While True', 'While'],
+    ['Wend', 'Wend'],
+    ['Wait 3', 'Wait'],
+    ['.SwfObject("automationid:=lamp").CheckProperty "enabled", "hidden-marker"', 'SwfObject.CheckProperty'],
+  ]) {
+    const body = ['With SwfWindow("Board")', line, 'End With', panelCheck].join('\n');
+    const { cases } = await readUft([action('Action0', body)], new File(['State\nDone'], 'states.csv'));
+    assert.match(cases[0].migrationGap, /Script.mts:2 .*Unsupported/);
+    assert.ok(cases[0].migrationGap.includes(construct));
+    assert.match(cases[0].migrationGap, /Unreachable final exact checkpoint/);
+    assert.doesNotMatch(JSON.stringify(cases), /hidden-marker/);
+    classify(cases);
+    assert.deepEqual(planManifest('', cases).plans, []);
+  }
+});
+
+test('recorded action calls preserve quoted apostrophes and require bound inputs', async () => {
+  const child = action('Pilot\'s Panel', [
+    'With SwfWindow("Board")',
+    '.SwfEdit("automationid:=town").Set Parameter("Input")',
+    'End With',
+  ].join('\n'));
+  for (const bound of [true, false]) {
+    const call = 'RunAction "Pilot\'s Panel", oneIteration' + (bound ? ', DataTable("State")' : '');
+    const root = action('Action0', [call + " ' note", panelCheck].join('\n'));
+    const { cases } = await readUft([root, child], states);
+    if (bound) assert.equal(cases[0].script, 'fill @id:town = Ready | exact-name @id:lamp = Ready');
+    else {
+      assert.equal(cases[0].script, '');
+      assert.match(cases[0].migrationGap, /Script.mts:2 .*Parameter/);
+    }
+  }
+});

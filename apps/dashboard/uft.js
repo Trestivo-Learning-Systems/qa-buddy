@@ -51,12 +51,44 @@ function actionNames(text) {
 
 const workflowLimit = 50000;
 
+function statement(raw) {
+  raw = raw.trim();
+  if (raw.length > 4096) return raw;
+  let quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    // Doubled quotes toggle twice, keeping the rest of the literal quoted.
+    if (raw[i] === '"') quoted = !quoted;
+    else if (!quoted && raw[i] === "'") return raw.slice(0, i).trim();
+  }
+  return raw;
+}
+
+const windowPrefix = /^(?:Window|WpfWindow|SwfWindow)\("(?:[^"]|"")+"\)/i;
+
+function unsupported(line) {
+  // Only report known syntax. Never include arbitrary identifiers or arguments.
+  const flow = /^(If|ElseIf|Else|End\s+If|While|Wend|Wait|RunAction)\b/i.exec(line);
+  if (flow) {
+    if (/^Wait$/i.test(flow[1])) return 'Unsupported Wait. Map to a reviewed readiness check.';
+    if (/^RunAction$/i.test(flow[1])) return 'Unsupported RunAction. Map a static action and oneIteration input.';
+    const condition = /^If\s+\.?(?:Dialog\("(?:[^"]|"")*"\)\.Exist\b)/i.test(line)
+      ? ' Dialog.Exist'
+      : '';
+    return 'Unsupported ' + flow[1] + condition + '. Map each path to a separate linear workflow.';
+  }
+  const shape = line.replace(/\("(?:[^"]|"")*"\)/g, '').replace(/^\./, '');
+  const control = /^(Dialog\.WinButton\.Click|(?:SwfCheckBox|SwfRadioButton|SwfComboBox|SwfObject|SwfEdit|SwfButton)\.(?:Set|Select|Type|CheckProperty|Click))\b/i.exec(shape);
+  if (control)
+    return 'Unsupported statement ' + control[1] + '. Map to a reviewed Windows operation and AutomationId.';
+  return 'Unsupported statement or dynamic dependency. Map a static control call or action.';
+}
+
 async function readScript(action) {
   if (action.script) return action.script;
   if (action.file.size > 1024 * 1024) return { error: 'Script exceeds 1 MB' };
   try {
     const text = await decode(action.file);
-    action.script = { lines: text.split('\n', workflowLimit + 1) };
+    action.script = { lines: text.split('\n', workflowLimit + 1).map(statement) };
   } catch {
     action.script = { error: 'Invalid script encoding or unreadable file' };
   }
@@ -163,7 +195,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
       error ||
       lines.length > workflowLimit ||
       lines.some((line) =>
-        /^\s*(RunAction\b|RepositoriesCollection\.Add\b|(?:Window|WpfWindow|SwfWindow)\()/i.test(line),
+        /^(RunAction\b|RepositoriesCollection\.Add\b|With\b|End\s+With\b|Wait\b|If\s+\.?Dialog\(|While\b|Wend\b|\.?Dialog\(|\.(?:Swf|Win|Wpf)\w+\(|(?:Window|WpfWindow|SwfWindow)\()/i.test(line),
       )
     ) {
       recognized = true;
@@ -311,7 +343,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           return;
         }
         active.add(key);
-        for (const [i, raw] of lines.entries()) {
+        let withAt;
+        for (const [i, line] of lines.entries()) {
           const at = path + ':' + (i + 1);
           if (--budget < 0 || output > outputShare) {
             budget = -1;
@@ -322,11 +355,23 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
             gaps.push(at + ' — Workflow limit exceeded. Split this workflow into smaller tests.');
             return;
           }
-          const line = raw.trim();
           if (!line || /^('|Rem(?:\s|$)|Option Explicit$)/i.test(line)) continue;
           const gap = (reason) => record(gaps, at + ' — ' + reason);
           if (line.length > 4096) {
             gap('Statement too long');
+            continue;
+          }
+          if (/^With\b/i.test(line)) {
+            const target = line.replace(/^With\s+/i, '');
+            if (withAt) gap('Unsupported nested With. Use fully qualified window calls.');
+            else if (windowPrefix.exec(target)?.[0] !== target)
+              gap('Unsupported With target. Map a single literal window.');
+            else withAt = at;
+            continue;
+          }
+          if (/^End\s+With$/i.test(line)) {
+            if (!withAt) gap('Unmatched End With. Add a matching With window.');
+            withAt = undefined;
             continue;
           }
           const data = (expr) => {
@@ -414,14 +459,22 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
               }
             continue;
           }
+          // Window names are not runner selectors. Both forms use the same control resolver.
+          const control = line.replace(windowPrefix, '');
           const op =
-            /^(?:Window|WpfWindow|SwfWindow)\("[^"]+"\)\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"(?:name|acc_name)",\s*.+)$/i.exec(
-              line,
+            /^\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"(?:name|acc_name)",\s*.+)$/i.exec(
+              control,
             );
+          if (line.startsWith('.') && !withAt) {
+            if (op && /^CheckProperty\b/i.test(op[3])) blockedCheckpoint = true;
+            gap('Relative call outside With. Qualify the window or add a With block.' +
+              (op ? '' : ' ' + unsupported(line)));
+            continue;
+          }
           if (!op) {
             if (/^RunAction\b/i.test(line)) dependencyBlocked = true;
             if (/\.CheckProperty\s+"(?:name|acc_name)"\s*,/i.test(line)) blockedCheckpoint = true;
-            gap('Unsupported statement or dynamic dependency');
+            gap(unsupported(control));
             continue;
           }
           const [, kind, obj, method] = op;
@@ -438,7 +491,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
             !/^[\w.-]{1,80}$/.test(id) ||
             /password|secret|token|passcode/i.test(id)
           ) {
-            gap('Missing, ambiguous or sensitive control');
+            gap('Missing, ambiguous or sensitive control. Map a unique non-sensitive AutomationId.');
             continue;
           }
           let step;
@@ -446,8 +499,12 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           else {
             const fill = /^set\s/i.test(method);
             const value = data(method.replace(/^(?:set\s+|CheckProperty\s+"(?:name|acc_name)",\s*)/i, ''));
-            if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value) || (fill && !/Edit$/i.test(kind))) {
-              gap('Bind approved synthetic data. Literal or unsupported value withheld.');
+            if (fill && !/Edit$/i.test(kind)) {
+              gap(unsupported(control));
+              continue;
+            }
+            if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value)) {
+              gap('Bind approved synthetic data via DataTable or Parameter("Input") from RunAction. Literal or unsupported value withheld.');
               continue;
             }
             step = (fill ? 'fill ' : 'exact-name ') + '@id:' + id + ' = ' + value;
@@ -459,6 +516,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
             record(trace, at + ' ' + step);
           }
         }
+        if (withAt) record(gaps, withAt + ' — Missing End With. Close the block in this action.');
         active.delete(key);
       }
       if (descriptorErrors.has(root)) {
