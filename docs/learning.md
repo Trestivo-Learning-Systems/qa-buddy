@@ -59,6 +59,12 @@ In **Desktop**, choose a disposable guest target, check **Learn this path** and 
 
 Describe the entire task and open **Perform a task with synthetic test data**. Confirm that the application uses a disposable environment with live downstream connections disabled. Provide each required field on its own line as `Field = value`. QA Buddy fills exact matches, including supported web dropdowns, and asks before each click or differently named field mapping. It never generates substitute test values. The runner checks that the screen still matches before applying an approval. The session allows up to 22 actions and two outcome checks.
 
+On Windows, a custom control, grid or document can limit accessibility in one region of a window. If that is the only coverage issue, the supervised task can propose enabled fields and buttons outside those regions and outside application toolbars, menus and status bars. Each target needs a unique automation ID. Review every proposed action, including exact field matches. A truncated inventory, a depth limit, a foreign process subtree or an older runner without target metadata still blocks this exception. Check saved results independently, especially when a result grid is inaccessible.
+
+Update the Windows agent, runner and API together for supervised tasks. The agent compares each entered value locally with the exact requested value. It returns a random confirmation ID only while the field matches. A mismatch, including a date formatted differently by the application, pauses the task for review. Inspect the field locally and retry without including values in a hint. Confirmation of an edit does not prove a record was saved.
+
+After the first Windows task fill, the planner receives remaining field keys, verified keys and eligible controls without a new screenshot or OCR. It cannot repeat a verified fill. Use synthetic data throughout. Recorded scripts still contain the supplied values and optional video may show them.
+
 | Goal | Example test fields | Destination | Expected visible result |
 | --- | --- | --- | --- |
 | Create a test patient, enter a test prescription and check the queue | `Patient = QA Example`<br>`Reference = QA-RX-1701` | Dispensing queue | QA-RX-1701 awaiting dispensing |

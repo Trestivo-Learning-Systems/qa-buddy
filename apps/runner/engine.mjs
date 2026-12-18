@@ -81,7 +81,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response, this.selectedWindow) ||
-              ((response.controls || ['identity', 'navigate', 'exploreShortcut', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+              ((response.controls || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (next.op === 'windows' || next.op === 'selectWindow')
@@ -806,6 +806,8 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
           role: c.role || 'text',
           controlType: c.controlType,
           automationId: c.automationId,
+          directTarget: c.directTarget === true,
+          fillReceipt: c.fillReceipt,
           enabled: c.enabled,
           selector: c.selector,
         }));
@@ -819,6 +821,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
           partial: response.partial,
           coverageReasons: response.coverageReasons,
           navigation: response.navigation,
+          taskStamp: response.taskStamp,
           navigationStamp: response.navigationStamp,
           navigationExcluded: response.navigationExcluded,
           bindings: response.bindings,
@@ -845,6 +848,19 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
       },
     } : {}),
     async step(raw, verification) {
+      if (verification?.taskStamp != null) {
+        if (app.kind !== 'windows' || execution !== 'supervised' || profile ||
+            !/^[a-f0-9]{64}$/i.test(verification.taskStamp) || !/^(fill|click) /.test(raw))
+          throw Error('Invalid supervised Windows task.');
+        const { action, value } = parseStep(raw);
+        const [name, ...parts] = action === 'fill' ? value.split(' = ') : [value];
+        await agent.call({
+          op: action === 'fill' ? 'taskFill' : 'taskClick', name,
+          value: action === 'fill' ? parts.join(' = ') : undefined,
+          expected: verification.taskStamp, marker: verification.receipt,
+        });
+        return;
+      }
       if (app.kind === 'windows' && verification?.shortcutStamp) {
         const command = windowsAction(raw);
         if (command?.op !== 'shortcut' || !/^[a-f0-9]{64}$/i.test(verification.shortcutStamp))

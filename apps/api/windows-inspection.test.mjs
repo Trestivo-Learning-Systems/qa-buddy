@@ -120,6 +120,37 @@ test(
         for (const scan of (await send('report')).inventories) await send('retireScan', { scanId: scan.id });
         assert.equal((await send('report')).scan, undefined);
         if (native) continue;
+        await writeFile(path, 'form');
+        const { session } = await import('./sessions.mjs');
+        const { beginTask, advanceTask } = await import('./goal-task.mjs');
+        const driver = await session(target, 'supervised');
+        try {
+          const steps = [];
+          const task = beginTask({ goal: 'Add a city', sandbox: true, data: 'City = Testville',
+            destination: 'Review', expected: 'Created' });
+          const advance = (approval) => advanceTask({
+            driver: { ...driver, screenshot: async () => Buffer.from('empty') },
+            task, steps, kind: 'windows', observe() {}, approval,
+            interpret: async (request) => {
+              assert.doesNotMatch(JSON.stringify(request), /Testville|Grid|PRIVATE/);
+              if (!steps.length) return { action: 'fill', field: 'City', selector: '@id:city', answer: 'City' };
+              assert.deepEqual(request.task.retained, ['City']);
+              assert.equal(request.image, null);
+              return { action: 'click', selector: '@id:review', answer: 'Review' };
+            },
+          });
+          for (const action of ['Fill', 'Click']) {
+            const proposal = await advance();
+            assert.equal(proposal.status, 'approval', proposal.guidance);
+            assert.ok(proposal.label.startsWith(action));
+            const applied = await advance(proposal.approval);
+            assert.equal(applied.status, 'running', applied.guidance);
+          }
+          assert.equal((await driver.snapshot(true)).taskStamp, 'c'.repeat(64));
+          assert.deepEqual(steps, ['fill @id:city = Testville', 'click @id:review']);
+        } finally {
+          await driver.close();
+        }
         for (const [mode, reason] of [
           ['corrupt', /invalid JSON.*inspect #3/],
           ['unclean', /Incomplete Windows response/],

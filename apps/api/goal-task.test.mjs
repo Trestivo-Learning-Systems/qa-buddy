@@ -278,3 +278,97 @@ test('hidden panels do not truncate the visible browser inventory', async (t) =>
   );
   assert.equal((await driver.snapshot()).truncated, false);
 });
+
+test('Windows localized coverage requires a fresh approval and excludes uncertain controls', async () => {
+  for (const backend of ['uia2', 'uia3']) {
+    const target = { name: 'City', automationId: 'city', selector: '@id:city', role: 'input',
+      enabled: true, directTarget: true, controlType: 'Edit' };
+    const snapshot = { backend, windowToken: '1', windowIdentity: 'form', taskStamp: 'a'.repeat(64), partial: true,
+      coverageReasons: ['opaqueRegion'], controls: [target,
+        { ...target, name: 'Other', automationId: 'other', selector: '@id:other', directTarget: false }] };
+    const actions = [];
+    const args = {
+      kind: 'windows', steps: [], observe() {},
+      task: beginTask({ sandbox: true, goal: 'Add a location', data: 'City = Testville',
+        destination: 'Locations', expected: 'Testville' }),
+      driver: { snapshot: async () => snapshot, screenshot: async () => Buffer.from('test'),
+        step: async (s, proof) => {
+          assert.equal(proof.taskStamp, snapshot.taskStamp);
+          actions.push(s);
+          target.fillReceipt = proof.receipt;
+        } },
+      interpret: async ({ controls }) => {
+        assert.deepEqual(controls.map((c) => c.selector), ['@id:city']);
+        return { action: 'fill', field: 'City', selector: '@id:city', answer: 'Fill city' };
+      },
+    };
+    for (const override of [
+      { taskStamp: undefined }, { windowToken: undefined },
+      { truncated: true }, { coverageReasons: ['opaqueRegion', 'depthLimit'] },
+      { coverageReasons: ['foreignTree'] }, { coverageReasons: undefined }, { backend: 'legacy' },
+      { controls: [{ ...target, directTarget: undefined }] }, { controls: [target, target] },
+      { controls: [{ ...target, enabled: false }] }, { controls: [{ ...target, selector: 'City' }] },
+    ]) {
+      const blocked = await advanceTask({ ...args, driver: { snapshot: async () => ({ ...snapshot, ...override }) } });
+      assert.equal(blocked.status, 'blocked');
+    }
+    const first = await advanceTask(args);
+    assert.equal(first.status, 'approval');
+    snapshot.windowToken = '2';
+    assert.equal((await advanceTask({ ...args, approval: first.approval })).status, 'blocked');
+    assert.deepEqual(actions, []);
+    const second = await advanceTask(args);
+    assert.equal((await advanceTask({ ...args, approval: second.approval })).status, 'running');
+    assert.deepEqual(actions, ['fill @id:city = Testville']);
+  }
+});
+
+test('Windows fill mismatches pause locally and a later change invalidates approval', async () => {
+  const input = { name: 'City', role: 'input', enabled: true, directTarget: true, automationId: 'city', selector: '@id:city' };
+  const save = { ...input, name: 'Save', role: 'button', automationId: 'save', selector: '@id:save' };
+  const view = { backend: 'uia3', windowToken: '1', windowIdentity: 'form', partial: true,
+    coverageReasons: ['opaqueRegion'], controls: [input, save], taskStamp: 'a'.repeat(64) };
+  const task = beginTask({ sandbox: true, goal: 'Add a location', data: 'City = Testville',
+    destination: 'Locations', expected: 'Added' });
+  const steps = [];
+  let receipt, plans = 0, images = 0;
+  const run = (options = {}) => advanceTask({
+    task, steps, kind: 'windows', interactive: true, observe() {},
+    driver: {
+      snapshot: async () => view,
+      screenshot: async () => { images++; return Buffer.from('test'); },
+      step: async (_, proof) => { receipt = proof.receipt; },
+    },
+    interpret: async (request) => {
+      assert.doesNotMatch(JSON.stringify(request), /Testville/);
+      if (++plans === 1) return { action: 'fill', selector: input.selector, field: 'City', answer: 'City' };
+      assert.equal(request.image, null);
+      assert.deepEqual(request.task.retained, ['City']);
+      assert.deepEqual(request.task.fields, []);
+      assert.deepEqual(request.controls.map((c) => c.selector), [save.selector]);
+      if (plans === 2) return { action: 'fill', selector: input.selector, field: 'City', answer: 'Repeat' };
+      return { action: 'click', selector: save.selector, answer: 'Review save' };
+    }, ...options,
+  });
+  const first = await run();
+  const mismatch = await run({ approval: first.approval });
+  assert.equal(mismatch.status, 'clarification');
+  assert.match(mismatch.guidance, /retained value/);
+  assert.doesNotMatch(JSON.stringify(mismatch), /Testville/);
+  assert.equal(task.used.size, 0);
+  input.fillReceipt = receipt;
+  input.name = 'Testville';
+  const answer = (state) => run({ reply: { id: state.clarification.id, hint: 'Check again' } });
+  const refreshed = await answer(mismatch);
+  assert.match(refreshed.guidance, /Screen changed/);
+  const repeat = await answer(refreshed);
+  assert.match(repeat.guidance, /already verified/);
+  const review = await answer(repeat);
+  assert.equal(review.status, 'approval');
+  input.fillReceipt = 'wrong';
+  const changed = await run({ approval: review.approval });
+  assert.match(changed.guidance, /retained value/);
+  assert.equal(task.pending, null);
+  assert.equal(steps.length, 1);
+  assert.equal(images, 1);
+});

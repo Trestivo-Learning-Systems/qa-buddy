@@ -21,6 +21,8 @@ const fingerprint = (s) =>
         s.controls,
         s.truncated,
         s.partial,
+        s.coverageReasons,
+        s.taskStamp,
       ]),
     )
     .digest('hex');
@@ -134,7 +136,47 @@ export async function advanceTask({
     interactive
       ? { ...finish('clarification', reason), clarification: question(task, stamp, buttons) }
       : block(reason);
-  const choices = candidates(snapshot, kind);
+  // Only a complete enumeration with localized uncertainty can support supervised actions.
+  const localized =
+    screen.partial &&
+    pinned &&
+    ['uia2', 'uia3'].includes(screen.provider) &&
+    snapshot.windowToken &&
+    snapshot.windowIdentity &&
+    Array.isArray(snapshot.coverageReasons) &&
+    snapshot.coverageReasons.length === 1 &&
+    snapshot.coverageReasons[0] === 'opaqueRegion';
+  const choices = candidates(snapshot, kind).filter(({ selector }) => {
+    if (!localized) return true;
+    const matches = snapshot.controls.filter((c) => c.selector === selector);
+    const target = matches[0];
+    return (
+      matches.length === 1 &&
+      target.directTarget === true &&
+      typeof target.automationId === 'string' &&
+      !!target.automationId &&
+      snapshot.controls.filter((c) => c.automationId === target.automationId).length === 1 &&
+      selector === '@id:' + target.automationId
+    );
+  });
+  // Receipts are random action IDs. The agent only echoes one while its UIA value still matches.
+  const fills = pinned ? task.history.filter((h) => h.action === 'fill') : [];
+  function unconfirmed(view, history) {
+    const lastClick = task.history.findLastIndex((h) => h.action === 'click');
+    return history.find((h) => {
+      const matches = view.controls.filter((c) => c.selector === h.selector);
+      if (h.windowToken !== view.windowToken || !matches.length)
+        return task.history.indexOf(h) > lastClick;
+      return matches.length !== 1 || matches[0].role !== 'input' || matches[0].fillReceipt !== h.id;
+    });
+  }
+  const mismatch = (field, view) => {
+    task.pending = null;
+    const guidance = 'Could not confirm the retained value for ' + field + '. Check the field locally before continuing.';
+    return interactive
+      ? { ...finish('clarification', guidance), clarification: question(task, fingerprint(view), []) }
+      : block(guidance);
+  };
   const buttons = choices.filter((c) => c.role === 'button');
   // Revising an approval invalidates it before asking the planner for another proposal.
   if (task.pending && reply != null) {
@@ -151,9 +193,19 @@ export async function advanceTask({
     task.pending = null;
   }
   const { changed, selected, hint } = resolveQuestion(task, stamp, buttons, reply);
+  if (approval && task.pending && stamp !== task.pending.stamp) task.pending = null;
   if (changed) return ask('Screen changed. Check the new screen and retry.');
-  if (screen.partial || screen.truncated || screen.provider === 'legacy')
+  if (
+    (screen.partial && (!localized || !choices.length)) ||
+    screen.truncated ||
+    screen.provider === 'legacy'
+  )
     return ask('Incomplete screen. Review the application and retry when the controls are visible.');
+  if (pinned && (!snapshot.windowToken || !snapshot.windowIdentity || !/^[a-f0-9]{64}$/i.test(snapshot.taskStamp)))
+    return ask('Update the Windows runner and agent to verify supervised task controls.');
+  const missing = unconfirmed(snapshot, fills);
+  if (missing) return mismatch(missing.field, snapshot);
+  for (const h of fills) task.used.add(h.field);
   if (steps.length > 22) return block('No room left for both outcome checks.');
   if (!task.history.length && snapshot.text?.includes(task.expected))
     return block('The expected record was already visible. Use a fresh synthetic reference.');
@@ -163,17 +215,25 @@ export async function advanceTask({
     if (!decision || approval !== decision.id || decision.stamp !== stamp || Date.now() >= decision.expires)
       return block('Approval expired or the screen changed. No action taken.');
   } else {
-    const image = selected ? null : (await driver.screenshot()).toString('base64');
+    const retained = fills.filter((h) => h.windowToken === snapshot.windowToken &&
+      snapshot.controls.some((c) => c.fillReceipt === h.id));
+    const available = choices.filter((c) => !retained.some((h) => h.selector === c.selector));
+    // A screenshot or OCR after entry could disclose the values even with a key-only prompt.
+    const privateValues = fills.map((h) => task.fields.get(h.field));
+    const modelControls = available.filter((c) =>
+      !privateValues.some((value) => c.name?.includes(value) || c.selector.includes(value)));
+    const image = selected || fills.length ? null : (await driver.screenshot()).toString('base64');
     let advice;
     try {
       advice = selected
         ? { action: 'click', selector: selected.selector, answer: 'Operator suggestion' }
         : await interpret({
             image,
-            controls: choices,
+            controls: modelControls,
             question: task.goal,
             task: {
               hint,
+              ...(fills.length ? { controlsOnly: true, retained: retained.map((h) => h.field) } : {}),
               destination: task.destination,
               fields: [...task.fields.keys()].filter((key) => !task.used.has(key)),
               path: task.history.map((h) => h.label),
@@ -255,7 +315,9 @@ export async function advanceTask({
           : 'Both destination and expected result were visible.',
       );
     }
-    const c = choices.find((c) => c.selector === advice.selector);
+    if (advice.action === 'fill' && retained.some((h) => h.field === advice.field || h.selector === advice.selector))
+      return ask('That field was already verified locally. Choose the next action or stop to review.', buttons);
+    const c = (selected ? available : modelControls).find((c) => c.selector === advice.selector);
     const fill = advice.action === 'fill';
     if (
       !c ||
@@ -277,19 +339,21 @@ export async function advanceTask({
       expires: Date.now() + 300000,
       stamp,
       structure: screen.digest,
+      selector: c.selector,
+      windowToken: snapshot.windowToken,
       reason: advice.answer.slice(0, 400),
       action: advice.action,
       field: advice.field,
       label,
       step,
     };
-    if (!fill || ![c.name, c.selector].includes(advice.field)) {
+    if (localized || !fill || ![c.name, c.selector].includes(advice.field)) {
       task.pending = decision;
       return { ...finish('approval', advice.answer), approval: decision.id, label };
     }
   }
   try {
-    await driver.step(decision.step);
+    await driver.step(decision.step, pinned ? { taskStamp: snapshot.taskStamp, receipt: decision.id } : undefined);
   } catch (error) {
     if (decision.action !== 'fill' || error.message !== 'Requested option is absent or disabled.')
       throw error;
@@ -300,9 +364,15 @@ export async function advanceTask({
   }
   steps.push(decision.step);
   task.history.push(decision);
-  if (decision.action === 'fill') task.used.add(decision.field);
-  const after = await driver.snapshot();
-  if (pinned) await verifyTransition(driver, after);
+  let after = await driver.snapshot();
+  if (pinned) after = await verifyTransition(driver, after);
+  if (decision.action === 'fill') {
+    if (pinned) {
+      const missing = unconfirmed(after, [...fills, decision]);
+      if (missing) return mismatch(missing.field, after);
+    }
+    task.used.add(decision.field);
+  }
   observe(after, decision.step);
   return finish('running', decision.label);
 }

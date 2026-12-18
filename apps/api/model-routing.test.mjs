@@ -440,3 +440,38 @@ test('local menu recovery stays off for hosted reviewers and longer model chains
     assert.ok(calls.every((input) => !input.searchReview));
   }
 });
+
+test('Windows retained keys use text-only prompts across chat and Responses', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const requests = [];
+  globalThis.fetch = async (_, options) => {
+    const body = JSON.parse(options.body);
+    requests.push((body.input || body.messages)[0].content);
+    const text = JSON.stringify({ answer: 'Review', action: 'click', selector: 'Review' });
+    return Response.json(body.input
+      ? { output: [{ content: [{ type: 'output_text', text }] }] }
+      : { choices: [{ message: { content: text } }] });
+  };
+  for (const model of models.slice(0, 2))
+    await interpretScreen({
+      image: null, question: 'Add a city', task: { fields: [], controlsOnly: true, retained: ['City'] },
+      controls: [{ enabled: true, selector: 'Review', name: 'Review', role: 'button' }],
+    }, undefined, model);
+  for (const content of requests) {
+    assert.equal(content.length, 1);
+    assert.match(content[0].text, /Never ask for or repeat values/);
+    assert.match(content[0].text, /"retained":\["City"\]/);
+  }
+});
+
+test('a proposed repeat of a retained Windows key asks for review without calling a second model', async () => {
+  let calls = 0;
+  const advice = await routeScreens(models, async () => {
+    calls++;
+    return { action: 'fill', field: 'City', selector: null, answer: 'Repeat the city' };
+  }, [])({ task: { controlsOnly: true, retained: ['City'] } });
+  assert.equal(calls, 1);
+  assert.equal(advice.selector, null);
+  assert.equal(advice.reviewStopped, true);
+});

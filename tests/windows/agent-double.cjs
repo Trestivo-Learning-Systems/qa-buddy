@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Synthetic Windows pipe peer. No desktop access.
 const { readFileSync } = require('node:fs');
+let fillReceipt;
 let mode,
   backend,
   screen = 'a',
@@ -12,7 +13,7 @@ let mode,
 require('node:readline')
   .createInterface({ input: process.stdin })
   .on('line', (line) => {
-    const { requestId, op, path, poll, choice, name, backend: provider, marker, expected } = JSON.parse(line);
+    const { requestId, op, path, poll, choice, name, backend: provider, marker, expected, value } = JSON.parse(line);
     if (op === 'launch') {
       mode = readFileSync(path, 'utf8');
       backend = provider;
@@ -115,6 +116,13 @@ require('node:readline')
       ];
     } else if (op === 'inspect' && mode === 'corrupt') {
       return console.log('A PRIVATE startup diagnostic');
+    } else if (mode === 'form' && ['taskFill', 'taskClick'].includes(op)) {
+      if (expected !== screen.repeat(64)) Object.assign(reply, { ok: false, error: 'Stale proof' });
+      else if (op === 'taskFill' && name === '@id:city' && value === 'Testville' && !fillReceipt) {
+        fillReceipt = marker;
+        screen = 'b';
+      } else if (op === 'taskClick' && name === '@id:review' && fillReceipt) screen = 'c';
+      else Object.assign(reply, { ok: false, error: 'Wrong task action' });
     } else if (op === 'click') {
       if (name === '@id:Open' || name === '@id:Outside') screen = 'b';
       else if (name === '@id:Cancel') screen = 'a';
@@ -143,6 +151,17 @@ require('node:readline')
         ],
       });
     }
+    if (mode === 'form' && reply.controls) Object.assign(reply, {
+      windowToken: '1', taskStamp: screen.repeat(64), partial: true, coverageReasons: ['opaqueRegion'],
+      controls: [
+        { name: 'City', role: 'input', enabled: true, selector: '@id:city', automationId: 'city',
+          controlType: 'Edit', directTarget: true, fillReceipt },
+        { name: 'Review', role: 'button', enabled: true, selector: '@id:review', automationId: 'review',
+          controlType: 'Button', directTarget: true },
+        { name: 'Grid', role: 'button', enabled: true, selector: '@id:grid', automationId: 'grid',
+          controlType: 'Button', directTarget: false },
+      ],
+    });
     process.stderr.write('A PRIVATE diagnostic\n');
     process.stdout.write('\r\n' + JSON.stringify(reply) + '\n');
   });

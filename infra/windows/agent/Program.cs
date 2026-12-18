@@ -48,6 +48,8 @@ sealed class DesktopAgent : IDisposable
     private Candidate? pin, stable, chosen;
     private Candidate[] offered = [], selectedGroup = [], windowOffer = [];
     private Candidate? verifiedOwner;
+    // Never return a field value or its hash. Only the receipt of a matching task fill leaves the agent.
+    private readonly Dictionary<(Candidate Window, string Selector), (string Digest, string Receipt)> fills = new();
     private bool sandboxMenus, blankForms, followedSearch;
     private string? expandedMenu;
     private string[] priorItems = [];
@@ -123,11 +125,13 @@ sealed class DesktopAgent : IDisposable
             case "exploreShortcut":
             case "shortcut":
             case "submit": return await Transition(command);
+            case "taskClick": return Activate(TaskTarget(command, "button"));
             case "click": return Activate(FindNamed(command.Name));
+            case "taskFill":
             case "activate-fill":
             case "fill":
                 if (command.Value == null) throw new Refusal("Fill requires a value.");
-                var field = FindNamed(command.Name);
+                var field = command.Op == "taskFill" ? TaskTarget(command, "input") : FindNamed(command.Name);
                 if (!field.Patterns.Value.IsSupported || field.Properties.IsPassword.ValueOrDefault)
                     throw new Refusal("No safe value operation is available.");
                 if (command.Op == "activate-fill")
@@ -147,6 +151,8 @@ sealed class DesktopAgent : IDisposable
                     App.UppercaseEdit(target, field.Properties.NativeWindowHandle.ValueOrDefault);
                 var requested = upper ? command.Value.ToUpperInvariant() : command.Value;
                 value.SetValue(requested);
+                if (command.Op == "taskFill")
+                    fills[(target, command.Name!)] = (Hash(requested), command.Marker!);
                 if (command.Op == "activate-fill")
                 {
                     var actual = value.Value;
@@ -431,6 +437,23 @@ sealed class DesktopAgent : IDisposable
         throw new UnknownActivation();
     }
 
+    private AutomationElement TaskTarget(Command command, string role)
+    {
+        var current = CheckPin();
+        var view = Read(current);
+        var control = view.Controls!.SingleOrDefault(c => c.Selector == command.Name);
+        if (view.TaskStamp != command.Expected || control == null || !control.Enabled || control.Role != role ||
+            view.Truncated || (view.Partial && (!control.DirectTarget || view.CoverageReasons is not ["opaqueRegion"])) ||
+            (role == "input" && !Guid.TryParseExact(command.Marker, "D", out _)))
+            throw new Refusal("Task control changed. Refresh and review the form.");
+        var item = Unique(command.Name);
+        if (Role(item.Type) != role || item.Id != control.AutomationId || item.Name != control.Name ||
+            !item.Element.Properties.IsEnabled.ValueOrDefault || (view.Partial && (item.Opaque || item.Chrome)))
+            throw new Refusal("Task target changed before input.");
+        CheckPin();
+        return item.Element;
+    }
+
     private Response Read(Candidate candidate, bool inspect = false, Command? navigation = null)
     {
         var window = Resolve(candidate);
@@ -443,8 +466,20 @@ sealed class DesktopAgent : IDisposable
             var uniqueId = c.Id.Length > 0 && ids[c.Id] == 1;
             var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 && !c.Name.StartsWith("@id:");
             var selector = uniqueId ? "@id:" + c.Id : uniqueName ? c.Name : null;
+            string? receipt = null;
+            if (c.Type == ControlType.Edit && selector != null && fills.TryGetValue((candidate, selector), out var prior))
+            {
+                try
+                {
+                    if (!c.Element.Properties.IsPassword.ValueOrDefault && c.Element.Patterns.Value.IsSupported &&
+                        Hash(c.Element.Patterns.Value.Pattern.Value.Value) == prior.Digest)
+                        receipt = prior.Receipt;
+                }
+                catch (Exception) { /* Unreadable fields cannot confirm retention. */ }
+            }
             return new Control(c.Name, Role(c.Type), c.Id, c.Type.ToString(),
-                c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth);
+                c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth,
+                uniqueId && !c.Opaque && !c.Chrome, receipt);
         }
         var described = visible.Select(item => (Item: item, Control: Describe(item))).ToArray();
         var controls = described.Select(t => t.Control).OrderBy(c => c.Role == "text").Take(200).ToArray();
@@ -592,6 +627,8 @@ sealed class DesktopAgent : IDisposable
             NavigationExcluded: excluded, ShortcutStamp: shortcutStamp, Bindings: bindings,
             Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
             Truncated: truncated, Partial: partial, WindowIdentity: identity,
+            TaskStamp: Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
+                JsonSerializer.Serialize(reasons), truncated.ToString(), partial.ToString()),
             WindowToken: candidate.Cookie.ToString());
     }
 
@@ -876,6 +913,7 @@ sealed class DesktopAgent : IDisposable
 
     private void Close()
     {
+        fills.Clear();
         clock.Stop();
         opening = false;
         pin = chosen = stable = null;
@@ -902,7 +940,7 @@ sealed record Command(string? Op, string? Path, string? Name, string? Value, int
     string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null);
 sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns);
 sealed record Choice(int Number, bool Active);
-sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth);
+sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null);
 sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
@@ -910,5 +948,5 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
     bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null,
     Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null,
-    Dictionary<string, int>? NavigationExcluded = null, string? ShortcutStamp = null,
+    Dictionary<string, int>? NavigationExcluded = null, string? TaskStamp = null, string? ShortcutStamp = null,
     Dictionary<string, string>? Bindings = null);

@@ -303,6 +303,8 @@ async function remote(app, options) {
   return {
     step: (step, verification) => verification?.shortcutStamp
       ? request({ op: 'exploreShortcut', id, step, shortcutStamp: verification.shortcutStamp, binding: verification.binding })
+      : verification?.taskStamp
+      ? request({ op: 'taskStep', id, step, taskStamp: verification.taskStamp, receipt: verification.receipt })
       : verification?.navigationStamp
       ? request({ op: 'navigate', id, step, navigationStamp: verification.navigationStamp })
       : request({ op: 'step', id, step }),

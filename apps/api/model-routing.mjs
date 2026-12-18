@@ -176,6 +176,13 @@ export function routeScreens(models, interpret, notices) {
         if (retry) return retry;
         return { answer: 'Conflicting review. Inspect the current menu.', selector: null };
       }
+      // The agent has already checked this field locally. A second model cannot override that check.
+      if (!answer?.defect && !next.defect && next.action === 'fill' &&
+          input.task?.controlsOnly && input.task.retained?.includes(next.field)) {
+        notices.push('Vision · previously verified field · review required');
+        return { action: 'stop', selector: null, reviewStopped: true,
+          answer: 'This field was already verified locally. Review the next step.' };
+      }
       // A second opinion can explain an observed exception, never clear it or act on it.
       if (answer?.defect) {
         if (next.defect === answer.defect && !next.selector)
