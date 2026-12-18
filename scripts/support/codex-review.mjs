@@ -82,39 +82,64 @@ export async function reviewIssue(
     try {
       await record('checkout');
       const base = (audit.base = await clone(root, cwd));
-      await record('implementation');
-      audit.author = await session({
-        cwd,
-        report,
-        directory: join(root, 'author'),
-        deadline: Math.min(deadline, Date.now() + 20 * 60000),
-      });
-      if (audit.author.decision !== 'candidate') {
-        await record('no-candidate');
-        return hold(
-          audit.author.decision === 'already-fixed'
-            ? 'Already addressed on main.'
-            : 'Codex requested review.',
-        );
+      // The relay lease is finite. Leave time for CI, publication and resolution.
+      const workUntil = deadline - 9 * 60000;
+      const attempts = (audit.attempts = []);
+      let feedback, files;
+      for (let number = 1; number <= 3; number++) {
+        if (workUntil - Date.now() < 60000) {
+          await record('held');
+          return hold('Insufficient lease time for another verified attempt.');
+        }
+        const attempt = { number };
+        attempts.push(attempt);
+        delete audit.reviewer;
+        delete audit.author;
+        await record(number === 1 ? 'implementation' : 'correction');
+        attempt.author = audit.author = await session({
+          cwd,
+          report,
+          feedback,
+          directory: join(root, 'author-' + number),
+          deadline: Math.min(workUntil, Date.now() + (number === 1 ? 20 : 8) * 60000),
+        });
+        if (audit.author.decision !== 'candidate') {
+          await record('no-candidate');
+          return hold(
+            audit.author.decision === 'already-fixed'
+              ? 'Already addressed on main.'
+              : 'Codex requested review.',
+          );
+        }
+        await record('inspection');
+        files = attempt.files = audit.files = await check(cwd, base);
+        await record('tests');
+        const gate = await verify({ cwd, base, deadline: workUntil });
+        if (!gate.ok) {
+          if (!gate.failures?.length) throw Error('Unverified candidate.');
+          feedback = { failedTests: gate.failures };
+        } else {
+          if (JSON.stringify([...gate.files].sort()) !== JSON.stringify(files))
+            throw Error('Unverified files.');
+          attempt.testsPassed = true;
+          await record('independent-review');
+          attempt.reviewer = audit.reviewer = await session({
+            cwd,
+            report,
+            review: true,
+            testsPassed: true,
+            directory: join(root, 'review-' + number),
+            deadline: Math.min(workUntil, Date.now() + 5 * 60000),
+          });
+          if (audit.reviewer.decision === 'approved') break;
+          feedback = { reviewFindings: audit.reviewer.summary };
+        }
+        attempt.feedback = feedback;
+        if (number === 3) {
+          await record('held');
+          return hold('Correction limit reached without passing tests and independent approval.');
+        }
       }
-      await record('inspection');
-      const files = (audit.files = await check(cwd, base));
-      await record('independent-review');
-      audit.reviewer = await session({
-        cwd,
-        report,
-        review: true,
-        directory: join(root, 'review'),
-        deadline: Math.min(deadline, Date.now() + 5 * 60000),
-      });
-      if (audit.reviewer.decision !== 'approved') {
-        await record('held');
-        return hold('Independent review did not approve the change.');
-      }
-      await record('tests');
-      const gate = await verify({ cwd, base, deadline: deadline - 9 * 60000 });
-      if (!gate.ok || JSON.stringify([...gate.files].sort()) !== JSON.stringify(files))
-        throw Error('Unverified files.');
       if (env.QA_BUDDY_SUPPORT_AUTOFIX !== '1' || env.QA_BUDDY_SUPPORT_PUBLISH !== '1') {
         await record('dry-run');
         return hold('Automatic publication disabled.');

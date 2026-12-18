@@ -54,6 +54,18 @@ export function checkCoverage(files) {
   return { production, tests: files.filter(testFile) };
 }
 
+// Only return source locations. Raw test output can contain customer data.
+export function failedTests(error) {
+  if (error.code !== 1 || error.killed || typeof error.stdout !== 'string') return [];
+  const paths = new Set();
+  for (const line of error.stdout.split(/^not ok \d+ /m).slice(1)) {
+    const match = line.match(/^\s*location: ['"]?(?:file:\/\/)?\/work\/app\/([\w./-]+\.test\.mjs:\d+:\d+)/m);
+    if (match && !match[1].includes('..')) paths.add(match[1]);
+    if (paths.size === 8) break;
+  }
+  return [...paths];
+}
+
 async function makeImage({ cwd, base, temp, deadline, run = command }) {
   const hash = createHash('sha256');
   for (const name of ['package.json', 'package-lock.json']) {
@@ -91,6 +103,8 @@ export async function verifyCandidate({ cwd, base, deadline, run = command }) {
     fail('Candidate must not contain staged changes.');
   const files = await changedFiles(cwd, base);
   if (!files.length) fail('Candidate has no changes.');
+  if (files.some(functional) && !files.some(testFile))
+    return { ok: false, failures: ['Functional change requires a regression test.'] };
   const coverage = checkCoverage(files);
   const root = await mkdtemp(join(tmpdir(), 'qa-buddy-candidate-gate-'));
   try {
@@ -106,7 +120,7 @@ export async function verifyCandidate({ cwd, base, deadline, run = command }) {
       'node --test apps/runner/*.test.mjs apps/api/*.test.mjs apps/dashboard/*.test.mjs packages/ai-gateway/*.test.mjs scripts/*.test.mjs apps/central/*.test.mjs',
       'node scripts/support-integration.mjs',
     ].join('\n');
-    await run(
+    const result = await run(
       'docker',
       [
         'run',
@@ -136,7 +150,12 @@ export async function verifyCandidate({ cwd, base, deadline, run = command }) {
         shell,
       ],
       { timeout: timeLeft(deadline) },
-    );
+    ).catch((error) => {
+      const failures = failedTests(error);
+      if (!failures.length) throw error;
+      return { failures };
+    });
+    if (result?.failures) return { ok: false, failures: result.failures };
     return { ok: true, image, files, coverage };
   } finally {
     await rm(root, { recursive: true, force: true });

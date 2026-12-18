@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { processOne } from './support/worker.mjs';
 import { reserveIssue } from './support/coordination.mjs';
-import { sessionArgs } from './support/codex-session.mjs';
+import { failedTests } from './support/test-gate.mjs';
+import { task, sessionArgs } from './support/codex-session.mjs';
 
 async function fixture(t) {
   const inbox = await mkdtemp(join(tmpdir(), 'codex-review-'));
@@ -62,7 +63,7 @@ async function fixture(t) {
 test('new functionality gets an isolated author, review, tests and publication before notification', async (t) => {
   const { run, calls, report, inbox } = await fixture(t);
   await run();
-  assert.deepEqual(calls, ['author', 'audit', 'test', 'publish', 'ready']);
+  assert.deepEqual(calls, ['author', 'test', 'audit', 'publish', 'ready']);
   assert.equal(JSON.parse(await readFile(join(inbox, report.id + '.codex.json'))).stage, 'published');
   await run();
   report.id = randomUUID();
@@ -100,4 +101,64 @@ test('Astra session has a bounded agent pool and networkless shell', () => {
     'permissions.issue.network.enabled=false',
   ])
     assert.ok(args.includes(value));
+});
+
+test('test and review feedback are corrected in place with fresh verification before one publication', async (t) => {
+  const { run, services, calls, inbox, report } = await fixture(t);
+  let tests = 0,
+    reviews = 0;
+  const sessions = [];
+  const verify = services.verify;
+  services.verify = async (args) => {
+    if (++tests === 1) return { ok: false, failures: ['apps/dashboard/uft.test.mjs:10:1'] };
+    return verify(args);
+  };
+  services.session = async (args) => {
+    sessions.push(args);
+    if (!args.review) return { decision: 'candidate' };
+    assert.equal(args.testsPassed, true);
+    return ++reviews === 1
+      ? { decision: 'needs-review', summary: 'Reset aliases on folder change' }
+      : { decision: 'approved' };
+  };
+  assert.equal((await run()).status, 'ready');
+  assert.equal(new Set(sessions.map((s) => s.cwd)).size, 1);
+  assert.equal(new Set(sessions.map((s) => s.directory)).size, 5);
+  assert.deepEqual(sessions[1].feedback.failedTests, ['apps/dashboard/uft.test.mjs:10:1']);
+  assert.match(task(report, false, sessions[3].feedback), /Reset aliases on folder change/);
+  assert.equal(tests, 3);
+  assert.deepEqual(calls, ['test', 'test', 'publish', 'ready']);
+  const audit = JSON.parse(await readFile(join(inbox, report.id + '.codex.json')));
+  assert.equal(audit.attempts.length, 3);
+  assert.equal(audit.attempts[1].reviewer.decision, 'needs-review');
+});
+test('persistent rejection stops after two corrections without publishing', async (t) => {
+  const { run, services, calls } = await fixture(t);
+  let authors = 0;
+  services.session = async ({ review }) => {
+    if (review) return { decision: 'needs-review', summary: 'Unresolved ambiguity' };
+    authors++;
+    return { decision: 'candidate' };
+  };
+  assert.equal((await run()).status, 'needs-review');
+  assert.equal(authors, 3);
+  assert.deepEqual(calls, ['test', 'test', 'test', 'needs-review']);
+});
+test('Docker outages do not cause edits or publish an unverified candidate', async (t) => {
+  const { run, services, calls } = await fixture(t);
+  services.verify = async () => {
+    throw Error('Docker unavailable');
+  };
+  assert.equal((await run()).status, 'needs-review');
+  assert.deepEqual(calls, ['author', 'needs-review']);
+});
+test('test failure feedback only includes bounded source locations', () => {
+  const error = {
+    code: 1,
+    stdout:
+      "not ok 2 - sensitive data\n  ---\n  location: '/work/app/apps/dashboard/uft.test.mjs:23:1'\n  error: sensitive\n",
+  };
+  assert.deepEqual(failedTests(error), ['apps/dashboard/uft.test.mjs:23:1']);
+  assert.deepEqual(failedTests({ ...error, code: 125 }), []);
+  assert.deepEqual(failedTests({ ...error, killed: true }), []);
 });
