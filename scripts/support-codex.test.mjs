@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { processOne } from './support/worker.mjs';
@@ -132,17 +133,74 @@ test('test and review feedback are corrected in place with fresh verification be
   assert.equal(audit.attempts.length, 3);
   assert.equal(audit.attempts[1].reviewer.decision, 'needs-review');
 });
-test('persistent rejection stops after two corrections without publishing', async (t) => {
+test('review continues past three attempts and publishes once after approval', async (t) => {
   const { run, services, calls } = await fixture(t);
   let authors = 0;
-  services.session = async ({ review }) => {
-    if (review) return { decision: 'needs-review', summary: 'Unresolved ambiguity' };
+  services.session = async ({ review, feedback }) => {
+    if (review)
+      return authors === 6
+        ? { decision: 'approved' }
+        : { decision: 'needs-review', summary: 'Finding ' + authors };
+    if (authors) assert.equal(feedback.reviewFindings, 'Finding ' + authors);
     authors++;
     return { decision: 'candidate' };
   };
-  assert.equal((await run()).status, 'needs-review');
-  assert.equal(authors, 3);
-  assert.deepEqual(calls, ['test', 'test', 'test', 'needs-review']);
+  assert.equal((await run()).status, 'ready');
+  assert.equal(authors, 6);
+  assert.deepEqual(calls, [...Array(6).fill('test'), 'publish', 'ready']);
+});
+
+test('a new lease resumes additions and edits without an early resolution or duplicate publish', async (t) => {
+  const { run, services, calls, inbox, report } = await fixture(t);
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+      },
+    }).trim();
+  let last,
+    late = false;
+  services.now = () => Date.now() + (late ? 26 * 60000 : 0);
+  services.clone = async (root, cwd) => {
+    git(root, 'init', '-q', '-b', 'main', cwd);
+    await writeFile(join(cwd, 'file.js'), 'before\n');
+    git(cwd, 'add', 'file.js');
+    git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base');
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  delete services.check;
+  services.verify = async () => ({ ok: true, files: ['file.js', 'file.test.mjs'] });
+  services.session = async ({ review, feedback, cwd }) => {
+    if (review) {
+      if (cwd !== last) return { decision: 'approved' };
+      late = true;
+      return { decision: 'needs-review', summary: 'Check missing branch' };
+    }
+    if (!last) {
+      last = cwd;
+      await writeFile(join(cwd, 'file.js'), 'edit\n');
+      await writeFile(join(cwd, 'file.test.mjs'), 'test\n');
+    } else {
+      assert.notEqual(cwd, last);
+      assert.equal(feedback.reviewFindings, 'Check missing branch');
+      assert.equal(await readFile(join(cwd, 'file.js'), 'utf8'), 'edit\n');
+      assert.equal(await readFile(join(cwd, 'file.test.mjs'), 'utf8'), 'test\n');
+    }
+    return { decision: 'candidate' };
+  };
+  assert.equal((await run()).deferred, true);
+  const saved = join(inbox, report.id + '.pending.json');
+  assert.equal((await stat(saved)).mode & 0o777, 0o600);
+  assert.deepEqual(calls, []);
+  late = false;
+  report.lease = randomUUID();
+  assert.equal((await run()).status, 'ready');
+  assert.deepEqual(calls, ['publish', 'ready']);
+  await assert.rejects(stat(saved), { code: 'ENOENT' });
 });
 test('Docker outages do not cause edits or publish an unverified candidate', async (t) => {
   const { run, services, calls } = await fixture(t);

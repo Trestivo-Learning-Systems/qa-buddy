@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile, lstat } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, lstat, readFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { withIssueLock } from './coordination.mjs';
+import { issueFingerprint, withIssueLock } from './coordination.mjs';
 import { runSession } from './codex-session.mjs';
 import { verifyCandidate } from './test-gate.mjs';
 import { publishCandidate } from './publish-codex.mjs';
@@ -60,9 +60,45 @@ export async function inspect(cwd, base) {
   return paths.sort();
 }
 
+// Carry a rejected diff across relay leases without preserving a mutable Git
+// checkout. Always apply to a fresh clone of the exact reviewed base.
+async function checkpoint({ cwd, base, root, report, audit, resume }) {
+  const additions = (await git(cwd, 'ls-files', '--others', '--exclude-standard', '-z'))
+    .split('\0')
+    .filter(Boolean);
+  if (additions.length) await git(cwd, 'add', '--intent-to-add', '--', ...additions);
+  const path = join(root, 'pending.patch');
+  await git(cwd, 'diff', '--binary', '--no-ext-diff', '--no-textconv', '--output=' + path, base, '--');
+  const patch = await readFile(path, 'base64');
+  if (!patch) throw Error('No changes to resume.');
+  const data = { fingerprint: issueFingerprint(report), base, patch, attempts: audit.attempts };
+  await writeFile(resume + '.tmp', JSON.stringify(data), { mode: 0o600 });
+  await rename(resume + '.tmp', resume);
+}
+
+async function restore({ cwd, base, root, report, resume }) {
+  const data = await readFile(resume, 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!data) return [];
+  const prior = JSON.parse(data);
+  if (prior.fingerprint !== issueFingerprint(report)) throw Error('Resume identity changed.');
+  if (prior.base !== base) {
+    // Reinvestigate on the new main instead of replaying a stale patch.
+    await rename(resume, resume + '.superseded');
+    return [];
+  }
+  const path = join(root, 'pending.patch');
+  await writeFile(path, Buffer.from(prior.patch, 'base64'), { mode: 0o600 });
+  await git(cwd, 'apply', '--binary', path);
+  await inspect(cwd, base);
+  return prior.attempts;
+}
+
 export async function reviewIssue(
   { report, inbox, env, deadline = Date.now() + 42 * 60000 },
   {
+    now = Date.now,
     clone = checkout,
     session = runSession,
     check = inspect,
@@ -84,12 +120,17 @@ export async function reviewIssue(
       const base = (audit.base = await clone(root, cwd));
       // The relay lease is finite. Leave time for CI, publication and resolution.
       const workUntil = deadline - 9 * 60000;
-      const attempts = (audit.attempts = []);
-      let feedback, files;
-      for (let number = 1; number <= 3; number++) {
-        if (workUntil - Date.now() < 60000) {
-          await record('held');
-          return hold('Insufficient lease time for another verified attempt.');
+      const resume = join(inbox, report.id + '.pending.json');
+      const context = { root, cwd, base, report, audit, resume };
+      const attempts = (audit.attempts = await restore(context));
+      let feedback = attempts.at(-1)?.feedback,
+        files;
+      for (let number = attempts.length + 1; ; number++) {
+        // Allow a correction, isolated tests and review to complete before CI.
+        if (feedback && workUntil - now() < 15 * 60000) {
+          await checkpoint(context);
+          await record('awaiting-next-lease');
+          return { deferred: true, reason: 'Corrections saved for the next claim.' };
         }
         const attempt = { number };
         attempts.push(attempt);
@@ -132,14 +173,15 @@ export async function reviewIssue(
             deadline: Math.min(workUntil, Date.now() + 5 * 60000),
           });
           if (audit.reviewer.decision === 'approved') break;
+          if (!audit.reviewer.summary?.trim()) {
+            await record('held');
+            return hold('No actionable review feedback.');
+          }
           feedback = { reviewFindings: audit.reviewer.summary };
         }
         attempt.feedback = feedback;
-        if (number === 3) {
-          await record('held');
-          return hold('Correction limit reached without passing tests and independent approval.');
-        }
       }
+      await rm(resume, { force: true });
       if (env.QA_BUDDY_SUPPORT_AUTOFIX !== '1' || env.QA_BUDDY_SUPPORT_PUBLISH !== '1') {
         await record('dry-run');
         return hold('Automatic publication disabled.');

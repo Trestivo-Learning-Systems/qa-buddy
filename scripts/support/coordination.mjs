@@ -153,7 +153,13 @@ export async function withIssueLock(
         await unlink(file);
         return { deferred: true, reason: genericReason };
       }
-      const result = validResult(await review());
+      const outcome = await review();
+      if (outcome?.deferred === true) {
+        // A checkpoint is not a completed result. Let the relay re-lease it.
+        await unlink(file);
+        return outcome;
+      }
+      const result = validResult(outcome);
       await atomicJson(file, {
         fingerprint: key,
         reportId: report.id,
