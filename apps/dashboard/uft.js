@@ -120,7 +120,10 @@ async function readDescriptor(file, project, root, actions, owner, addAlias) {
         const label = section[1].trim();
         for (const alias of new Set([label, '[' + label + ']', line.slice(0, eq).trim()])) {
           if (alias && !/["\x00-\x1f]/.test(alias))
-            addAlias(project, alias, null, at, 'Blocked ambiguous .usr section or alias');
+            addAlias(project, alias, null, {
+              source: at,
+              problem: 'Blocked ambiguous .usr section or alias',
+            });
         }
       }
       active = section[1].trim().toLowerCase() === 'actions';
@@ -157,12 +160,47 @@ async function readDescriptor(file, project, root, actions, owner, addAlias) {
           : null;
     const bracket = /^\[([^\]]+)\]$/.exec(name);
     for (const alias of new Set([name, bracket?.[1].trim()].filter(Boolean)))
-      addAlias(project, alias, problem ? null : key, at + ' automatic alias', problem);
+      addAlias(project, alias, problem ? null : key, {
+        source: at + ' automatic alias',
+        problem,
+        descriptor: true,
+      });
   }
 }
 
 function projectFor(root) {
   return root.key === 'action0' ? '' : root.key.slice(0, -'/action0'.length);
+}
+
+// Only split between complete supported expressions. A sheet argument can contain a comma.
+function bindInputs(input, names, data) {
+  const args = new Map();
+  if (!input) return names ? null : args;
+  const order = names ?? ['input'];
+  const token = /(DataTable\("\w+"(?:,\s*dtGlobalSheet)?\)|Parameter\("\w+"\))\s*(,\s*|$)/iy;
+  for (const [index, name] of order.entries()) {
+    const match = token.exec(input);
+    if (!match || Boolean(match[2]) !== (index < order.length - 1)) return null;
+    const value = data(match[1]);
+    if (!value) return null;
+    args.set(name, value);
+  }
+  return args;
+}
+
+function reviewedOrder(parameters) {
+  if (!Array.isArray(parameters) || !parameters.length) return null;
+  const order = new Set();
+  for (const name of parameters) {
+    if (typeof name !== 'string' || !/^[a-z]\w*$/i.test(name)) return null;
+    order.add(name.toLowerCase());
+  }
+  return order.size === parameters.length ? [...order] : null;
+}
+
+function qualified(name) {
+  // A preceding qualifier can itself end in ']' before the final suffix.
+  return typeof name === 'string' && /\S\s*\[[^\[\]]+\]$/.test(name);
 }
 
 export async function readUft(files, approvedCsv, reviewedAliases = {}) {
@@ -172,9 +210,11 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
     actions = new Map(),
     selectedActions = new Map(),
     repos = new Map();
+  const folder = files[0]?.webkitRelativePath.split('/')[0];
   for (const file of files) {
     const selectedPath = file.webkitRelativePath;
     const path = selectedPath.split('/').slice(1).join('/');
+    if (!folder || !selectedPath.startsWith(folder + '/')) throw Error('Choose a single UFT folder.');
     if (path.length > 512 || !path || /(^|\/)\.\.?(\/|$)|[\\\x00-\x1f]/.test(path))
       throw Error('Invalid project path.');
     const key = path.toLowerCase();
@@ -219,8 +259,11 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
   const aliases = new Map(roots.map((root) => [projectFor(root), new Map()]));
   const sharedAliases = new Map();
   const provenance = new Map();
+  const numberedActionNames = new Map();
+  // Signatures belong to actions. A null order marks invalid or conflicting reviews.
+  const inputOrders = new Map();
   const descriptorErrors = new Map();
-  const addAlias = (project, alias, key, source = 'reviewed alias', problem) => {
+  const addAlias = (project, alias, key, { source, problem, descriptor } = {}) => {
     if (typeof alias !== 'string' || !alias || alias.length > 4096 || /["\x00-\x1f]/.test(alias))
       throw Error('Invalid action alias.');
     const names = project == null ? sharedAliases : aliases.get(project);
@@ -228,8 +271,17 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
     if (!names.has(normalized)) names.set(normalized, new Set());
     const targets = names.get(normalized);
     targets.add(key);
+    if (descriptor && key && /(?:^|\/)action\d+$/.test(key)) {
+      if (!numberedActionNames.has(key)) numberedActionNames.set(key, new Set());
+      numberedActionNames.get(key).add(normalized);
+    }
     if (!provenance.has(targets)) provenance.set(targets, []);
-    provenance.get(targets).push({ source, problem });
+    provenance.get(targets).push({
+      source: source ?? 'reviewed alias',
+      reviewed: !source,
+      problem,
+      descriptor,
+    });
   };
   const metadataNames = new Map();
   for (const [key, file] of assets) {
@@ -255,7 +307,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
   for (const [key, names] of metadataNames) {
     const root = owner(key);
     const project = root ? projectFor(root) : null;
-    for (const name of names) addAlias(project, name, key, 'ActionInfo metadata');
+    for (const name of names) addAlias(project, name, key, { source: 'ActionInfo metadata' });
   }
   for (const [path, file] of assets) {
     if (!path.endsWith('.usr')) continue;
@@ -266,16 +318,24 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
     if (error) descriptorErrors.set(root, error);
   }
   const warnings = [];
-  const selectedFolder = files[0].webkitRelativePath.split('/')[0].toLowerCase() + '/';
+  const selectedFolder = folder.toLowerCase() + '/';
   for (const [path, names] of Object.entries(reviewedAliases)) {
     if (
       !Array.isArray(names) ||
+      names.some((entry) => typeof entry !== 'string' && (!entry || typeof entry.name !== 'string'))
+    )
+      throw Error('Use reviewed aliases with ordered input names.');
+    if (
       !path ||
       /[\\\x00-\x1f]/.test(path) ||
       path.split('/').some((part) => !part || part === '.' || part === '..') ||
       path !== path.trim()
-    )
-      throw Error('Use project-relative action paths and alias arrays.');
+    ) {
+      if (!names.length || !names.every((entry) => qualified(entry.name ?? entry)))
+        throw Error('Use project-relative action paths and alias arrays.');
+      for (const entry of names) addAlias(null, entry.name ?? entry, null);
+      continue;
+    }
     const full = path.toLowerCase();
     const key = selectedActions.get(full);
     const relative = full.startsWith(selectedFolder) ? full.slice(selectedFolder.length) : null;
@@ -286,12 +346,20 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
       if (key) warnings.push('Choose an action inside a project or the shared folder.');
       // An unscoped mapping must block that name, including a direct folder
       // match. Other names and workflows remain available for review.
-      for (const alias of names) addAlias(null, alias, null);
+      for (const entry of names) addAlias(null, entry.name ?? entry, null);
       continue;
     }
     // Preserve an unresolved target in its own scope. Never silently fall back
     // to another folder with the same logical name.
-    for (const alias of names) addAlias(targetRoot ? projectFor(targetRoot) : null, alias, key ?? null);
+    for (const entry of names) {
+      if (key && typeof entry !== 'string') {
+        const order = reviewedOrder(entry.parameters);
+        const previous = inputOrders.get(key);
+        if (previous === undefined) inputOrders.set(key, order);
+        else if (previous && previous.join() !== order?.join()) inputOrders.set(key, null);
+      }
+      addAlias(targetRoot ? projectFor(targetRoot) : null, entry.name ?? entry, key ?? null);
+    }
   }
   let rows = [{}];
   if (approvedCsv) {
@@ -376,25 +444,42 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           }
           const data = (expr) => {
             const col = /^DataTable\("(\w+)"(?:,\s*dtGlobalSheet)?\)$/i.exec(expr);
-            return col && Object.hasOwn(row, col[1])
-              ? row[col[1]]
-              : /^Parameter\("Input"\)$/i.test(expr)
-                ? param
-                : undefined;
+            if (col && Object.hasOwn(row, col[1])) return row[col[1]];
+            const input = /^Parameter\("(\w+)"\)$/i.exec(expr);
+            return input && param?.get(input[1].toLowerCase());
           };
           const call = /^RunAction\s+"([^"]+)"(?:,\s*oneIteration(?:,\s*(.+))?)?$/i.exec(line);
           if (call) {
             const child = call[1].replaceAll('\\', '/').toLowerCase();
             record(trace, at + ' RunAction');
-            const arg = call[2] && data(call[2]);
             const local = scope ? aliases.get(project)?.get(child) : null;
             const common = sharedAliases.get(child);
-            const candidates = new Set(local);
+            const relative = project ? project + '/' + child : child;
+            const direct = [relative, selectedActions.get(child), child].filter(
+              (key) => key && actions.has(key) && visible(key),
+            );
+            const explicitPath = child.includes('/') && direct.length > 0;
+            // A local review can establish a missing alias, but cannot resolve a
+            // descriptor collision. Keep all ordinary candidates for ambiguity checks.
+            const localSources = provenance.get(local) ?? [];
+            const hasDescriptor = localSources.some((entry) => entry.descriptor);
+            const external =
+              !explicitPath &&
+              qualified(child) &&
+              (hasDescriptor
+                ? [...local].some((key) => numberedActionNames.get(key)?.size > 1)
+                : !localSources.some((entry) => entry.reviewed));
+            let localConflict = false;
+            const candidates = new Set(external ? [] : local);
+            let reviewedShared = false;
             for (const key of common ?? []) candidates.add(key);
             let issue;
             const sources = [];
             for (const set of [local, common]) {
-              for (const { source, problem } of provenance.get(set) ?? []) {
+              for (const entry of provenance.get(set) ?? []) {
+                const { source, problem } = entry;
+                if (external && set === local && !entry.descriptor) localConflict = true;
+                if (set === common && entry.reviewed) reviewedShared = true;
                 sources.push(source);
                 record(trace, at + ' mapped via ' + source);
                 if (problem) issue = problem + ' at ' + source;
@@ -406,11 +491,17 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
               gap(issue);
               continue;
             }
-            const relative = project ? project + '/' + child : child;
-            for (const key of [relative, selectedActions.get(child), child]) {
-              if (key && actions.has(key) && visible(key)) candidates.add(key);
-            }
+            for (const key of direct) candidates.add(key);
+            const context = sources.length ? ' Mapped via ' + sources.join(', ') : '';
             const target = candidates.size === 1 ? [...candidates][0] : null;
+            if (external && (localConflict || local?.size > 1 || !reviewedShared || !target || !shared(target))) {
+              dependencyBlocked = true;
+              const reason = localConflict || local?.size > 1 || candidates.size > 1
+                ? 'Ambiguous external action.'
+                : 'Unresolved external action.';
+              gap(reason + ' Supply one reviewed alias to a selected top-level Shared action.' + context);
+              continue;
+            }
             const declared = metadataNames.get(target);
             if (candidates.size > 1 || (declared?.size > 1 && declared.has(child))) {
               dependencyBlocked = true;
@@ -420,11 +511,15 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
               gap('Missing action or unresolved action alias');
             } else if (active.has(target) || active.size > 24) {
               dependencyBlocked = true;
-              gap('Recursive or excessive action nesting');
-            } else if (call[2] && !arg) {
-              dependencyBlocked = true;
-              gap('Unresolved action parameter');
-            } else await visit(target, arg, at);
+              gap('Recursive or excessive action nesting' + context);
+            } else {
+              const order = inputOrders.get(target);
+              const inputs = order === null ? null : bindInputs(call[2], order, data);
+              if (!inputs) {
+                dependencyBlocked = true;
+                gap('Unresolved action parameter. Supply unique reviewed input names (letters, digits or underscores, starting with a letter) in declaration order after | and matching synthetic DataTable values. Literals withheld.' + context);
+              } else await visit(target, inputs, at);
+            }
             if (budget < 0) return;
             continue;
           }
@@ -504,7 +599,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
               continue;
             }
             if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value)) {
-              gap('Bind approved synthetic data via DataTable or Parameter("Input") from RunAction. Literal or unsupported value withheld.');
+              gap('Bind approved synthetic data via DataTable or Parameter using reviewed RunAction input names in declaration order. Literal or unsupported value withheld.');
               continue;
             }
             step = (fill ? 'fill ' : 'exact-name ') + '@id:' + id + ' = ' + value;

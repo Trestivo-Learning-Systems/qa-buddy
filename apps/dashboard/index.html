@@ -711,10 +711,12 @@ upload Evidence = sample.pdf | see Ready</pre
         <label>Synthetic data<input id="uftData" type="file" accept=".csv" /></label>
         <label>Reviewed action aliases (optional)
           <textarea id="uftAliases" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"
-            placeholder="AuditPanel = Orchid/Action1" aria-describedby="uftAliasHelp"></textarea>
+            placeholder="AuditPanel = Suite/Orchid/Action1" aria-describedby="uftAliasHelp"></textarea>
         </label>
         <small id="uftAliasHelp">Enter one name = folder path per line. Include the folder you select.
-          For example, AuditPanel = Suite/Orchid/Action1. Aliases apply to the next import only.</small>
+          For qualified external actions, map the full name to a top-level Shared folder.
+          Append reviewed input names in declaration order, for example
+          Inspect [Library] = Suite/Shared/Panel | Item, Caption. Aliases apply to the next import only.</small>
         <label>UFT project<input id="uftFolder" type="file" webkitdirectory multiple /></label>
       </details>
       <label>Add documents<input type="file" multiple id="migrationFiles" accept=".txt,.md,.markdown,.csv,.tsv,.docx,.xlsx,.pdf,.json" /></label>

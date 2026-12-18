@@ -1,13 +1,19 @@
 const $ = (id) => document.getElementById(id);
 
-function parseAliases(text) {
+export function parseAliases(text) {
   const aliases = Object.create(null);
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     if (!line.trim()) continue;
     const pair = line.split('=').map((part) => part.trim());
     if (pair.length !== 2 || !pair[0] || pair[0].length>120 || /["\x00-\x1f]/.test(pair[0]) || !pair[1])
       throw Error('Alias line ' + (index + 1) + ' must use name = folder path.');
-    (aliases[pair[1]] ??= []).push(pair[0]);
+    const parts = pair[1].split('|').map((part) => part.trim());
+    const [path, inputs] = parts;
+    if (!path || parts.length > 2)
+      throw Error('Alias line ' + (index + 1) + ' must use name = folder path | First, Second.');
+    (aliases[path] ??= []).push(inputs !== undefined
+      ? { name: pair[0], parameters: inputs.split(',').map((name) => name.trim()) }
+      : pair[0]);
   }
   return aliases;
 }
