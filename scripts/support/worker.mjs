@@ -336,7 +336,7 @@ async function request(origin, path, token, body) {
   return response.json();
 }
 
-export async function processOne(env = process.env, fetcher = request) {
+export async function processOne(env = process.env, fetcher = request, services) {
   const origin = endpoint(env.QA_BUDDY_SUPPORT_URL);
   const token = env.QA_BUDDY_REVIEW_TOKEN;
   if (!token || token.length < 24) throw problem('QA_BUDDY_REVIEW_TOKEN is required.');
@@ -352,6 +352,15 @@ export async function processOne(env = process.env, fetcher = request) {
     const { status, release } = JSON.parse(prior);
     await fetcher(origin, '/resolve', token, { id: claimed.id, lease: claimed.lease, status, release });
     return { claimed: true, id: claimed.id, status, recovered: true };
+  }
+  if (env.QA_BUDDY_SUPPORT_CODEX === '1') {
+    const { reviewIssue } = await import('./codex-review.mjs');
+    const result = await reviewIssue({ report: claimed, inbox, env }, services);
+    if (result.deferred) return { claimed: true, id: claimed.id, deferred: true };
+    await writeFile(receipt, JSON.stringify(result), { mode: 0o600 });
+    const { status, release } = result;
+    await fetcher(origin, '/resolve', token, { id: claimed.id, lease: claimed.lease, status, release });
+    return { claimed: true, id: claimed.id, status };
   }
   let review = safeReview(claimed);
   // A proposal is saved beside the report for a human. It never enables a
