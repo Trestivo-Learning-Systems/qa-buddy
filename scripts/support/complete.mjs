@@ -85,7 +85,7 @@ export async function main(argv = process.argv.slice(2), dependencies) {
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href))
   main().catch((error) => {
     console.error('Issue completion failed.', error.message);
     process.exitCode = 2;

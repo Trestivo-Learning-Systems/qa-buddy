@@ -440,7 +440,7 @@ export async function main(env = process.env) {
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href))
   main().catch((error) => {
     console.error('QA Buddy support review unavailable.', error.message);
     process.exitCode = 2;

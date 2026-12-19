@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -150,3 +152,22 @@ test('a staged ready result retries only delivery after a relay failure', async 
   assert.ok(Date.parse(delivered.acceptedAt));
   assert.ok(!JSON.stringify(delivered).includes(second));
 });
+
+test(
+  'support commands never silently succeed through a symlinked directory',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { inbox } = await fixture(t);
+    const path = join(inbox, 'commands');
+    await symlink(fileURLToPath(new URL('./support/', import.meta.url)), path, 'dir');
+    for (const file of ['coordination', 'complete', 'worker']) {
+      // No credentials and no arguments. Every entry point should reject the invocation.
+      const result = spawnSync(process.execPath, [join(path, file + '.mjs')], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH },
+      });
+      assert.equal(result.status, 2, file + ' never ran');
+      assert.match(result.stderr, /required|failed/i);
+    }
+  },
+);

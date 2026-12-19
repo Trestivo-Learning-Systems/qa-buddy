@@ -287,7 +287,7 @@ async function command() {
   throw Error('Use reserve ISSUE_UUID [INBOX] [MINUTES] or release ISSUE_UUID [INBOX].');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href))
   command().catch((error) => {
     console.error('Issue coordination failed.', error.message);
     process.exitCode = 2;
