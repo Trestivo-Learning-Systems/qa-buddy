@@ -120,7 +120,7 @@ export function planSafety(script) {
     warnings.push(
       'This plan can change data or uses a sensitive-looking field. Use a disposable test tenant and synthetic values.',
     );
-  if (/\b(fill|click|shortcut|submit)\b/.test(text) && !/\b(reset|cleanup|fixture)\b/.test(text))
+  if (/\b(fill|click|select-item|set-check|set-radio|shortcut|submit)\b/.test(text) && !/\b(reset|cleanup|fixture)\b/.test(text))
     warnings.push(
       'This plan has state-changing steps. Confirm the test data is unique or reset outside QA Buddy before replaying.',
     );

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validStep } from './step-syntax.mjs';
+import { assertion, requirementLines, validStep } from './step-syntax.mjs';
 
 test('Windows and migration validation require complete scoped selectors', () => {
   for (const app of [undefined, { kind: 'windows' }]) {
@@ -24,4 +24,25 @@ test('web and Electron treat the Windows scope prefix as literal label text', ()
     assert.equal(validStep('fill @scope:password = example', { kind }), false);
     assert.equal(validStep('click @scope:desk|reload', { kind }), false);
   }
+});
+
+test('state verbs remain ordinary requirement text outside Windows', () => {
+  const lines = ['select-item details', 'set-check preference', 'as guest: edge: Set-Radio options'];
+  for (const kind of ['web', 'electron', 'android', 'ios', undefined])
+    assert.deepEqual(requirementLines(lines.join('\n'), kind), lines.map(line => 'see ' + line));
+  assert.deepEqual(requirementLines(lines.join('\n'), 'windows'), lines);
+});
+
+test('Windows state actions require bounded IDs, exact values and a separate assertion', () => {
+  for (const step of ['select-item @id:Region = North shore', 'set-check @scope:Main/Archive = OFF',
+    'set-radio @id:Local = ON']) {
+    assert.ok(validStep(step));
+    assert.ok(validStep(step, { kind: 'windows' }));
+    assert.ok(!validStep(step, { kind: 'web' }));
+    assert.deepEqual(requirementLines(step, 'windows'), [step]);
+    assert.ok(!assertion.test(step));
+  }
+  for (const step of ['set-check @id:Archive = Maybe', 'set-radio @id:Local = OFF', 'select-item Region = North',
+    'set-check @scope:Main//Archive = ON', 'select-item @id:secret = North', 'select-item @id:Region = A | click B'])
+    assert.ok(!validStep(step));
 });

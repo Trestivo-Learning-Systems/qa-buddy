@@ -40,7 +40,8 @@ export function requirementLines(text, kind) {
     if (/^(?:api GET|outcome|exact-name|exact-button-text|exact-tab-selection|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
       return line;
     // Keep ordinary requirements like "Submit the form" as text.
-    if (kind === 'windows' && windowsAction(body.split('|', 1)[0].trim())) return line;
+    if (kind === 'windows' && (/^(select-item|set-check|set-radio) /i.test(body) ||
+        windowsAction(body.split('|', 1)[0].trim()))) return line;
     return `see ${line}`;
   });
 }
@@ -76,6 +77,12 @@ export function tabPlanIssue(steps, app) {
 }
 
 export function validStep(step, app) {
+  if (typeof step === 'string' && /^(select-item|set-check|set-radio) /.test(step)) {
+    const match = /^(select-item|set-check|set-radio) (@id:[\w.-]{1,80}|@scope:[\w.-]{1,80}(?:\/[\w.-]{1,80}){1,8}) = ([\w.-][\w .-]{0,98})$/.exec(step);
+    return (!app || app.kind === 'windows') && step.length <= 250 && step.trim() === step &&
+      !!match && !sensitiveIdentifier.test(match[2]) &&
+      (match[1] === 'select-item' || match[3] === 'ON' || (match[1] === 'set-check' && match[3] === 'OFF'));
+  }
   // Migration validates Windows paths before a target is selected.
   const windowsSyntax = !app || app.kind === 'windows';
   if (windowsSyntax && typeof step === 'string' && /^available\s+@scope:/.test(step)) return false;

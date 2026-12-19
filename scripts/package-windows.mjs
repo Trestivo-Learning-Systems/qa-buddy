@@ -14,7 +14,7 @@ const out = 'artifacts/downloads';
 await mkdir(out, { recursive: true });
 const dir = await mkdtemp(join(out, '.build-'));
 try {
-  for (const name of ['Program.cs', 'OwnedDesktop.cs', 'IdentityCheck.cs', 'DateReceipt.cs', 'QABuddy.DesktopAgent.csproj'])
+  for (const name of ['Program.cs', 'OwnedDesktop.cs', 'FormsState.cs', 'IdentityCheck.cs', 'DateReceipt.cs', 'QABuddy.DesktopAgent.csproj'])
     await copyFile(join('infra/windows/agent', name), join(dir, name));
   execFileSync(
     'dotnet',

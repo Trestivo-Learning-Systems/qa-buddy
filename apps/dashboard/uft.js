@@ -816,7 +816,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
               'Unresolved With scope. ' + mapWindows);
             continue;
           }
-          const op =
+          const state = /^\.(SwfComboBox|SwfCheckBox|SwfRadioButton)\("([^"]+)"\)\.(.+)$/i.exec(control);
+          const op = state ||
             /^\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject|SwfTab)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"([^"]+)"\s*,\s*(.+))$/i.exec(
               control,
             );
@@ -869,7 +870,19 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
           blockedCheckpoint = checkpoint;
           const tab = /^SwfTab$/i.test(kind);
           let operation = 'exact-name';
-          if (checkpoint) {
+          let desired;
+          if (state) {
+            const radio = /^SwfRadioButton$/i.test(kind);
+            const combo = /^SwfComboBox$/i.test(kind);
+            operation = radio ? 'set-radio' : combo ? 'select-item' : 'set-check';
+            const argument = (combo ? /^Select\s+(.+)$/i : /^Set\s+(.+)$/i).exec(method);
+            desired = radio ? (/^Set$/i.test(method) && 'ON') : argument && data(argument[1]);
+            if (typeof desired !== 'string' || (combo ? !/^[\w.-][\w .-]{0,98}$/.test(desired) : !/^(ON|OFF)$/i.test(desired))) {
+              gap(unsupported(control) + ' Use synthetic item data, ON/OFF data or argument-free radio Set.');
+              continue;
+            }
+            if (!combo) desired = desired.toUpperCase();
+          } else if (checkpoint) {
             if (/^SwfButton$/i.test(kind) && /^text$/i.test(property)) operation = 'exact-button-text';
             else if (tab && /^selection$/i.test(property)) operation = 'exact-tab-selection';
             else if (tab || !/^(name|acc_name)$/i.test(property)) {
@@ -883,6 +896,10 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
           const selectorWindows = windows.length === 1 ? [root] : windows;
           const scoped = selectorWindows.length > 1 || selectorWindows[0].id !== undefined;
           const id = mappedId(obj, selectorWindows);
+          if (state && !id) {
+            gap(unsupported(control) + ' Map a unique non-sensitive AutomationId.');
+            continue;
+          }
           let selector = '@id:' + id;
           if (scoped) {
             const parts = [...selectorWindows, { label: obj, id }];
@@ -915,7 +932,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             controlNames.set(selector, name);
           }
           let step;
-          if (/^click$/i.test(method)) step = 'click ' + selector;
+          if (state) step = operation + ' ' + selector + ' = ' + desired;
+          else if (/^click$/i.test(method)) step = 'click ' + selector;
           else {
             const fill = /^set\s/i.test(method);
             const literal = checkpoint && operation !== 'exact-name' && /^"(?:[^"]|"")*"$/.test(expression);

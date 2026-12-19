@@ -166,6 +166,39 @@ async function check(backend, mode) {
       // A missing property invalidates the window pin before the next checkpoint.
       if (refusal) await session.snapshot();
     }
+    if (mode === 'forms-state') {
+      for (const label of ['Nor', 'East', 'South', 'north'])
+        await assert.rejects(session.step('select-item @id:Region = ' + label), /dropdown item/i);
+      await assert.rejects(session.step('select-item @id:Region = West'), /unique dropdown item/i);
+      await assert.rejects(session.step('set-check @id:Finish = ON'), /control type/i);
+      await assert.rejects(session.step('select-item @id:Alias = Ridge'), /exact native dropdown item/i);
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      await session.step('select-item @id:Alias = Plain');
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      await session.step('set-check @id:Cycle = ON');
+      await assert.rejects(session.step('set-check @id:Cycle = OFF'), /two-state checkbox/);
+      await session.step('set-check @id:Cycle = ON');
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      await assert.rejects(session.step('set-check @id:Revert = ON'), /confirm requested check state/);
+      await session.step('set-check @id:Revert = OFF');
+      for (const prefix of ['@scope:Main/', '@id:']) {
+        await session.step('select-item ' + prefix + 'Region = North');
+        await session.step('set-check ' + prefix + 'Archive = ON');
+        await session.step('set-radio ' + prefix + 'Local = ON');
+      }
+      await session.step('set-check @id:Archive = OFF');
+      await session.step('exact-name @id:Finish = Complete');
+      assert.equal(await readFile(actions, 'utf8'), 'VLCRC');
+      await assert.rejects(session.step('select-item @id:Changing = Middle'), /dropdown item/i);
+      assert.equal(await readFile(actions, 'utf8'), 'VLCRCD');
+      await session.step('select-item @id:Changing = Start');
+      await assert.rejects(session.step('select-item @id:Closing = River'), /multiple dropdown items match/i);
+      assert.equal(await readFile(actions, 'utf8'), 'VLCRCDM');
+      await session.step('select-item @id:Closing = Forest');
+      await session.step('select-item @id:Closing = Forest');
+      await session.step('exact-name @id:Finish = Complete');
+      return;
+    }
     if (mode === 'stock-tabs') {
       await tabSequence('@id:Workspace', 'Project list', ['Project']);
       await tabSequence('@scope:Main/Workspace', 'Project list', ['Project']);
@@ -339,6 +372,7 @@ try {
           'uppercase',
           'checkpoint-button',
           'checkpoint-tabs',
+          ...(backend === 'uia3' ? ['forms-state'] : []),
           'stock-tabs',
           'checkpoint',
           'replaced',

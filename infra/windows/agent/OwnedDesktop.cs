@@ -136,6 +136,90 @@ sealed class OwnedDesktop : IDisposable
             throw new Refusal("Cannot verify an owned, visible Windows Forms control.");
     }
 
+    public void VerifyStateControl(Candidate owner, IntPtr handle, bool combo)
+    {
+        VerifyFormsControl(owner, handle, combo ? "COMBOBOX" : "BUTTON");
+        // Custom renderers need not display the accessible item text.
+        if (combo && (GetWindowLong(handle, -16) & 0x33) != 3)
+            throw new Refusal("Use a standard non-editable Windows Forms dropdown.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboBoxInfo
+    {
+        public int Size;
+        public Rect Item, Button;
+        public uint ButtonState;
+        public IntPtr Combo, Edit, List;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetComboBoxInfo(IntPtr handle, ref ComboBoxInfo info);
+
+    public IntPtr ComboList(Candidate owner, IntPtr handle)
+    {
+        VerifyStateControl(owner, handle, true);
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (!GetComboBoxInfo(handle, ref info) || info.Combo != handle || info.List == 0 ||
+            GetWindowThreadProcessId(info.List, out var pid) == 0 || pid != Pid)
+            throw new Refusal("Cannot verify dropdown list ownership.");
+        return info.List;
+    }
+
+    public void VerifyTwoStateCheck(Candidate owner, IntPtr handle)
+    {
+        VerifyStateControl(owner, handle, false);
+        // UIA ToggleState.On does not tell us whether the next state is
+        // indeterminate. Owner-drawn and BS_3STATE controls are ambiguous.
+        if ((GetWindowLong(handle, -16) & 0xF) is not (2 or 3)) // BS_CHECKBOX, BS_AUTOCHECKBOX
+            throw new Refusal("Cannot verify a two-state checkbox before clearing it.");
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindComboItem(IntPtr handle, uint message, nint start,
+        string text, uint flags, uint timeout, out nuint index);
+
+    public void VerifyUniqueItem(Candidate owner, IntPtr handle, int index, string expected)
+    {
+        VerifyStateControl(owner, handle, true);
+        // CB_FINDSTRINGEXACT starts AFTER the supplied row and wraps. Only
+        // a unique match returns to that row. Refuse case aliases as well.
+        if (FindComboItem(handle, 0x158, index, expected, 3, 800, out var found) == 0 ||
+            found != (nuint)index)
+            throw new Refusal("Cannot confirm a unique dropdown item.");
+
+        // The lookup ignores case and UIA can expose an alias. Read the
+        // indexed native string both before selection and after collapse.
+        if (SendMessageTimeout(handle, 0x149 /* CB_GETLBTEXTLEN */, index, 0, 3, 800, out var size) == 0 ||
+            size != (nuint)expected.Length)
+            throw new Refusal("Cannot confirm exact native dropdown item.");
+        VerifyStateControl(owner, handle, true);
+        var label = new StringBuilder(65536);
+        if (ReadCaption(handle, 0x148 /* CB_GETLBTEXT */, index, label, 3, 800, out var copied) == 0 ||
+            copied != size || !string.Equals(label.ToString(), expected, StringComparison.Ordinal))
+            throw new Refusal("Cannot confirm exact native dropdown item.");
+    }
+
+    public bool ComboText(Candidate owner, IntPtr handle, string expected)
+    {
+        VerifyStateControl(owner, handle, true);
+        var text = new StringBuilder(128);
+        return ReadCaption(handle, 0x000D /* WM_GETTEXT */, text.Capacity, text, 3, 800, out var length) != 0 &&
+            length == (nuint)expected.Length && text.ToString() == expected;
+    }
+
+    public (int Count, int Index) ComboState(Candidate owner, IntPtr handle)
+    {
+        VerifyStateControl(owner, handle, true);
+        if (SendMessageTimeout(handle, 0x146 /* CB_GETCOUNT */, 0, 0, 3, 800, out var count) == 0 ||
+            count == 0 || count > 512 ||
+            SendMessageTimeout(handle, 0x147 /* CB_GETCURSEL */, 0, 0, 3, 800, out var index) == 0)
+            throw new Refusal("Cannot verify dropdown contents.");
+        var selected = unchecked((int)index);
+        if (selected < -1 || selected >= (int)count) throw new Refusal("Invalid dropdown selection.");
+        return ((int)count, selected);
+    }
+
     // TCM_GETITEMW is above WM_USER. Windows does not marshal its pointers.
     // Use only a fixed, non-executable scratch buffer in the launched client.
     // Never follow pointers returned by the control or reopen a process by PID.

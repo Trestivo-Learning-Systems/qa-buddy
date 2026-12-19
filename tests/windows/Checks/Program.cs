@@ -3,6 +3,133 @@ static void Check(bool condition)
     if (!condition) throw new InvalidOperationException("Windows confirmation or identity check failed");
 }
 
+// Expansion can fail after the provider has already opened the popup.
+{
+    bool open = false;
+    int inspections = 0, closes = 0;
+    int Attempt(bool fail) => DropdownOwnership.WhileExpanded(() =>
+    {
+        Check(!open);
+        open = true;
+        if (fail) throw new TimeoutException();
+    }, () =>
+    {
+        Check(open);
+        inspections++;
+        return 2;
+    }, () =>
+    {
+        Check(open);
+        open = false;
+        closes++;
+    });
+    try { Attempt(true); Check(false); }
+    catch (TimeoutException) { }
+    Check(!open && inspections == 0 && closes == 1);
+    Check(Attempt(false) == 2 && !open && inspections == 1 && closes == 2);
+}
+
+// Two same-process dropdowns with identical rows and selection. Only the
+// native popup handle distinguishes their selection callbacks.
+{
+    var controls = new Dictionary<IntPtr, string[]> {
+        [101] = ["Oak", "Elm"], [202] = ["Oak", "Elm"]
+    };
+    var selected = new Dictionary<IntPtr, int> { [101] = 0, [202] = 0 };
+    IntPtr native = 101;
+    var safe = new DropdownItemState(42, true, false, false, true);
+    var item = safe;
+    var ownership = new DropdownOwnership(() => native, 42);
+    IntPtr container = 101;
+    int dispatches = 0;
+    string popupId = "Trees";
+    var managed = controls[101].ToArray();
+    Action? afterInspection = null;
+    Action? duringStateRead = null;
+    bool SelectElm(IntPtr list) => ownership.TrySelect(list, popupId, 1, "Elm",
+        () => managed.ToArray(), () => item, () =>
+        {
+            afterInspection?.Invoke();
+            afterInspection = null;
+            return container;
+        }, (2, 0), () =>
+        {
+            duringStateRead?.Invoke();
+            return (controls[101].Length, selected[101]);
+        }, () =>
+    {
+        dispatches++;
+        selected[container] = Array.IndexOf(controls[container], "Elm");
+    });
+
+    Check(!ownership.Matches(0, popupId) && !ownership.Matches(202, popupId));
+    Check(!SelectElm(202));
+    Check(ownership.Matches(101, popupId));
+    Check(!SelectElm(202)); // Provider changed after enumeration.
+    native = 202;
+    Check(!SelectElm(101)); // Native popup changed before dispatch.
+    Check(!SelectElm(202)); // Both changed together.
+    Check(selected[101] == 0 && selected[202] == 0);
+    native = 101;
+    foreach (var changed in new[] {
+        safe with { Enabled = false }, safe with { Password = true }, safe with { ProcessId = 43 },
+        safe with { Sensitive = true }, safe with { ListItem = false }
+    })
+    {
+        item = safe;
+        Check(ownership.Matches(101, popupId) && item.IsSafe(42));
+        item = changed;
+        Check(!SelectElm(101) && selected[101] == 0);
+    }
+    item = safe;
+    // The list and row still pass inspection, but the pattern now targets
+    // the other dropdown, or no longer reports a selection container.
+    container = 202;
+    Check(ownership.Matches(101, popupId) && !SelectElm(101));
+    container = 0;
+    Check(!SelectElm(101));
+    Check(dispatches == 0 && selected[101] == 0 && selected[202] == 0);
+    container = 101;
+    // Only the popup becomes sensitive. The control and both rows remain safe.
+    popupId = "RecoveryCodeList";
+    Check(!ownership.Matches(101, popupId) && !SelectElm(101));
+    popupId = "Trees";
+    Check(ownership.Matches(101, popupId));
+    // Append after inspecting the original two rows. A cached enumeration
+    // still looks unique and the native state has not changed.
+    afterInspection = () => managed = [.. managed, "Elm"];
+    Check(!SelectElm(101) && managed.Length == 3 && dispatches == 0 && selected[101] == 0);
+    managed = ["Oak", "Elm", "Ash"];
+    Check(!SelectElm(101)); // Even a nonmatching extra row invalidates the count.
+    managed = controls[101].ToArray();
+    afterInspection = () => selected[101] = 1;
+    Check(!SelectElm(101) && dispatches == 0);
+    selected[101] = 0;
+    afterInspection = () => controls[101] = [.. controls[101], "Ash"];
+    Check(!SelectElm(101) && dispatches == 0);
+    controls[101] = ["Oak", "Elm"];
+    // The native labels and the chosen managed row remain unchanged.
+    managed[0] = "Elm";
+    Check(controls[101][0] == "Oak" && !SelectElm(101));
+    managed[0] = "Oak";
+    managed = ["Oak", "Elm", "Elm"];
+    Check(!SelectElm(101)); // A duplicate after the match must also block dispatch.
+    managed = controls[101].ToArray();
+    managed[1] = "Elmwood";
+    Check(!SelectElm(101));
+    Check(dispatches == 0 && selected[101] == 0 && selected[202] == 0);
+    managed[1] = "Elm";
+    // Only the native handle changes during the last count/selection read.
+    duringStateRead = () => native = 202;
+    Check(!SelectElm(101) && native == 202 && dispatches == 0);
+    Check(selected[101] == 0 && selected[202] == 0);
+    duringStateRead = null;
+    native = 101;
+    Check(ownership.Matches(101, popupId) && SelectElm(101));
+    Check(dispatches == 1 && selected[101] == 1 && selected[202] == 0);
+    Check(!ownership.Matches(202, popupId) && ownership.Matches(101, popupId));
+}
+
 // Two traversals of the 3-second tree seen in the field. Measure discovery
 // separately from checking a positive result a second time.
 var budget = new ConfirmationBudget(0, 6000);

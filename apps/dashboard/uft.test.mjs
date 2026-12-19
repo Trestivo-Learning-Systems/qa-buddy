@@ -203,7 +203,11 @@ for (const backend of ['uia3', 'uia2'])
           'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{' +
           'const {op,requestId,name,value}=JSON.parse(line); console.log(JSON.stringify({op,requestId,ok:true,backend:"' +
           backend +
-          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:(op==="scope.exactName" && name==="@scope:desk/ledger/balance" && value==="Paid") || (op==="exactButtonText" && name==="@id:apply" && value==="Apply now") || (op==="exactTabSelection" && name==="@id:views" && value==="History") || op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
+          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:' +
+          '(op==="state.select-item" && name==="@scope:desk/ledger/region" && value==="North") || ' +
+          '(op==="state.set-check" && name==="@id:archive" && value==="OFF") || ' +
+          '(op==="state.set-radio" && name==="@id:local" && value==="ON") || ' +
+          '(op==="scope.exactName" && name==="@scope:desk/ledger/balance" && value==="Paid") || (op==="exactButtonText" && name==="@id:apply" && value==="Apply now") || (op==="exactTabSelection" && name==="@id:views" && value==="History") || op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
         { mode: 0o700 },
       );
       const session = await openSession({ kind: 'windows', backend, agent, path: 'demo' });
@@ -221,6 +225,9 @@ for (const backend of ['uia3', 'uia2'])
             /Invalid scoped Windows target/,
           );
         }
+        await session.step('select-item @scope:desk/ledger/region = North');
+        await session.step('set-check @id:archive = OFF');
+        await session.step('set-radio @id:local = ON');
         await session.step('fill @scope:desk/ledger/amount = 15');
         await session.step('click @scope:desk/ledger/save');
         await session.step('exact-name @scope:desk/ledger/balance = Paid');
@@ -791,5 +798,49 @@ test('RunAction cannot switch unmapped windows during a pinned workflow', async 
     assert.doesNotMatch(item.sourceMap, /Inspect\/Script.mts/);
     assert.match(item.sourceMap, /Action0\/Script.mts:4 exact-name @id:receipt = Ready/);
     assert.equal(item.expected, 'exact-name @id:receipt = Ready');
+  }
+});
+
+test('Forms state imports preserve scoped source links and block only unsupported rows', async () => {
+  const script = [
+    'With SwfWindow("automationid:=Main")',
+    '.SwfComboBox("automationid:=Region").Select DataTable("Area")',
+    '.SwfCheckBox("automationid:=Archive").Set DataTable("Keep")',
+    '.SwfRadioButton("automationid:=Local").Set',
+    '.SwfButton("automationid:=Finish").CheckProperty "name", DataTable("Result")',
+    'End With',
+  ];
+  const data = new File(['Area,Keep,Result\nNorth,ON,Complete\nEast,Maybe,Complete\nWest,off,Complete'], 'cases.csv');
+  const { cases } = await readUft([action('Action0', script.join('\n'))], data);
+  assert.equal(cases[0].script, 'select-item @scope:Main/Region = North | set-check @scope:Main/Archive = ON | set-radio @scope:Main/Local = ON | exact-name @scope:Main/Finish = Complete');
+  assert.match(cases[1].migrationGap, /Unreachable final exact checkpoint/);
+  assert.match(cases[2].script, /Archive = OFF/);
+  classify(cases);
+  const [first] = planManifest('', cases).plans[0].sourceCases;
+  assert.match(first.sourceMap[0], /Script.mts:2 select-item/);
+  script.splice(4, 1);
+  const missing = await readUft([action('Action0', script.join('\n'))], data);
+  assert.match(missing.cases[0].migrationGap, /Missing final exact checkpoint/);
+});
+
+test('mapped Forms state operations still require supported synthetic bindings', async () => {
+  const makeAction = line => action('Action0', [
+    'With SwfWindow("Board")',
+    line,
+    '.SwfButton("automationid:=Finish").CheckProperty "name", DataTable("Result")',
+    'End With',
+  ].join('\n'));
+  const data = new File(['Area,Result\nNorth,Complete'], 'cases.csv');
+  const valid = await readUft([makeAction('.SwfComboBox("automationid:=Region").Select DataTable("Area")')], data);
+  assert.equal(valid.cases[0].script, 'select-item @id:Region = North | exact-name @id:Finish = Complete');
+  for (const line of [
+    '.SwfComboBox("automationid:=Region").Select "North"',
+    '.SwfComboBox("automationid:=Region").Select 0',
+    '.SwfCheckBox("automationid:=Archive").Set "OFF"',
+    '.SwfRadioButton("automationid:=Local").Set DataTable("Area")',
+  ]) {
+    const { cases } = await readUft([makeAction(line)], data);
+    assert.equal(cases[0].script, '');
+    assert.match(cases[0].migrationGap, /Unreachable final exact checkpoint/);
   }
 });

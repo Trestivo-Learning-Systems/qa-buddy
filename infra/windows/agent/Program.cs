@@ -40,7 +40,7 @@ while ((line = Console.ReadLine()) is not null)
     protocol.Flush();
 }
 
-sealed class DesktopAgent : IDisposable
+sealed partial class DesktopAgent : IDisposable
 {
     private AutomationBase? automation;
     private OwnedDesktop? instance;
@@ -77,7 +77,7 @@ sealed class DesktopAgent : IDisposable
         {
             if (command.Name == null || command.Name.Length > 250 ||
                 !Regex.IsMatch(command.Name, @"\A@scope:[a-zA-Z0-9_.-]{1,80}(/[a-zA-Z0-9_.-]{1,80}){1,8}\z") ||
-                SensitiveIdentifier.IsMatch(command.Name))
+                IdentityCheck.SensitiveIdentifier.IsMatch(command.Name))
                 throw new Refusal("Expected a mapped window path and control AutomationId.");
             // A click may open or close a dialog. Report the verified target at dispatch.
             var owner = CheckPin();
@@ -138,6 +138,10 @@ sealed class DesktopAgent : IDisposable
                     throw new Refusal("Refresh navigation choices.");
                 return Read(CheckPin(), true, command);
             case "lookup": return Lookup(command.Name);
+            case "state.select-item":
+            case "state.set-check":
+            case "state.set-radio":
+                return SetFormsState(command);
             case "exactButtonText":
             case "exactTabSelection":
                 return FormsCheckpoint(command, scoped);
@@ -779,16 +783,12 @@ sealed class DesktopAgent : IDisposable
             parent => parent.FindAllChildren(), DescribeTarget, VerifyReadable)
             ?? throw new Refusal("Map each window and control to a unique accessible AutomationId.");
 
-    private static readonly Regex SensitiveIdentifier = new(
-        @"pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     private Response FormsCheckpoint(Command command, bool scoped)
     {
         missingTabProperty = null;
         formsStage = FormsStage.Input;
         if (command.Name == null || !scoped && !Regex.IsMatch(command.Name, @"\A@id:[\w.-]{1,80}\z") ||
-            SensitiveIdentifier.IsMatch(command.Name) ||
+            IdentityCheck.SensitiveIdentifier.IsMatch(command.Name) ||
             string.IsNullOrWhiteSpace(command.Value))
             throw new Refusal("Expected a non-sensitive AutomationId and an exact value.");
         formsStage = FormsStage.Owner;
@@ -830,7 +830,7 @@ sealed class DesktopAgent : IDisposable
             }
             if (selected == null || !IsSelected(selected))
                 throw new Refusal("Cannot verify the selected tab.");
-            if (SensitiveIdentifier.IsMatch(selected.Properties.AutomationId.ValueOrDefault ?? ""))
+            if (IdentityCheck.SensitiveIdentifier.IsMatch(selected.Properties.AutomationId.ValueOrDefault ?? ""))
                 throw new Refusal("Cannot inspect a sensitive tab.");
             // AccessibleName can be an unrelated alias. Only the native header is evidence.
             formsStage = FormsStage.TabNative;

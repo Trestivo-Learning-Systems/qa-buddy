@@ -15,6 +15,26 @@ internal static class Program
         foreach (Control child in control.Controls) CountActions(child);
     }
 
+    // Expose an explicit BS_CHECKBOX style instead of the ambiguous default.
+    sealed class BinaryCheckBox : CheckBox
+    {
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.Style = (parameters.Style & ~0xF) | 2;
+                return parameters;
+            }
+        }
+    }
+
+    sealed class RowLabel
+    {
+        public string Caption = "ridge";
+        public override string ToString() => Caption;
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -40,6 +60,60 @@ internal static class Program
         var pidFile = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_PID");
         if (!string.IsNullOrEmpty(pidFile)) File.WriteAllText(pidFile, Environment.ProcessId.ToString());
         using var form = new Form { Text = Title, Name = "Main", Width = 460, Height = 420 };
+        if (Mode == "forms-state")
+        {
+            var list = new ComboBox { Name = "Region", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
+            list.Items.AddRange(["Northwest", "North", "East", "East", "West", "west"]);
+            list.SelectedIndex = 0;
+            var check = new BinaryCheckBox { FlatStyle = FlatStyle.System, Name = "Archive", Text = "Archive", Dock = DockStyle.Top };
+            var radio = new RadioButton { Name = "Local", Text = "Local", Dock = DockStyle.Top, TabStop = false };
+            var finish = new Button { Name = "Finish", Text = "Complete", Dock = DockStyle.Top, TabIndex = 0 };
+            var revert = new CheckBox { Name = "Revert", Text = "Revert", Dock = DockStyle.Top };
+            revert.CheckedChanged += (_, _) =>
+            {
+                if (!revert.Checked) return;
+                Record("V");
+                revert.Checked = false;
+            };
+            var tri = new CheckBox { Name = "Cycle", ThreeState = true, Checked = true, Dock = DockStyle.Top };
+            tri.CheckStateChanged += (_, _) => Record("T");
+            var changing = new ComboBox { Name = "Changing", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
+            changing.Items.AddRange(["Start", "Middle", "End"]);
+            changing.SelectedIndex = 0;
+            changing.SelectedIndexChanged += (_, _) =>
+            {
+                if (changing.SelectedIndex != 1 || changing.Items[2] as string == "Middle") return;
+                changing.Items[2] = "Middle";
+                Record("D");
+            };
+            var alias = new ComboBox { Name = "Alias", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
+            var row = new RowLabel();
+            alias.Items.AddRange(["Plain", row, "Valley"]);
+            alias.SelectedIndex = 0;
+            // WinForms accessibility reads the managed item. Change its
+            // description after the native list has copied the original.
+            form.Load += (_, _) => row.Caption = "Ridge";
+            alias.SelectedIndexChanged += (_, _) => Record("A");
+            var closing = new ComboBox { Name = "Closing", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
+            var other = new RowLabel { Caption = "Meadow" };
+            closing.Items.AddRange(["Forest", "River", other]);
+            closing.SelectedIndex = 0;
+            closing.DropDownClosed += (_, _) =>
+            {
+                if (closing.SelectedIndex != 1 || other.Caption != "Meadow") return;
+                // Only the managed label changes. The native list still has
+                // one River and the selected row and caption stay unchanged.
+                other.Caption = "River";
+                Record("M");
+            };
+            form.Controls.AddRange([finish, radio, check, list, revert, tri, changing, alias, closing]);
+            form.ActiveControl = finish;
+            list.SelectedIndexChanged += (_, _) => Record("L");
+            check.CheckedChanged += (_, _) => Record("C");
+            radio.CheckedChanged += (_, _) => Record("R");
+            Application.Run(form);
+            return;
+        }
         if (Mode == "stock-tabs")
         {
             form.ClientSize = new Size(510, 280);

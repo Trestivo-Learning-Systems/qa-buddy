@@ -1,7 +1,75 @@
+using System.Text.RegularExpressions;
+
+internal readonly record struct DropdownItemState(int ProcessId, bool Enabled, bool Password, bool Sensitive, bool ListItem)
+{
+    public bool IsSafe(int owner) => ProcessId == owner && Enabled && !Password && !Sensitive && ListItem;
+}
+
+// Pin the popup for one selection. Neither a different UIA list in the
+// same process nor a recreated native list can inherit the inspected rows.
+internal sealed class DropdownOwnership(Func<IntPtr> nativeList, int owner)
+{
+    private IntPtr pinned;
+
+    public static int WhileExpanded(Action expand, Func<int> inspectAndSelect, Action closeIfOpen)
+    {
+        try
+        {
+            // A provider can open the popup before reporting an expansion failure.
+            expand();
+            return inspectAndSelect();
+        }
+        finally
+        {
+            closeIfOpen();
+        }
+    }
+
+    public bool Matches(IntPtr providerList, string identifier)
+    {
+        if (IdentityCheck.SensitiveIdentifier.IsMatch(identifier) || providerList == 0 || providerList != nativeList() ||
+            (pinned != 0 && pinned != providerList)) return false;
+        pinned = providerList;
+        return true;
+    }
+
+    public bool TrySelect(IntPtr providerList, string identifier, int index, string expected,
+        Func<IEnumerable<string>> readLabels, Func<DropdownItemState> readItem,
+        Func<IntPtr> selectionContainer, (int Count, int Index) initial,
+        Func<(int Count, int Index)> readState, Action select)
+    {
+        if (pinned == 0 || !Matches(providerList, identifier) ||
+            !readItem().IsSafe(owner) || selectionContainer() != pinned) return false;
+        // Managed labels can change independently of native strings. Require
+        // the same single match in a fresh enumeration before dispatch.
+        int position = 0;
+        bool found = false;
+        foreach (var label in readLabels())
+        {
+            if (label == expected)
+            {
+                if (position != index) return false;
+                found = true;
+            }
+            position++;
+        }
+        if (!found || position != initial.Count || !readItem().IsSafe(owner) ||
+            selectionContainer() != pinned || readState() != initial) return false;
+        // Even the final state read can recreate the native popup.
+        if (nativeList() != pinned) return false;
+        select();
+        return true;
+    }
+}
+
 // Identity is evaluated on the runner before the display inventory is ranked
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
 {
+    internal static readonly Regex SensitiveIdentifier = new(
+        @"pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public static string Observation(int matches, bool eligible, bool incomplete) => matches switch
     {
         1 when eligible => "observed",

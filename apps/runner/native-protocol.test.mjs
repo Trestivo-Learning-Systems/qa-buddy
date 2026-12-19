@@ -354,7 +354,7 @@ test('scoped Windows commands require complete ID paths and verified responses',
 });
 
 test('scoped results must identify the inspected window and retain its approved candidate count', async (t) => {
-  for (const op of ['scope.click', 'scope.fill', 'scope.exactName', 'scope.exactButtonText', 'scope.exactTabSelection']) {
+  for (const op of ['state.select-item', 'scope.click', 'scope.fill', 'scope.exactName', 'scope.exactButtonText', 'scope.exactTabSelection']) {
     for (const [count, choose, change] of [
       [1, false, { candidates: null }],
       [1, false, { candidates: 0 }],
@@ -390,5 +390,19 @@ test('scoped results must identify the inspected window and retain its approved 
         await agent.close();
       }
     }
+  }
+});
+
+test('state operations need a fresh inspection and positive confirmation', async (t) => {
+  for (const matched of ['undefined', 'false', '"true"']) {
+    const agent = helper(t, `
+      const target = {...message, backend:'uia2', candidates:1, windowToken:'41'};
+      if (op === 'inspect') return send({...target, pending:false, text:'', controls:[], windowIdentity:'a'.repeat(64)});
+      send({...target, matched:${matched}});
+    `);
+    const request = { op: 'state.set-check', name: '@id:archive', value: 'OFF' };
+    await assert.rejects(agent.call(request), /Inspect the approved window/);
+    await agent.call({ op: 'inspect' });
+    await assert.rejects(agent.call(request), /Incomplete Windows response/);
   }
 });
