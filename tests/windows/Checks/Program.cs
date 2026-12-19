@@ -65,6 +65,18 @@ var eligible = new TestControl("Action", "Button", false);
 TestControl? Resolve(params TestControl[] children) =>
     ControlIdentity.Unique(new TestControl("Root", "Window", false, children), "Action",
         node => node.Children, node => (node.Id, node.Role, node.Password));
+var unnamed = new TestControl("", "Pane", false, eligible);
+var unknown = new TestControl(null, null, null);
+Check(Resolve(unknown, eligible) == eligible);
+Check(Resolve(eligible, unknown with { Children = [eligible] }) == null);
+Check(Resolve(eligible with { Password = null }) == null);
+Check(Resolve(new TestControl(null, null, false, eligible)) == null);
+Check(Resolve(new TestControl(null, "Pane", false, eligible)) == eligible);
+Check(Resolve(new TestControl("", "TitleBar", false), unnamed) == eligible);
+Check(Resolve(unnamed, eligible) == null);
+Check(Resolve(new TestControl("", "Custom", false, unnamed)) == null);
+Check(ControlIdentity.ReadStable(() => eligible, node => node.Handle,
+    (_, _) => throw new InvalidOperationException("Read with missing handle")) == null);
 foreach (var (role, password) in new[] { ("Window", false), ("Edit", true), ("TitleBar", false) })
 {
     var duplicate = new TestControl("Action", "Button", false);
@@ -99,6 +111,7 @@ foreach (var role in new[] { "Button", "Tab" })
     Check(Observe(true, original with { Id = "Renamed" }) == null);
     Check(Observe(true, original with { Password = true }) == null);
     Check(Observe(true, original with { Handle = 202 }) == null);
+    Check(Observe(false, original with { Handle = 0 }) == null);
     Check(Observe(true, original, original with { Handle = 202 }) == null);
 }
 
@@ -124,7 +137,7 @@ foreach (var (machine, native, width) in new (ushort, ushort, int)[] {
         Check(BitConverter.ToUInt64(header, 16) == address && BitConverter.ToInt32(header, 24) == 512);
 }
 
-sealed record TestControl(string Id, string Role, bool Password, params TestControl[] Children)
+sealed record TestControl(string? Id, string? Role, bool? Password, params TestControl[] Children)
 {
     public nint Handle { get; init; }
 }

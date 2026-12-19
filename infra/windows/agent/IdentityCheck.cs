@@ -90,7 +90,7 @@ internal static class ControlIdentity
     }
 
     public static T? Unique<T>(T root, string id, Func<T, IEnumerable<T>> children,
-        Func<T, (string Id, string Role, bool Password)> describe) where T : class
+        Func<T, (string? Id, string? Role, bool? Password)> describe) where T : class
     {
         T? target = null;
         bool Visit(T parent, int depth, bool blocked)
@@ -99,8 +99,9 @@ internal static class ControlIdentity
             foreach (var child in children(parent))
             {
                 var info = describe(child);
-                var inaccessible = blocked || info.Password ||
-                    info.Role is "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
+                // Missing metadata must not authorize a target or hide duplicates.
+                var inaccessible = blocked || info.Password != false ||
+                    info.Role is null or "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
                 if (info.Id == id)
                 {
                     if (inaccessible || target != null) return false;

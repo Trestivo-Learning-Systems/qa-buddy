@@ -263,3 +263,34 @@ test('WinForms checkpoints require a Windows AutomationId and a verified window'
     await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
   }
 });
+
+for (const backend of ['uia2', 'uia3']) {
+  test(backend + ' keeps WinForms failures distinct from verified mismatches', async (t) => {
+    const agent = helper(
+      t,
+      `
+        const result = {...message, backend: '${backend}', candidates: 1, windowToken: '7'};
+        switch (requestId % 5) {
+          case 2: return send({...result, ok: false, error: 'Windows automation failed. [forms.Tree]'});
+          case 3: return send({...result, ok: false, error: 'Unsupported renderer. [forms.' +
+            (op === 'exactButtonText' ? 'ButtonNative' : 'TabNative') + ']'});
+          default: return send({...result, matched: requestId % 5 !== 4});
+        }
+      `,
+      { kind: 'windows', backend },
+    );
+    for (const [op, stage] of [['exactButtonText', 'ButtonNative'], ['exactTabSelection', 'TabNative']]) {
+      const check = (value) => agent.call({ op, name: '@id:Output', value });
+      assert.equal((await check('Save copy')).matched, true);
+      await assert.rejects(check('Save'), /Windows automation failed\. \[forms\.Tree\]/);
+      await assert.rejects(check('Save'), (error) => {
+        assert.ok(error.message.startsWith('Unsupported renderer. [forms.' + stage + ']'));
+        assert.doesNotMatch(error.message, /Output|Save/);
+        return true;
+      });
+      assert.equal((await check('Save')).matched, false);
+      assert.equal((await check('Save copy')).matched, true);
+    }
+    await agent.close();
+  });
+}

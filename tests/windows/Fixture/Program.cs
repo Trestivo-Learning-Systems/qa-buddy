@@ -35,6 +35,23 @@ internal static class Program
         var pidFile = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_PID");
         if (!string.IsNullOrEmpty(pidFile)) File.WriteAllText(pidFile, Environment.ProcessId.ToString());
         using var form = new Form { Text = Title, Name = "Main", Width = 460, Height = 420 };
+        if (Mode is "checkpoint-button" or "checkpoint-tabs")
+        {
+            form.Controls.Add(new Button {
+                Name = "Export", Text = "Save copy", FlatStyle = FlatStyle.System, AutoSize = true
+            });
+            if (Mode == "checkpoint-tabs")
+            {
+                var tabs = new TabControl { Name = "Options", Top = 45 };
+                tabs.TabPages.Add("Save copy");
+                tabs.TabPages.Add("Save");
+                tabs.SelectedIndex = 0;
+                form.Controls.Add(tabs);
+            }
+            CountActions(form);
+            Application.Run(form);
+            return;
+        }
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
         form.Controls.Add(panel);
         var search = new TextBox { Name = "SearchInput", AccessibleName = "Search" };

@@ -131,16 +131,27 @@ async function check(backend, mode) {
       await expectView(session, 'Matched QA123');
       return;
     }
+    if (mode === 'checkpoint-button' || mode === 'checkpoint-tabs') {
+      const checks = ['exact-button-text @id:Export'];
+      if (mode === 'checkpoint-tabs') checks.unshift('exact-tab-selection @id:Options');
+      for (const check of checks) {
+        await session.step(check + ' = Save copy');
+        await assert.rejects(session.step(check + ' = Save'), { message: 'Exact Windows property did not match.' });
+        await session.step(check + ' = Save copy');
+      }
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      return;
+    }
     if (mode === 'checkpoint') {
       await session.step('exact-button-text @id:Primary = Open');
       await assert.rejects(
         session.step('exact-button-text @id:Painted = Stored'),
-        /Cannot verify native button caption rendering/,
+        /Cannot verify native button caption rendering\. \[forms\.ButtonNative\]/,
       );
       await session.step('exact-tab-selection @id:Views = History');
       await assert.rejects(
         session.step('exact-tab-selection @id:CustomHeaders = HiddenLabel'),
-        /Cannot verify native tab header rendering/,
+        /Cannot verify native tab header rendering\. \[forms\.TabNative\]/,
       );
       for (const step of [
         'exact-button-text @id:Primary = Ope',
@@ -149,7 +160,9 @@ async function check(backend, mode) {
         'exact-tab-selection @id:Views = Hist',
         'exact-tab-selection @id:Views = Overview',
         'exact-tab-selection @id:Views = Sections',
-      ]) await assert.rejects(session.step(step), /did not match/);
+      ]) await assert.rejects(session.step(step), { message: 'Exact Windows property did not match.' });
+      await session.step('exact-tab-selection @id:Views = History');
+      await session.step('exact-button-text @id:Primary = Open');
       await assert.rejects(
         session.step('exact-button-text @id:Disabled = Blocked'),
         /Cannot verify a readable control/,
@@ -165,8 +178,11 @@ async function check(backend, mode) {
       for (const step of [
         'exact-button-text @id:Repeat = First',
         'exact-button-text @id:PrivateInput = Search',
-        'exact-tab-selection @id:Primary = Launch',
-      ]) await assert.rejects(session.step(step));
+      ]) await assert.rejects(session.step(step), /Missing, inaccessible or ambiguous AutomationId/);
+      await assert.rejects(
+        session.step('exact-tab-selection @id:Primary = Launch'),
+        /Cannot verify a unique Windows Forms control/,
+      );
       await session.step('exact-name @id:Status = QA-123');
       await assert.rejects(session.step('exact-name @id:Status = QA-12'), /did not match/);
       // A rejected prefix check leaves the session usable.  The retry must
@@ -289,6 +305,8 @@ try {
           'missing-owner',
           'duplicate-owner',
           'uppercase',
+          'checkpoint-button',
+          'checkpoint-tabs',
           'checkpoint',
           'replaced',
           'extra',
