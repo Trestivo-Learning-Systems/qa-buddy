@@ -29,6 +29,35 @@ internal static class Program
         }
     }
 
+    sealed class QueryComboBox(Action show) : ComboBox
+    {
+        private bool fired, readClosedText;
+        private int exactLookups;
+
+        protected override void WndProc(ref Message message)
+        {
+            base.WndProc(ref message);
+            // Arm at the dispatch boundary or after the agent reads the
+            // selected caption into its 128-character buffer on closure.
+            if (message.Msg == 0x158 /* CB_FINDSTRINGEXACT */) exactLookups++;
+            if (message.Msg == 0x000D /* WM_GETTEXT */ && message.WParam == 128 && SelectedIndex == 1)
+                readClosedText = true;
+            if (message.Msg != 0x157 /* CB_GETDROPPEDSTATE */ || fired) return;
+            bool closed = Mode == "dropdown-query-closed";
+            if (closed ? message.Result != 0 || !readClosedText : message.Result == 0 || exactLookups < 2)
+                return;
+            fired = true;
+            Record("Q");
+            switch (Mode)
+            {
+                case "dropdown-query-dialog": show(); break;
+                case "dropdown-query-duplicate": Items[3] = "North"; break;
+                case "dropdown-query-index":
+                case "dropdown-query-closed": SelectedIndex = 2; break;
+            }
+        }
+    }
+
     sealed class BackgroundWindow : Form
     {
         protected override bool ShowWithoutActivation => true;
@@ -654,12 +683,30 @@ internal static class Program
             Application.Run(form);
             return;
         }
-        if (Mode == "forms-state")
+        if (Mode is "forms-state" or "dropdown" or "dropdown-focus" or "dropdown-dialog" or "dropdown-close-dialog" ||
+            Mode.StartsWith("dropdown-query-", StringComparison.Ordinal))
         {
-            var list = new ComboBox { Name = "Region", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
+            using var extraWindow = new BackgroundWindow();
+            var list = Mode.StartsWith("dropdown-query-", StringComparison.Ordinal)
+                ? new QueryComboBox(() => extraWindow.Show(form)) : new ComboBox();
+            list.Name = "Region";
+            list.DropDownStyle = ComboBoxStyle.DropDownList;
+            list.Dock = DockStyle.Top;
             list.Items.AddRange(["Northwest", "North", "East", "East", "West", "west"]);
             list.SelectedIndex = 0;
             var check = new BinaryCheckBox { FlatStyle = FlatStyle.System, Name = "Archive", Text = "Archive", Dock = DockStyle.Top };
+            list.SelectedIndexChanged += (_, _) => Record("L");
+            check.CheckedChanged += (_, _) => Record("C");
+            if (Mode != "forms-state")
+            {
+                if (Mode == "dropdown-focus") list.DropDown += (_, _) => check.Focus();
+                if (Mode == "dropdown-dialog") list.DropDown += (_, _) => extraWindow.Show(form);
+                if (Mode == "dropdown-close-dialog") list.DropDownClosed += (_, _) => extraWindow.Show(form);
+                form.Controls.AddRange([list, check]);
+                form.ActiveControl = list;
+                Application.Run(form);
+                return;
+            }
             var radio = new RadioButton { Name = "Local", Text = "Local", Dock = DockStyle.Top, TabStop = false };
             var finish = new Button { Name = "Finish", Text = "Complete", Dock = DockStyle.Top, TabIndex = 0 };
             var revert = new CheckBox { Name = "Revert", Text = "Revert", Dock = DockStyle.Top };
@@ -702,8 +749,6 @@ internal static class Program
             };
             form.Controls.AddRange([finish, radio, check, list, revert, tri, changing, alias, closing]);
             form.ActiveControl = finish;
-            list.SelectedIndexChanged += (_, _) => Record("L");
-            check.CheckedChanged += (_, _) => Record("C");
             radio.CheckedChanged += (_, _) => Record("R");
             Application.Run(form);
             return;

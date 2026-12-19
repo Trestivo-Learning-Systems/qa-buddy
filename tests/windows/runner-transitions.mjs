@@ -381,6 +381,48 @@ async function check(backend, mode) {
       // A missing property invalidates the window pin before the next checkpoint.
       if (refusal) await session.snapshot();
     }
+    if (mode === 'dropdown' || mode.startsWith('dropdown-')) {
+      const original = await session.snapshot();
+      assert.equal(original.backend, backend);
+      assert.equal(original.candidates, 1);
+      const select = (label) => session.step('select-item @id:Region = ' + label);
+      if (mode === 'dropdown-focus') {
+        await assert.rejects(select('North'), /Active window changed/);
+        await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        return;
+      }
+      if (mode === 'dropdown-query-duplicate') {
+        await assert.rejects(select('North'), /unique dropdown item/i);
+        assert.equal(await readFile(actions, 'utf8'), 'Q');
+        return;
+      }
+      if (mode === 'dropdown-query-index' || mode === 'dropdown-query-closed') {
+        const closed = mode === 'dropdown-query-closed';
+        await assert.rejects(select('North'), closed ? /Cannot confirm exact dropdown/ : /Dropdown changed before selection/);
+        // The handler records Q then changes the selection itself (L).
+        // Only the closed case should have an earlier agent selection.
+        assert.equal(await readFile(actions, 'utf8'), closed ? 'LQL' : 'QL');
+        return;
+      }
+      if (mode !== 'dropdown') {
+        await assert.rejects(select('North'), /Window set changed/);
+        if (mode === 'dropdown-dialog') await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        else assert.equal(await readFile(actions, 'utf8'), mode === 'dropdown-query-dialog' ? 'Q' : 'L');
+        return;
+      }
+      await assert.rejects(select('East'), /Multiple dropdown items match/);
+      await assert.rejects(select('Nor'), /No exact dropdown item matches/);
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      await select('North');
+      assert.equal(await readFile(actions, 'utf8'), 'L');
+      await select('North');
+      await session.step('set-check @id:Archive = ON');
+      assert.equal(await readFile(actions, 'utf8'), 'LC');
+      const after = await session.snapshot(true);
+      assert.equal(after.windowToken, original.windowToken);
+      assert.equal(after.candidates, 1);
+      return;
+    }
     if (mode === 'forms-state') {
       for (const label of ['Nor', 'East', 'South', 'north'])
         await assert.rejects(session.step('select-item @id:Region = ' + label), /dropdown item/i);
@@ -627,6 +669,14 @@ try {
           'uppercase',
           'checkpoint-button',
           'checkpoint-tabs',
+          'dropdown',
+          'dropdown-focus',
+          'dropdown-dialog',
+          'dropdown-close-dialog',
+          'dropdown-query-dialog',
+          'dropdown-query-duplicate',
+          'dropdown-query-index',
+          'dropdown-query-closed',
           ...(backend === 'uia3' ? ['forms-state'] : []),
           'stock-tabs',
           'checkpoint',

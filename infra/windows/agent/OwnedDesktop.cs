@@ -129,10 +129,30 @@ sealed class OwnedDesktop : IDisposable
             && GetClientRect(handle, out var rect) && rect.Right > 0 && rect.Bottom > 0;
     }
 
-    public Candidate[] Candidates()
+    private Candidate BindWindow(IntPtr handle)
+    {
+        var cookie = GetProp(handle, property);
+        if (cookie == 0)
+        {
+            cookie = new IntPtr(++sequence);
+            if (!SetProp(handle, property, cookie)) return default;
+        }
+        return new Candidate(handle, cookie);
+    }
+
+    public Candidate[] Candidates(DropdownPin? dropdown = null)
     {
         prompts?.Check();
         CheckProcess();
+        // Native combo queries can synchronously run application code. Enumerate
+        // only after the last query, including when rechecking an owner chain.
+        Candidate? popup = null;
+        if (dropdown is { } pin)
+        {
+            var dropped = VerifyDropdown(pin);
+            if (pin.ExpectedExpanded is bool expected && dropped != expected) throw new WindowChanged();
+            if (dropped) popup = pin.List;
+        }
         var found = new List<Candidate>();
         bool unidentified = false;
         // No titles or UIA data from other windows. A modal's disabled owner is ineligible.
@@ -141,16 +161,15 @@ sealed class OwnedDesktop : IDisposable
             if (!Eligible(handle)) return true;
             // Skip transient tooltip / menu popups that cannot be activated.
             if ((GetWindowLong(handle, -20) & 0x08000000) != 0) return true;
-            var cookie = GetProp(handle, property);
-            if (cookie == IntPtr.Zero)
-            {
-                cookie = new IntPtr(++sequence);
-                if (!SetProp(handle, property, cookie)) { unidentified = true; return false; }
-            }
-            found.Add(new Candidate(handle, cookie));
+            var candidate = BindWindow(handle);
+            if (candidate.Cookie == 0) { unidentified = true; return false; }
+            found.Add(candidate);
             return true;
         }, IntPtr.Zero);
         if (!enumerated || unidentified) throw new Refusal("Could not verify all eligible windows.");
+        // Only this operation's verified, currently dropped list can be
+        // absent from the set compared with the original supervised group.
+        if (popup is { } list) found.Remove(list);
         Count = found.Count;
         CheckProcess();
         return found.OrderBy(c => c.Cookie.ToInt64()).ToArray();
@@ -207,6 +226,68 @@ sealed class OwnedDesktop : IDisposable
             GetWindowThreadProcessId(info.List, out var pid) == 0 || pid != Pid)
             throw new Refusal("Cannot verify dropdown list ownership.");
         return info.List;
+    }
+
+    public sealed record DropdownPin(Candidate Form, Candidate Combo, Candidate List,
+        IntPtr ListOwner, IntPtr FormOwner, Candidate Focus, bool? ExpectedExpanded = null,
+        bool RecheckWindowsOnly = false);
+
+    public DropdownPin PinDropdown(Candidate form, IntPtr combo, Candidate[] group)
+    {
+        var focus = FocusedTarget(form, group);
+        var list = ComboList(form, combo);
+        var owner = GetWindow(list, 4 /* GW_OWNER */);
+        if (list == combo || list == form.Handle || (owner != combo && owner != form.Handle))
+            throw new Refusal("Cannot verify dropdown popup owner.");
+        var pin = new DropdownPin(form, BindWindow(combo), BindWindow(list), owner,
+            GetWindow(form.Handle, 4), BindWindow(focus));
+        if (VerifyDropdown(pin)) throw new Refusal("Close the dropdown before selecting an item.");
+        return pin;
+    }
+
+    private bool VerifyDropdown(DropdownPin pin)
+    {
+        var combo = pin.Combo.Handle;
+        var list = pin.List.Handle;
+        var form = pin.Form.Handle;
+        if (combo == 0 || list == 0 || GetProp(combo, property) != pin.Combo.Cookie ||
+            GetProp(list, property) != pin.List.Cookie)
+            throw new WindowChanged();
+        // A final window check must not re-enter the combo after reading its
+        // items and selection. Recheck the same handles and actual visibility.
+        bool dropped;
+        if (pin.RecheckWindowsOnly)
+        {
+            VerifyStateControl(pin.Form, combo, true);
+            dropped = pin.ExpectedExpanded ?? throw new WindowChanged();
+        }
+        else
+        {
+            if (ComboList(pin.Form, combo) != list ||
+                SendMessageTimeout(combo, 0x157 /* CB_GETDROPPEDSTATE */, 0, 0, 3, 800, out var state) == 0)
+                throw new WindowChanged();
+            dropped = state != 0;
+        }
+        var thread = GetWindowThreadProcessId(form, out var pid);
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        var name = new StringBuilder(256);
+        var focus = pin.Focus.Handle;
+        if (focus == 0 ||
+            thread == 0 || pid != Pid || GetWindowThreadProcessId(combo, out _) != thread ||
+            GetWindowThreadProcessId(list, out _) != thread ||
+            GetProp(combo, property) != pin.Combo.Cookie || GetProp(list, property) != pin.List.Cookie ||
+            GetWindow(list, 4) != pin.ListOwner || GetWindow(form, 4) != pin.FormOwner ||
+            GetClassName(list, name, name.Capacity) == 0 ||
+            !name.ToString().Equals("ComboLBox", StringComparison.OrdinalIgnoreCase) ||
+            !GetGUIThreadInfo(thread, ref info) || info.Active != form || info.Focus != focus ||
+            GetProp(focus, property) != pin.Focus.Cookie || !IsWindowEnabled(focus) || !IsWindowVisible(focus) ||
+            (focus != form && !IsChild(form, focus)) || GetWindowThreadProcessId(focus, out _) != thread ||
+            info.MenuOwner != 0 || info.MoveSize != 0 ||
+            (info.Capture != 0 && (!dropped || (info.Capture != list && info.Capture != combo))) ||
+            IsWindowVisible(list) != dropped || (dropped && !Eligible(list)))
+            throw new WindowChanged();
+        Verify(pin.Form);
+        return dropped;
     }
 
     public void VerifyTwoStateCheck(Candidate owner, IntPtr handle)
@@ -400,9 +481,9 @@ sealed class OwnedDesktop : IDisposable
             throw new WindowChanged();
     }
 
-    public void VerifyTarget(Candidate owner, Candidate[]? group = null)
+    public void VerifyTarget(Candidate owner, Candidate[]? group = null, DropdownPin? dropdown = null)
     {
-        var windows = Candidates();
+        var windows = Candidates(dropdown);
         if (group is { Length: > 1 }
             ? !windows.SequenceEqual(group) || !group.Contains(owner)
             : windows.Length != 1 || windows[0] != owner)
@@ -413,9 +494,9 @@ sealed class OwnedDesktop : IDisposable
     // Only follow an actual GW_OWNER link back to a previously verified
     // window. A supervised modeless destination must be its direct child.
     // A sole modal may have one disabled intermediate owner on the same UI thread.
-    public Candidate? VerifyOwner(Candidate owner, Candidate child, Candidate[] group)
+    public Candidate? VerifyOwner(Candidate owner, Candidate child, Candidate[] group, DropdownPin? dropdown = null)
     {
-        VerifyTarget(child, group);
+        VerifyTarget(child, group, dropdown);
         bool modal = group.Length == 0;
         if (!modal && (group.Length != 2 || !group.Contains(owner)))
             throw new OwnerFailure("ownerSet");

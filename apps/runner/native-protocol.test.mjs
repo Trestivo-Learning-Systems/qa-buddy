@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JsonLineAgent } from './engine.mjs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JsonLineAgent, openSession } from './engine.mjs';
 import { windowsAction, validStep } from './step-syntax.mjs';
 
 function helper(t, reply, options = { kind: 'windows', backend: 'uia2' }) {
@@ -423,3 +426,53 @@ test('exit receipts never accept cleanup, ambiguous ownership or missing observa
     await assert.rejects(agent.call({ op: 'observeExit', expected: '5' }), /Incomplete Windows response/);
   }
 });
+
+// The Windows fixture exercises real popup ownership. Exercise the runner's
+// request sequence here, including an error after a possible selection.
+for (const backend of ['uia2', 'uia3']) {
+  test(backend + ' keeps dropdown steps pinned and never replays uncertain selection',
+    { skip: process.platform === 'win32' }, async (t) => {
+      const root = await mkdtemp(join(tmpdir(), 'dropdown-'));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const log = join(root, 'requests');
+      const agent = join(root, 'agent.cjs');
+      await writeFile(agent, `#!/usr/bin/env node
+        const { appendFileSync } = require('node:fs');
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+          const { op, requestId, name, value } = JSON.parse(line);
+          appendFileSync(${JSON.stringify(log)}, [op, name, value].filter(Boolean).join(' ') + '\\n');
+          const error = op === 'state.select-item' && ({
+            East: 'Multiple dropdown items match.',
+            Nor: 'No exact dropdown item matches.',
+            South: 'Window set changed.'
+          })[value];
+          console.log(JSON.stringify({ op, requestId, backend: '${backend}', ok: !error, error,
+            focusRequired: value === 'South', candidates: value === 'South' ? 2 : 1,
+            windowToken: '17', matched: !error, pending: false, controls: [], text: '',
+            windowIdentity: 'a'.repeat(64), cleanup: op === 'close' ? 'closed' : 'active' }));
+        });
+      `, { mode: 0o700 });
+      const session = await openSession({ kind: 'windows', backend, agent, path: 'fixture' });
+      try {
+        assert.equal((await session.snapshot()).windowToken, '17');
+        await assert.rejects(session.step('select-item @id:Region = East'), /Multiple dropdown items/);
+        await assert.rejects(session.step('select-item @id:Region = Nor'), /No exact dropdown item/);
+        await session.step('select-item @id:Region = North');
+        await session.step('select-item @scope:Main/Region = North');
+        await session.step('set-check @id:Archive = ON');
+        await assert.rejects(session.step('select-item @id:Region = South'), /Window set changed/);
+      } finally {
+        await session.close();
+      }
+      assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), [
+        'launch', 'snapshot',
+        'inspect', 'state.select-item @id:Region East',
+        'inspect', 'state.select-item @id:Region Nor',
+        'inspect', 'state.select-item @id:Region North',
+        'inspect', 'state.select-item @scope:Main/Region North',
+        'inspect', 'state.set-check @id:Archive ON',
+        'inspect', 'state.select-item @id:Region South',
+        'close',
+      ]);
+    });
+}

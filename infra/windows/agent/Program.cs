@@ -418,14 +418,15 @@ sealed partial class DesktopAgent : IDisposable
         App.Verify(current);
     }
 
-    private Candidate CheckPin()
+    private Candidate CheckPin(OwnedDesktop.DropdownPin? dropdown = null)
     {
         try
         {
             if (pin is not Candidate current || opening) throw new Refusal("Take a fresh snapshot before continuing.");
-            ValidateSet(App.Candidates(), current);
+            if (dropdown != null && dropdown.Form != current) throw new WindowChanged();
+            ValidateSet(App.Candidates(dropdown), current);
             if (identityPath is { } path && path.Child == current &&
-                App.VerifyOwner(path.Root, current, selectedGroup) != path.Via)
+                App.VerifyOwner(path.Root, current, selectedGroup, dropdown) != path.Via)
                 throw new OwnerFailure("ownerChanged");
             return current;
         }
