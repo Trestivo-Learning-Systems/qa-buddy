@@ -62,6 +62,7 @@ export function actionPayload(item, button) {
     return { ...deployment(item), build, commit };
   }
   if (action === 'exception') {
+    payload.runId = item.results.at(-1)?.runId;
     const scope = button.closest('details');
     for (const input of scope.querySelectorAll('input,textarea')) {
       if (!input.reportValidity()) throw Error('Complete the exception record.');
@@ -74,7 +75,7 @@ export function actionPayload(item, button) {
 export function decision(item) {
   const release = item.release;
   if (!release) return '';
-  const result = item.results.find((r) => r.round === item.round);
+  const result = item.results.findLast((r) => r.round === item.round);
   const decision = result?.release;
   const status = decision?.underlying || decision?.state || 'incomplete';
   const note =
@@ -102,9 +103,9 @@ export function decision(item) {
  ${!release.verified && decision ? '<small>Build provenance missing. Test results still count toward history.</small>' : ''}
  ${coverage.length ? `<div class="lane-grid">${coverage.map((l) => `<div class="lane-row ${l.missing ? 'missing' : ''}"><span>${esc(l.identity)} · ${esc(label(l.lane))}</span><strong>${l.completed}/${l.planned} run</strong></div>`).join('')}</div>` : ''}
  ${decision?.gates ? `<small>Failure allowance ${decision.gates.maxFailures} · ${decision.gates.maxDurationMs ? 'Time limit ' + decision.gates.maxDurationMs / 1000 + 's' : 'No time limit'} · ${(decision.durationMs / 1000).toFixed(2)}s recorded</small>` : ''}
- ${entries.map((e) => `<div class="gate-entry"><strong>Exception · ${esc(e.approvedBy)} · round ${esc(e.round || '?')}</strong><p>${esc(e.reason)}</p><small>${esc(date(e.recordedAt))} · ${e.expiresAt ? (Date.parse(e.expiresAt) <= Date.now() ? 'Expired ' : 'Expires ') + esc(date(e.expiresAt)) : 'No expiry'}</small></div>`).join('')}
+ ${entries.map((e) => `<div class="gate-entry"><strong>Exception · ${esc(e.approvedBy)} · round ${esc(e.round || '?')} · ${e.runId ? 'run ' + esc(e.runId) : 'Legacy record'}</strong><p>${esc(e.reason)}</p><small>${esc(date(e.recordedAt))} · ${e.expiresAt ? (Date.parse(e.expiresAt) <= Date.now() ? 'Expired ' : 'Expires ') + esc(date(e.expiresAt)) : 'No expiry'}</small></div>`).join('')}
  ${
-   decision && status !== 'ready'
+   decision && status !== 'ready' && ['waiting', 'failed', 'exhausted', 'passed', 'auth_required'].includes(item.status)
      ? `<details class="no-print"><summary>Record an exception</summary><p>Record a local decision alongside the original result. This does not verify the approver’s identity or change failing tests.</p>
  <div class="beta-fields"><label>Approved by<input name="approvedBy" required minlength="2" maxlength="120" autocomplete="off"></label><label>Expires<input name="expiresAt" type="datetime-local" required></label></div>
  <label>Reason<textarea name="reason" minlength="8" maxlength="800" required></textarea></label>
@@ -147,4 +148,32 @@ export function triage(item, result, failure, campaigns) {
     item.fixture === 'managed' && (fixture?.cleaned ? 'Cleanup confirmed' : 'Cleanup evidence unavailable'),
     failure.steps?.some(s => s.healed) && 'A control was recovered during this check. Inspect the replacement.',
   ].filter(Boolean);
+}
+
+function roundOutcome(result) {
+  if (result.failed) return 'failed';
+  if (!result.passed || result.skipped || result.interrupted ||
+      result.release?.coverage?.some(entry => entry.required !== false && entry.missing > 0))
+    return 'incomplete';
+  return 'passed';
+}
+
+export function roundSummary(result) {
+  const counts = `Round ${result.round} · ${result.passed} passed · ${result.failed} failed`;
+  return roundOutcome(result) === 'incomplete' ? counts + ' · Incomplete' : counts;
+}
+
+export function roundTrail(item) {
+  const marks = item.results.map((result) => {
+    const outcome = roundOutcome(result);
+    const label = esc(roundSummary(result));
+    const symbol = { failed: '×', incomplete: '…', passed: '✓' }[outcome];
+    return `<span class="mark ${outcome}" role="img" aria-label="${label}" title="${label}">${symbol}</span>`;
+  });
+  if (item.results.length < item.round) {
+    marks.push(
+      `<span class="mark" role="img" aria-label="Round ${item.round}: ${esc(item.status)}">${item.status === 'error' ? '!' : '…'}</span>`,
+    );
+  }
+  return `<span class="trail">${marks.join('')}<span>Round ${item.round} of ${item.limit}</span></span>`;
 }

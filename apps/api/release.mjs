@@ -86,12 +86,27 @@ export function expectedCoverage(item, scenarios) {
   return rows;
 }
 
-export function evaluateRelease(item, tests, scenarios) {
+export function activeExceptions(item, runId) {
+  return (item.release?.exceptions || []).filter(
+    (entry) => runId && entry.runId === runId && entry.round === item.round &&
+      (!entry.expiresAt || Date.parse(entry.expiresAt) > Date.now()),
+  );
+}
+
+export function evaluateRelease(item, tests, scenarios, interruption, runId) {
   const outcome = (test) => test.status || test.attempts?.at(-1)?.status || 'interrupted';
+  const reviewedExit = scenarios[0]?.steps?.[0]?.startsWith('verified-exit ');
   const coverage = expectedCoverage(item, scenarios).map((entry) => {
     const lane = entry.lane + (!item.profiles?.length ? '' : ' · ' + entry.identity);
     const observed = tests.filter((test) => test.project === lane);
-    const completed = observed.filter((test) => outcome(test) !== 'skipped').length;
+    // A failed launch is an attempt, but cannot cover an unexecuted exit.
+    const completed = observed.filter((test) => {
+      if (outcome(test) === 'skipped') return false;
+      if (!reviewedExit) return true;
+      const event = test.steps?.[0];
+      return event?.step?.startsWith('verified-exit ') &&
+        (event.status === 'passed' || (event.status === 'failed' && event.exitAssertionRan === true));
+    }).length;
     const skipped = observed.filter((test) => outcome(test) === 'skipped').length;
     return {
       ...entry,
@@ -109,10 +124,8 @@ export function evaluateRelease(item, tests, scenarios) {
     0,
   );
   const missing = coverage.filter((entry) => entry.required && entry.missing > 0);
-  const paused = item.status === 'auth_required';
-  const exceptions = (item.release?.exceptions || []).filter(
-    (entry) => entry.round === item.round && (!entry.expiresAt || Date.parse(entry.expiresAt) > Date.now()),
-  );
+  const paused = item.status === 'auth_required' || interruption?.authRequired;
+  const exceptions = activeExceptions(item, runId);
   const blocked = failed > gates.maxFailures;
   const overDuration = gates.maxDurationMs !== null && durationMs > gates.maxDurationMs;
   const visualReview = tests.filter((test) => {
@@ -123,7 +136,9 @@ export function evaluateRelease(item, tests, scenarios) {
   const reasons = [
     blocked && `${failed} failed checks exceed the allowance of ${gates.maxFailures}`,
     missing.length && `${missing.length} required coverage gap(s)`,
+    interruption?.unresolved && 'Protected session cleanup unverified. Resolve the session before starting a new campaign.',
     paused && 'Authentication is awaiting an operator',
+    interruption && !paused && 'Execution interrupted before verification completed',
     unlinked.length && `${unlinked.length} unlinked requirements`,
     overDuration && `Duration ${durationMs} ms exceeds the limit of ${gates.maxDurationMs} ms`,
     visualReview.length && `${visualReview.length} visual checks need review`,
@@ -135,7 +150,7 @@ export function evaluateRelease(item, tests, scenarios) {
     (failed ? 'Within the configured failure allowance' : 'All required evidence completed');
   const state = blocked ? 'blocked' : incomplete ? 'incomplete' : 'ready';
   return {
-    state: exceptions.length && state !== 'ready' ? 'exception' : state,
+    state: !interruption?.unresolved && exceptions.length && state !== 'ready' ? 'exception' : state,
     underlying: state,
     reason,
     reasons,
@@ -202,6 +217,14 @@ export function validateDeployment(input, release) {
 }
 
 export function recordException(item, input) {
+  const results = item.results.filter((result) => result.round === item.round);
+  const runId = results.at(-1)?.runId;
+  // Older clients only supplied the round. After a resume that is ambiguous.
+  requireValid(
+    runId && (input.runId === runId || (input.runId === undefined && results.length === 1)),
+    'Review the latest result before recording an exception.',
+    409,
+  );
   requireValid(
     typeof input.reason === 'string' && input.reason.trim().length >= 8 && input.reason.length <= 800,
     'Explain the exception in 8–800 characters.',
@@ -217,6 +240,7 @@ export function recordException(item, input) {
     requireValid(Date.parse(input.expiresAt) > Date.now(), 'Exception expiry must be in the future.');
   }
   const exception = {
+    runId,
     id: randomUUID(),
     reason: input.reason.trim(),
     approvedBy: input.approvedBy.trim(),

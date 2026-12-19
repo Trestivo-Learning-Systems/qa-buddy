@@ -1,4 +1,4 @@
-import { assertion, requirementLines, sensitiveIdentifier, splitScenario, validStep, tabPlanIssue } from '../runner/step-syntax.mjs';
+import { exitMigration, exitBatchIssue, exitIssue, assertion, requirementLines, sensitiveIdentifier, splitScenario, validStep, tabPlanIssue } from '../runner/step-syntax.mjs';
 
 const columns = {
   id: ['id', 'case id', 'test id', 'test case id', 'tc id', 'key'],
@@ -174,7 +174,10 @@ export const missingTargetIssue = 'Choose a configured campaign target before pl
 export function problem(script, app) {
   if (app?.kind === 'missing') return missingTargetIssue;
   if (!script.trim() || /[\r\n]/.test(script)) return 'Use one scenario per line.';
-  const parts = script.split('|').map((step) => step.trim());
+  const scenario = splitScenario(script);
+  const exit = exitIssue(scenario, app);
+  if (exit) return exit;
+  const parts = scenario.steps[0].startsWith('verified-exit ') ? scenario.steps : script.split('|').map((step) => step.trim());
   if (parts.length > 24) return 'Split this case into at most 24 steps.';
   if (parts.some((step) => !validStep(step) || /^(?:api |status |json |upload |outcome )/.test(step)))
     return 'Check step syntax, remove sensitive inputs and keep each step to 250 characters.';
@@ -192,11 +195,18 @@ const scenarioKey = (script) =>
     .map((step) => step.trim())
     .join('|');
 
+function caseKey(item) {
+  const key = scenarioKey(item.script);
+  return splitScenario(item.script).steps[0].startsWith('verified-exit ')
+    ? JSON.stringify([key, item.source, item.sourceMap])
+    : key;
+}
+
 export function classify(cases, app, verifiedControls) {
   const seen = new Map(),
     outcomes = new Map();
   for (const item of cases) {
-    if (item.staged) seen.set(scenarioKey(item.script), item.source);
+    if (item.staged) seen.set(caseKey(item), item.source);
   }
   for (const item of cases) {
     const wrongTarget = item.uftTarget && (app?.kind !== 'windows' || app.target !== item.uftTarget);
@@ -205,9 +215,12 @@ export function classify(cases, app, verifiedControls) {
         'Unable to verify reviewed controls. Check approved Windows discovery and reopen Migration.') || (
       item.draft != null
         ? problem(item.draft, app) || 'Confirm your changes before adding this case.'
-        : problem(item.script, app) || (item.reviewed ? '' : item.note));
-    const key = scenarioKey(item.script);
-    const result = key.split('|').at(-1);
+        : problem(item.script, app) || (item.reviewed ? '' :
+          splitScenario(item.script).steps[0].startsWith('verified-exit ')
+            ? 'Confirm equivalent authentication, mapped disposable window and this synthetic iteration.'
+            : item.note));
+    const key = caseKey(item);
+    const result = scenarioKey(item.script).split('|').at(-1);
     item.related = '';
     if (item.staged) item.status = 'Added';
     else if (item.issue) item.status = 'Review';
@@ -240,8 +253,13 @@ export function existingTabIssue(text, app, mode) {
   return tabPlanIssue(requirementSteps(text, mode, app?.kind), app);
 }
 
-export function batchText(existing, cases) {
+export function batchText(existing, cases, prior = []) {
   const text = [existing.trimEnd(), ...cases.map((item) => item.script)].filter(Boolean).join('\n');
+  const issue = exitBatchIssue(requirementLines(text, 'windows').map(splitScenario));
+  if (issue) throw Error(issue);
+  const entries = [...prior, ...migrationEntries(cases)];
+  if (entries.length && !exitMigration(text, entries))
+    throw Error('Start a separate campaign for each reviewed exit workflow.');
   if (text.split('\n').filter((line) => line.trim()).length > 16 || text.length > 12000)
     throw Error(
       'This batch exceeds 16 scenarios or 12,000 characters. Choose fewer cases or start a new campaign.',
@@ -254,43 +272,63 @@ export function batchText(existing, cases) {
  * The caller still creates and approves each campaign, so this does not imply
  * that every imported case has been tested.
  */
-export function batchPlans(existing, cases) {
+export function batchPlans(existing, cases, prior = []) {
   const plans = [];
   let batch = [];
   const prefix = existing.trim();
+  const planText = items => plans.length ? batchText('', items) : batchText(prefix, items, prior);
   for (const item of cases) {
     if (item.status !== 'Ready' || item.draft != null || item.staged) continue;
     try {
-      batchText(plans.length ? '' : prefix, [...batch, item]);
+      planText([...batch, item]);
       batch.push(item);
     } catch {
       if (!batch.length) throw Error('The next case does not fit. Start a new campaign or shorten the draft.');
-      plans.push({ number: plans.length + 1, cases: batch, script: batchText(plans.length ? '' : prefix, batch) });
+      plans.push({ number: plans.length + 1, cases: batch, script: planText(batch) });
       batch = [item];
       batchText('', batch);
     }
   }
   if (batch.length)
-    plans.push({ number: plans.length + 1, cases: batch, script: batchText(plans.length ? '' : prefix, batch) });
+    plans.push({ number: plans.length + 1, cases: batch, script: planText(batch) });
   return plans;
 }
 
+function manifestCase(item) {
+  return {
+    id: item.id || null,
+    title: item.title || null,
+    source: item.source,
+    scenario: item.script,
+    ...(item.sourceMap ? { sourceMap: item.sourceMap.split('\n') } : {}),
+  };
+}
+
+// Only the generated exit trace belongs with the campaign. Do not forward
+// original requirements, queue fields, or the contents of imported files.
+function migrationEntries(cases) {
+  return cases.filter(item => item.sourceMap && /^as [\w.-]+: verified-exit /.test(item.script))
+    .map(item => {
+      const { source, scenario, sourceMap } = manifestCase(item);
+      return { source, scenario, sourceMap };
+    });
+}
+
+export function migrationBatch(existing, cases, prior) {
+  return { text: batchText(existing, cases, prior), migration: migrationEntries(cases) };
+}
+
 /** A portable traceability record that links every imported source ID to its proposed plan. */
-export function planManifest(existing, cases) {
-  const plans = batchPlans(existing, cases);
+export function planManifest(existing, cases, prior) {
+  const plans = batchPlans(existing, cases, prior);
   return {
     format: 'qa-buddy-migration-manifest-1',
     generatedAt: new Date().toISOString(),
+    staged: cases.filter(item => item.staged).map(manifestCase),
     plans: plans.map((plan) => ({
       plan: plan.number,
       scenarios: plan.cases.length,
-      sourceCases: plan.cases.map((item) => ({
-        id: item.id || null,
-        title: item.title || null,
-        source: item.source,
-        scenario: item.script,
-        ...(item.sourceMap ? {sourceMap:item.sourceMap.split('\n')} : {}),
-      })),
+      sourceCases: plan.cases.map(manifestCase),
     })),
   };
 }
@@ -508,6 +546,23 @@ export async function restoreQueue(file, confirmLegacy) {
       if (typeof item[key] !== type) throw Error('Invalid saved field.');
       result[key] = item[key];
     }
+    const exit = splitScenario(result.script).steps[0].startsWith('verified-exit ');
+    if (exit) {
+      if (result.draft != null && (result.sourceMap != null || result.staged))
+        throw Error('Invalid draft for a protected scenario. Import the project again.');
+      if (result.sourceMap != null) {
+        if (!exitMigration(result.script, [manifestCase(result)]))
+          throw Error('Invalid exit migration source links. Import the project again.');
+        result.title = 'UFT Windows workflow';
+        result.steps = result.sourceMap;
+        result.expected = result.script;
+        delete result.id;
+        delete result.prerequisites;
+        delete result.note;
+      }
+      result.reviewed = false;
+      return result;
+    }
     // Document steps are free text, even when they start with a script location.
     // A UFT workflow must keep its map even if the review fields disappear.
     if (result.sourceMap != null || result.uftImportId != null ||
@@ -599,12 +654,15 @@ export async function restoreQueue(file, confirmLegacy) {
           traced.filter(step => step.startsWith('exact-')).join('\n') !== result.expected)
         throw Error(mismatch);
     }
+    if (result.sourceMap != null && result.draft != null)
+      throw Error('Invalid draft for a protected scenario. Import the project again.');
     return result;
   });
   // A stripped review can look identical to an explicit import. Verify every
   // unsigned executable trace after validating the entire queue.
   for (const item of restored) {
     if (item.sourceMap != null && item.script && !item.uftImportId &&
+        !splitScenario(item.script).steps[0].startsWith('verified-exit ') &&
         (typeof confirmLegacy !== 'function' || await confirmLegacy(item.source, item.sourceMap) !== true))
       throw Error(mismatch);
   }

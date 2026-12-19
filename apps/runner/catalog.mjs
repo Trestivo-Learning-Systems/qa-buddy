@@ -47,7 +47,7 @@ export function publicProfiles({ profiles = [], kind, path, id }, remote) {
       bearer: ['tokenEnv'],
       certificate: ['certEnv', 'keyEnv', 'passphraseEnv'],
       interactive: ['allowedLoginOrigins'],
-      existing: [],
+      existing: kind === 'windows' ? ['exitControls'] : [],
     }[p.method];
     const allowed = remote
       ? Object.keys(info)
@@ -69,7 +69,15 @@ export function publicProfiles({ profiles = [], kind, path, id }, remote) {
     if (kind === 'web')
       requireValid(safeOrigin(new URL(validUrl(path))), 'Authenticated targets require HTTPS or loopback.');
     for (const key of fields) {
-      if (key === 'allowedLoginOrigins') {
+      if (key === 'exitControls') {
+        const controls = p.exitControls === undefined ? [] : p.exitControls;
+        requireValid(Array.isArray(controls) && controls.length <= 64 &&
+          controls.every(c => c && typeof c.id === 'string' && ids.test(c.id) &&
+            ['Text', 'Button', 'Group'].includes(c.role) && nonempty(c.name) && c.name === c.name.trim() &&
+            c.name !== p.verifyText.trim() && Object.keys(c).length === 3) &&
+          new Set(controls.map(c => c.id)).size === controls.length,
+          'Review unique Windows exit controls by AutomationId, role and exact visible name.');
+      } else if (key === 'allowedLoginOrigins') {
         requireValid(
           Array.isArray(p[key] ?? []) &&
             (p[key] ?? []).every((value) => {

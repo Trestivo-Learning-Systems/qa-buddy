@@ -1,4 +1,4 @@
-import { fixturePolicy, withFixture } from './fixtures.mjs';
+import { fixturePolicy, withCampaignFixture, withFixture } from './fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 test('mutating loops need explicit data isolation', () => {
@@ -42,4 +42,41 @@ test('unconfirmed cleanup prevents a passing result', async () => {
     ),
     /cleanup/,
   );
+});
+
+test('failed fixture cleanup retains protected exit evidence and blocks resume', async () => {
+  for (const authRequired of [false, true]) {
+    const item = { fixture: 'managed', round: 1 };
+    const warning = Object.assign(Error('Protected session may still be open.'), {
+      authRequired, unresolved: true,
+    });
+    const tests = [{ title: 'row 1' }, { title: 'row 2', error: { message: warning.message } }];
+    const scenarios = [{}, {}, {}];
+    const actions = [];
+    const result = await withCampaignFixture(item, async () => ({
+      tests, scenarios, interruption: warning,
+    }), async (_, body) => {
+      actions.push(body.action);
+      if (body.action === 'cleanup') throw Error('private fixture diagnostic');
+      return Response.json({ ...body, ok: true });
+    });
+    assert.deepEqual(actions, ['setup', 'cleanup']);
+    assert.equal(item.fixtureReceipt.cleaned, false);
+    assert.equal(result.tests, tests);
+    assert.equal(result.scenarios, scenarios);
+    assert.equal(result.interruption.unresolved, true);
+    assert.ok(!result.interruption.authRequired);
+    assert.match(result.interruption.message, /Protected session.*Test data cleanup/);
+    assert.ok(!result.interruption.message.includes('private fixture diagnostic'));
+  }
+});
+
+test('cleanup failure blocks a completed campaign without erasing its rows', async () => {
+  const item = { fixture: 'managed', round: 1 };
+  const plan = { tests: [{ title: 'row 1' }], scenarios: [{}] };
+  const result = await withCampaignFixture(item, async () => plan,
+    async (_, body) => Response.json({ ...body, ok: body.action === 'setup' }));
+  assert.equal(result.tests, plan.tests);
+  assert.match(result.interruption.message, /Test data cleanup/);
+  assert.equal(item.fixtureReceipt.cleaned, false);
 });

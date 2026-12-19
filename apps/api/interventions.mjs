@@ -33,7 +33,7 @@ export function interventionLog(item) {
   const { target, id: campaign, round } = item;
   const log = (kind, data) => logEvent(target, kind, { campaign, round, ...data });
   return {
-    async decide({ step, project, scenario, index, point, prior }) {
+    async decide({ step, project, scenario, index, point, prior, signal }) {
       const scope = decisionScope(item, project, scenario, index, [prior, point?.signature]);
       const entry = {
         scope,
@@ -67,7 +67,7 @@ export function interventionLog(item) {
           previous: saved?.selected,
           scenario: scenario + 1,
           index: index + 1,
-        });
+        }, signal);
       } catch (error) {
         await log('decision', {
           ...entry,

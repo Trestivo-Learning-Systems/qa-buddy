@@ -85,7 +85,7 @@ export async function report(target) {
               role: role || 'Guest',
               project,
               steps,
-              expected: steps.filter((s) => /^(exact-name|exact-button-text|exact-tab-selection|see|absent|available|status|json|image|ocr|outcome) /.test(s)),
+              expected: steps.filter((s) => /^(verified-exit|exact-name|exact-button-text|exact-tab-selection|see|absent|available|status|json|image|ocr|outcome) /.test(s)),
               observations: [],
               configurations: [],
             });

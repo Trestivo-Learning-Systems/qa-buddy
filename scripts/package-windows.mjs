@@ -1,9 +1,10 @@
 // Build from an explicit file list. Never copy a checkout, .env, runner catalog or artifacts tree.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ZipReader, ZipWriter, Uint8ArrayReader, Uint8ArrayWriter } from '@zip.js/zip.js';
+import { copyWindowsAgentSources } from './windows-agent-sources.mjs';
 import { archiveName } from '../apps/api/runner-download.mjs';
 
 const nodeVersion = '22.24.0';
@@ -14,8 +15,7 @@ const out = 'artifacts/downloads';
 await mkdir(out, { recursive: true });
 const dir = await mkdtemp(join(out, '.build-'));
 try {
-  for (const name of ['Program.cs', 'OwnedDesktop.cs', 'FormsState.cs', 'IdentityCheck.cs', 'DateReceipt.cs', 'QABuddy.DesktopAgent.csproj'])
-    await copyFile(join('infra/windows/agent', name), join(dir, name));
+  await copyWindowsAgentSources(dir);
   execFileSync(
     'dotnet',
     [

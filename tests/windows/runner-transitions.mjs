@@ -5,7 +5,7 @@ import { sessionMap } from '../../apps/api/navigation.mjs';
 import { promisify } from 'node:util';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -36,8 +36,15 @@ async function check(backend, mode) {
   await rm(actions, { force: true });
   const pidFile = actions + '.pid';
   process.env.QA_BUDDY_FIXTURE_PID = pidFile;
-  process.env.QA_BUDDY_FIXTURE_MODE = mode;
+  const defaultExit = mode === 'verified-exit-no-handoff';
+  process.env.QA_BUDDY_FIXTURE_MODE = defaultExit ? 'verified-exit' : mode;
   process.env.QA_BUDDY_FIXTURE_ACTIONS = actions;
+  if (mode === 'verified-exit-delayed' || mode === 'verified-exit-preflight') {
+    await promisify(execFile)(path, [], { timeout: 12000 });
+    assert.equal(await readFile(actions, 'utf8'),
+      mode === 'verified-exit-preflight' ? 'replacement-refusedforeign-refusedrefusedprompt-open' : 'responsive');
+    return;
+  }
   const app = { id: 'fixture', kind: 'windows', path, backend, profiles };
   const blocked = {
     'hidden-root': ['rootHidden', 'unknown'],
@@ -60,7 +67,193 @@ async function check(backend, mode) {
     mode,
   );
   const auth = modal || modeless || ['handoff', 'wrong-account', 'crowded'].includes(mode);
-  process.env.QA_BUDDY_WINDOWS_HANDOFF_MS = '7500';
+  if (defaultExit) delete process.env.QA_BUDDY_WINDOWS_HANDOFF_MS;
+  else process.env.QA_BUDDY_WINDOWS_HANDOFF_MS = '7500';
+  if (['verified-exit-launch-warning', 'verified-exit-launch-thread', 'verified-exit-signin-warning',
+    'verified-exit-signin-helper', 'verified-exit-signin-virtual'].includes(mode)) {
+    const exitStep = 'verified-exit fixture @id:Main within 8s row 1';
+    try {
+      await assert.rejects(
+        openSession(app, { profile: 'operator', exitStep, execution: 'supervised' }),
+        /Unexpected window/,
+      );
+    } finally {
+      await writeFile(pidFile + '.finish', 'finish');
+    }
+    for (let i = 0; i < 50; i++) {
+      if ((await readFile(actions, 'utf8').catch(() => '')).endsWith('still-open')) break;
+      await delay(100);
+    }
+    assert.equal(await readFile(actions, 'utf8'), 'showngonestill-open');
+    return;
+  }
+  const changedDuringProbe = ['verified-exit-expired', 'verified-exit-remapped'].includes(mode);
+  const cancelProbe = mode === 'verified-exit-cancel-probe';
+  const embedded = mode === 'verified-exit-embedded' || mode === 'verified-exit-embedded-flash';
+  const content = mode === 'verified-exit-content';
+  const beforeClose = mode === 'verified-exit-before-close';
+  const directRename = mode === 'verified-exit-signin-direct';
+  const masked = mode === 'verified-exit-masked';
+  const markerFlash = beforeClose || mode === 'verified-exit-marker-flash' || mode === 'verified-exit-signin-rename';
+  const notice = mode === 'verified-exit-notice';
+  const transientInline = mode === 'verified-exit-signin-inline';
+  const inline = mode === 'verified-exit-inline';
+  const password = mode === 'verified-exit-password';
+  if (masked || directRename || markerFlash || transientInline || content || notice || password || inline || embedded || cancelProbe || changedDuringProbe || ['verified-exit-changed', 'verified-exit-prompt', 'verified-exit-timeout', 'verified-exit-cancel', 'verified-exit-wrong-root'].includes(mode)) {
+    const timeout = mode.endsWith('timeout');
+    const wrongRoot = mode.endsWith('wrong-root');
+    const exitStep = 'verified-exit fixture @id:' + (wrongRoot ? 'Other' : 'Main') +
+      ' within ' + (timeout ? 1 : 8) + 's row 1';
+    const session = await openSession(app, { profile: 'operator', exitStep, execution: 'supervised' });
+    try {
+      if (beforeClose) {
+        await writeFile(pidFile + '.flash', 'ready');
+        for (let i = 0; i < 50; i++) {
+          if (await readFile(actions, 'utf8').catch(() => '') === 'warningrestored') break;
+          await delay(100);
+        }
+        assert.equal(await readFile(actions, 'utf8'), 'warningrestored');
+        // Let the hook consume both events before requestExit starts.
+        await delay(250);
+      }
+      if (wrongRoot || changedDuringProbe) {
+        await assert.rejects(session.step(exitStep), /Signed-in root window could not be verified/);
+      } else if (cancelProbe || mode.endsWith('cancel')) {
+        const controller = new AbortController();
+        const result = assert.rejects(session.step(exitStep, { signal: controller.signal }),
+          cancelProbe ? /Exit dispatch cancelled.*requestExit/ : { name: 'AbortError' });
+        if (cancelProbe) {
+          for (let i = 0; i < 100; i++) {
+            if (await readFile(actions, 'utf8').catch(() => '') === 'probing') break;
+            await delay(30);
+          }
+        }
+        controller.abort();
+        await result;
+      } else {
+        const start = performance.now();
+        await assert.rejects(session.step(exitStep), timeout ? /timed out/ : /Unexpected window/);
+        if (timeout) assert.ok(performance.now() - start >= 950);
+      }
+    } finally {
+      try {
+        await assert.rejects(session.close(), cancelProbe
+          ? /Exit dispatch cancelled.*unverified/ : /Session left open.*unverified/);
+        await assert.rejects(
+          openSession(app, { profile: 'operator', exitStep, execution: 'supervised' }),
+          /Resolve the previous protected session/,
+        );
+      } finally {
+        await writeFile(pidFile + '.finish', 'finish');
+      }
+    }
+    // The embedded fixture records WM_CLOSE directly, even if closing is cancelled.
+    const expected = mode === 'verified-exit-changed' ? 'gracefulchangedprompt-open' :
+      masked ? 'maskedprompt-open' :
+      directRename ? 'warningmatchedstill-open' : markerFlash ? 'warningrestoredstill-open' :
+      transientInline ? 'showngonestill-open' : content ? 'contentprompt-open' : notice ? 'noticeprompt-open' :
+      password ? 'protectedstill-open' : inline ? 'inlineprompt-open' :
+      mode === 'verified-exit-embedded-flash' ? 'embeddedhiddenstill-open' :
+      embedded ? 'embeddedprompt-open' :
+      cancelProbe ? 'probingstill-open' : changedDuringProbe ? 'changedstill-open' :
+      wrongRoot || mode.endsWith('cancel') ? 'still-open' :
+      timeout ? 'gracefulstill-open' : 'gracefulprompt-open';
+    for (let i = 0; i < 50; i++) {
+      if (await readFile(actions, 'utf8').catch(() => '') === expected) break;
+      await delay(100);
+    }
+    assert.equal(await readFile(actions, 'utf8'), expected);
+    return;
+  }
+  const independent = mode === 'verified-exit-independent';
+  if (independent || ['verified-exit-virtual', 'verified-exit-transient', 'verified-exit-thread', 'verified-exit-child', 'verified-exit-broker'].includes(mode)) {
+    const exitStep = 'verified-exit fixture @id:Main within 8s row 1';
+    const session = await openSession(app, { profile: 'operator', exitStep, execution: 'supervised' });
+    try {
+      await assert.rejects(session.step(exitStep), /Unexpected window/);
+      assert.equal(await readFile(actions, 'utf8'), independent ? 'gracefulshown' : 'gracefulshowngone');
+      const pid = Number(await readFile(pidFile, 'utf8'));
+      for (let i = 0; ; i++) {
+        try { process.kill(pid, 0); }
+        catch (error) {
+          if (error.code === 'ESRCH') break;
+          throw error;
+        }
+        assert.ok(i < 50, 'Expected the main process to exit before cleanup');
+        await delay(100);
+      }
+    } finally {
+      try {
+        if (independent) {
+          await assert.rejects(session.close(), /Session left open.*unverified/);
+          for (const options of [{ profile: 'operator', exitStep, execution: 'supervised' }, {}]) {
+            await assert.rejects(openSession(app, options), /Resolve the previous protected session/);
+          }
+        } else {
+          assert.equal((await session.close()).cleanup, 'closed');
+        }
+      } finally {
+        if (independent) await writeFile(pidFile + '.finish', 'finish');
+      }
+    }
+    if (!independent) return;
+    for (let i = 0; i < 50; i++) {
+      if ((await readFile(actions, 'utf8')).endsWith('prompt-open')) break;
+      await delay(100);
+    }
+    assert.equal(await readFile(actions, 'utf8'), 'gracefulshownprompt-open');
+    // The child records visibility just before exiting. Allow the guard to
+    // observe the empty job, then prove a fresh reviewed session can run.
+    process.env.QA_BUDDY_FIXTURE_MODE = 'verified-exit';
+    let next;
+    for (let i = 0; !next; i++) {
+      try {
+        next = await openSession(app, { profile: 'operator', exitStep, execution: 'supervised' });
+      } catch (error) {
+        if (i >= 10 || !/Resolve the previous protected session/.test(error.message)) throw error;
+        await delay(100);
+      }
+    }
+    try {
+      assert.deepEqual(await next.step(exitStep), { exited: true });
+    } finally {
+      assert.equal((await next.close()).cleanup, 'closed');
+    }
+    return;
+  }
+  const grouped = mode === 'verified-exit-group';
+  const populated = grouped || mode === 'verified-exit-populated';
+  if (populated) app.profiles = [{ ...profiles[0], exitControls: [
+    ...(grouped ? [{ id: 'Section', role: 'Group', name: 'Overview' }] : []),
+    { id: 'Heading', role: 'Text', name: 'Catalog' },
+    { id: 'BrowseAction', role: 'Button', name: 'Browse' },
+  ] }];
+  if (populated || defaultExit || mode === 'verified-exit' || mode === 'verified-exit-handoff' || mode === 'verified-exit-slow') {
+    const exitStep = 'verified-exit fixture @id:Main within 8s row 1';
+    const provider = mode === 'verified-exit-handoff'
+      ? promisify(execFile)(path, ['--external-provider', pidFile + '.provider'], {
+          env: { ...process.env, QA_BUDDY_FIXTURE_MODE: 'provider' },
+          timeout: 15000,
+        }).then(() => writeFile(pidFile + '.returned', 'done'))
+      : undefined;
+    const [session] = await Promise.all([
+      openSession(app, { profile: 'operator', exitStep, execution: 'supervised' }),
+      provider,
+    ]);
+    try {
+      // A separate process opens and closes an unrelated same-title window.
+      if (mode === 'verified-exit-handoff') {
+        await promisify(execFile)(path, ['--background'], { timeout: 5000 });
+        await promisify(execFile)(path, ['--flash-background'], { timeout: 5000 });
+      }
+      assert.deepEqual(await session.step(exitStep), { exited: true });
+      assert.equal(await readFile(actions, 'utf8'), populated ? 'populatedgraceful' : 'graceful');
+      await assert.rejects(session.step(exitStep), /approved exit/);
+    } finally {
+      await session.close();
+    }
+    return;
+  }
   if (mode === 'wrong-account') {
     await assert.rejects(openSession(app, { profile: 'operator' }), (e) => e.authRequired === true);
     return;
@@ -369,6 +562,45 @@ try {
       ? modes
       : [
           'modal',
+          'verified-exit',
+          'verified-exit-populated',
+          'verified-exit-group',
+          'verified-exit-no-handoff',
+          'verified-exit-handoff',
+          'verified-exit-slow',
+          'verified-exit-prompt',
+          'verified-exit-inline',
+          'verified-exit-content',
+          'verified-exit-notice',
+          'verified-exit-marker-flash',
+          'verified-exit-before-close',
+          'verified-exit-password',
+          'verified-exit-embedded',
+          'verified-exit-embedded-flash',
+          'verified-exit-launch-warning',
+          'verified-exit-launch-thread',
+          'verified-exit-signin-warning',
+          'verified-exit-signin-helper',
+          'verified-exit-signin-inline',
+          'verified-exit-signin-rename',
+          'verified-exit-signin-direct',
+          'verified-exit-masked',
+          'verified-exit-signin-virtual',
+          'verified-exit-changed',
+          'verified-exit-virtual',
+          'verified-exit-transient',
+          'verified-exit-thread',
+          'verified-exit-child',
+          'verified-exit-broker',
+          'verified-exit-independent',
+          'verified-exit-timeout',
+          'verified-exit-delayed',
+          'verified-exit-preflight',
+          'verified-exit-cancel',
+          'verified-exit-cancel-probe',
+          'verified-exit-wrong-root',
+          'verified-exit-expired',
+          'verified-exit-remapped',
           'main',
           'mixed-task',
           'uncertain',

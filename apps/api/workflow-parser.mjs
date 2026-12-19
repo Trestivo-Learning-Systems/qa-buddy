@@ -1,5 +1,5 @@
 import { requireValid } from './http.mjs';
-import { assertion, splitScenario, syntax, tabPlanIssue, validStep } from '../runner/step-syntax.mjs';
+import { exitBatchIssue, exitIssue, assertion, splitScenario, syntax, tabPlanIssue, validStep } from '../runner/step-syntax.mjs';
 
 export function executableSteps(scenarios, mode) {
   return scenarios.flatMap(({ edge, steps }) => mode === 'standard' && edge ? [] : steps);
@@ -7,7 +7,7 @@ export function executableSteps(scenarios, mode) {
 
 export function parse(script, app, mode) {
   const scenarios = parseWorkflow(script, app);
-  const issue = tabPlanIssue(executableSteps(scenarios, mode), app);
+  const issue = exitBatchIssue(scenarios, mode) || tabPlanIssue(executableSteps(scenarios, mode), app);
   requireValid(!issue, issue);
   return scenarios;
 }
@@ -26,6 +26,8 @@ export function parseWorkflow(script, app) {
       steps.length <= 24 && steps.every((step) => validStep(step, app)) && assertion.test(steps.at(-1)),
       `Line ${index + 1}: ${syntax} Up to 24 steps of 250 characters.`,
     );
+    const issue = exitIssue({ steps, edge, profile }, app);
+    requireValid(!issue, issue);
     const firstResponseCheck = steps.findIndex(step => /^(json|status) /.test(step));
     if (firstResponseCheck >= 0)
       requireValid(steps.slice(0, firstResponseCheck).some(step => step.startsWith('api GET ')),

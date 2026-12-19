@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requirementLines } from '../runner/step-syntax.mjs';
+import { hasExitStep, requirementLines } from '../runner/step-syntax.mjs';
 import { parse, parseWorkflow } from './workflow-parser.mjs';
 
 test('workflow history retains all scenarios when tab execution is unavailable', () => {
@@ -54,4 +54,27 @@ test('standard planning distinguishes edge-prefixed prose from Windows actions b
   ]);
   assert.throws(() => parse(lines.join('\n'), app, 'standard'), /UIA2.*UIA3/);
   assert.equal(parse(lines[1], app, 'standard')[0].edge, true);
+});
+
+test('verified exits require a dedicated scenario, mapped app and existing profile', () => {
+  const app = { kind: 'windows', target: 'app:lab', profiles: [{ id: 'reader', method: 'existing' }] };
+  const step = 'verified-exit lab @id:GalleryRoot within 8s row 1';
+  const line = 'as reader: ' + step;
+  assert.equal(parse(requirementLines(line, 'windows').join('\n'), app, 'standard')[0].profile, 'reader');
+  for (const bad of [step, 'as reader: click Start | ' + step, line + ' | see End',
+    line.replace('reader', 'guest'), line.replace('lab', 'other'), line.replace('8s', '31s'),
+    line.replace('GalleryRoot', 'Password'), line.replace('row 1', 'row 0')])
+    assert.throws(() => parse(bad, app, 'standard'));
+  assert.throws(() => parse(line, { ...app, kind: 'web' }));
+  assert.throws(() => parse(line, app, 'both'));
+  assert.throws(() => parse(line + '\n' + line, app, 'standard'));
+  assert.throws(() => parse(line + '\nsee Done', app, 'standard'));
+});
+
+test('provider planning distinguishes exit commands from ordinary assertion text', () => {
+  const prose = 'see Read the verified-exit guide | absent verified-exit notice';
+  assert.equal(hasExitStep(prose), false);
+  assert.equal(hasExitStep(requirementLines('Read the verified-exit guide', 'windows').join('\n')), false);
+  for (const prefix of ['as reader: ', 'see Ready | ', 'see Ready\n  as reader: edge: '])
+    assert.equal(hasExitStep(prefix + 'verified-exit lab @id:Panel within 3s row 2'), true);
 });

@@ -1,3 +1,4 @@
+import { hasExitContext } from '../runner/step-syntax.mjs';
 import { gapsFor } from './gaps.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -38,6 +39,13 @@ function summary(c, gaps) {
     2,
   ).slice(0, 18000);
 }
+// Check the full draft before truncating the context or sharing profile IDs.
+export function localAdvisorOnly(context) {
+  return Boolean(context.migration?.length || context.item?.migration?.length ||
+    [context.script, context.docs, context.pending?.step].some(hasExitContext) ||
+    context.result?.failures?.some(failure => failure.steps?.some(event => hasExitContext(event.step))));
+}
+
 export function localAnswer(question, context, gaps) {
   if (context.pending?.choices) {
     const matches = context.pending.choices.filter((label) =>
@@ -140,7 +148,10 @@ export function mountAdvisor({ api, apply, supervise }) {
       panel.hidden = true;
       return;
     }
-    if (context?.key !== next.key) reset();
+    const local = localAdvisorOnly(next);
+    if (context?.key !== next.key || provider.disabled !== local) reset();
+    provider.disabled = local;
+    provider.title = local ? 'Reviewed Windows exits use the Local assistant.' : '';
     context = next;
     if (providers && provider.options.length === 1) {
       for (const p of providers.filter((p) => p.enabled && p.name !== 'Local'))
@@ -230,7 +241,7 @@ export function mountAdvisor({ api, apply, supervise }) {
     event.preventDefault();
     const question = $('#question').value.trim();
     if (!question || !context) return;
-    const agent = provider.value;
+    const agent = localAdvisorOnly(context) ? 'Local' : provider.value;
     const token = context.pending?.token;
     const request = ++generation;
     $('#askTest').disabled = true;

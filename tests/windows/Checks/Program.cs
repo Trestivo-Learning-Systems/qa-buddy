@@ -14,6 +14,190 @@ Check(IdentityCheck.DiscoveryRoot(null) is (false, null));
 Check(IdentityCheck.DiscoveryRoot("Shipping Panel") is (false, null));
 Check(IdentityCheck.DiscoveryRoot("ShippingPanel") is (false, ["ShippingPanel"]));
 
+Check(IdentityCheck.OrdinaryControlClass("WindowsForms10.STATIC.app.0.abc_r8_ad1"));
+Check(IdentityCheck.OrdinaryControlClass("Edit"));
+foreach (var name in new[] { "#32770", "WindowsForms10.Window.8.app.0.abc", "Dialog", "Custom.STATIC", "" })
+    Check(!IdentityCheck.OrdinaryControlClass(name));
+
+// Handleless provider elements must pass the same preflight as native controls.
+{
+    var inventory = new ExitInventory();
+    const string marker = "Reader";
+    Check(!inventory.Verified);
+    inventory.Observe("Text", false, 22, marker, marker);
+    Check(inventory.Verified && inventory.Contains(22) && !inventory.Contains(23));
+    ExitInventory Workspace(int button = 24, string caption = "Browse")
+    {
+        var scan = new ExitInventory([new("Heading", "Text", "Catalog"), new("BrowseAction", "Button", "Browse")]);
+        scan.Observe("Text", false, 23, "Catalog", marker, "Heading");
+        scan.Observe("Text", false, 22, marker, marker);
+        Check(!scan.Verified);
+        scan.Observe("Button", false, button, caption, marker, "BrowseAction");
+        return scan;
+    }
+    Check(IdentityCheck.NativeGroup("WindowsForms10.BUTTON.app.0.abc", 0x50000007));
+    Check(!IdentityCheck.NativeGroup("WindowsForms10.Window.8.app.0.abc", 0x50000007));
+    Check(!IdentityCheck.NativeGroup("BUTTON", 0x50000000));
+    foreach (var native in new[] { false, true })
+    {
+        var nested = new ExitInventory([new("Section", "Group", "Overview"), new("Heading", "Text", "Catalog")]);
+        nested.Observe("Group", false, 25, "Overview", marker, "Section", native);
+        nested.Observe("Text", false, 22, marker, marker);
+        Check(!nested.Verified);
+        nested.Observe("Text", false, 23, "Catalog", marker, "Heading");
+        Check(nested.Verified == native);
+        nested.Observe("Edit", false, 26, "Draft", marker, "DraftField");
+        Check(!nested.Verified);
+    }
+    var workspace = Workspace();
+    // A fixed accessible name can mask a warning without a name event.
+    foreach (var (handle, reviewed) in new[] { (22, marker), (23, "Catalog"), (24, "Browse") })
+    {
+        var silent = new SignInChildren();
+        silent.Observe(handle, "Pending changes");
+        Check(!silent.ReviewedBy(workspace));
+        silent.Observe(handle, reviewed);
+        Check(!silent.ReviewedBy(workspace));
+        Check(workspace.MatchesCaption(handle, reviewed));
+        Check(!workspace.MatchesCaption(handle, "Pending changes"));
+    }
+    var stable = new SignInChildren();
+    stable.Observe(22, marker);
+    stable.Observe(23, "Catalog");
+    stable.Observe(24, "Browse");
+    Check(stable.ReviewedBy(workspace));
+    stable.Observe(22, "Pending changes");
+    Check(!stable.ReviewedBy(workspace));
+    var masked = new SignInChildren();
+    masked.Observe(22, "Signing in");
+    masked.Observe(22, "Pending changes");
+    Check(!masked.ReviewedBy(workspace));
+    var shown = new SignInChildren();
+    shown.Observe(23);
+    shown.Observe(22, "Signing in");
+    shown.Observe(24);
+    shown.ObserveName(22, -4, 0);
+    Check(shown.ReviewedBy(workspace) && workspace.SameAs(Workspace()));
+    Check(!workspace.SameAs(Workspace(25)) && !Workspace(22).Verified);
+    Check(!Workspace(24, "Discard").Verified);
+    shown.Observe(25);
+    Check(!shown.ReviewedBy(workspace));
+    workspace.Observe("Text", false, 0, "Pending changes", marker, "Notice");
+    Check(!workspace.Verified);
+
+    var children = new SignInChildren();
+    Check(children.ReviewedBy(inventory));
+    children.Observe(22);
+    children.Observe(22);
+    Check(children.ReviewedBy(inventory));
+    children.Observe(23);
+    children.Observe(22);
+    Check(!children.ReviewedBy(inventory));
+    foreach (var initial in new string?[] { null, "", "Pending edits", "Signing in?", marker })
+    {
+        var warning = new SignInChildren();
+        warning.Observe(22, initial);
+        warning.Observe(22, "Signing in");
+        warning.ObserveName(22, -4, 0);
+        Check(!warning.ReviewedBy(inventory));
+    }
+    var late = new SignInChildren();
+    late.ObserveName(22, -4, 0);
+    late.Observe(22, "Signing in");
+    Check(!late.ReviewedBy(inventory));
+    var transition = new SignInChildren();
+    transition.Observe(22, "Signing in");
+    transition.ObserveName(22, -4, 0);
+    Check(transition.ReviewedBy(inventory));
+    transition.ObserveName(22, -4, 0);
+    transition.Observe(22);
+    Check(!transition.ReviewedBy(inventory));
+    foreach (var (target, obj, childId) in new[] { (0, 0, 0), (23, 0, 0), (22, -4, 1), (22, 1, 0) })
+    {
+        var unmappedName = new SignInChildren();
+        unmappedName.Observe(22, "Signing in");
+        unmappedName.ObserveName(target, obj, childId);
+        Check(!unmappedName.ReviewedBy(inventory));
+    }
+    var transient = new SignInChildren();
+    transient.Observe(23);
+    Check(!transient.ReviewedBy(inventory));
+    transient.Observe(22);
+    Check(!transient.ReviewedBy(inventory));
+    foreach (var handle in new IntPtr[] { 0, 21, 22 })
+    foreach (var (role, password, name) in new[] {
+        ("Text", false, "Unsaved changes"), ("Text", false, "Ready"),
+        ("Image", false, ""), ("Image", false, marker), ("Edit", true, ""),
+        ("Button", false, "Discard"), ("Text", true, marker), ("Text", false, marker)
+    })
+    foreach (var first in new[] { true, false })
+    {
+        var scan = new ExitInventory();
+        if (first) scan.Observe("Text", false, 22, marker, marker);
+        scan.Observe(role, password, handle, name, marker);
+        if (!first) scan.Observe("Text", false, 22, marker, marker);
+        Check(!scan.Verified && !scan.Contains(handle) && !scan.Contains(22));
+    }
+}
+
+// Desktop events must remain attributable at startup and throughout close.
+// A broker thread can outlive its transient dialog.
+{
+    const int client = 42;
+    const uint thread = 7;
+    var windows = new Dictionary<IntPtr, (uint, int)> { [1] = (thread, 90), [2] = (9, client) };
+    var members = new HashSet<int> { client };
+    IdentityCheck.EventSource Source(Func<IntPtr, IntPtr> owner, bool clientHook = false) =>
+        IdentityCheck.AttributeEvent(1, client, thread, clientHook, h => windows.GetValueOrDefault(h), owner, members.Contains);
+    bool Unrelated(Func<IntPtr, IntPtr> owner) => Source(owner) == IdentityCheck.EventSource.Unrelated;
+    Check(Source(_ => 0, true) == IdentityCheck.EventSource.Unknown);
+    windows[1] = (thread, client);
+    Check(Source(_ => 0, true) == IdentityCheck.EventSource.Client);
+    Check(Source(_ => 0) == IdentityCheck.EventSource.Client);
+    windows[1] = (thread, 90);
+    Check(Unrelated(_ => 0));
+    members.Add(90);
+    Check(!Unrelated(_ => 0)); // An unowned sign-in helper in the job.
+    members.Remove(90);
+    windows[3] = (11, 91);
+    members.Add(91);
+    Check(!Unrelated(h => h == 1 ? 3 : 0)); // External broker owned by a helper.
+    members.Remove(91);
+    windows.Remove(3);
+    Check(Unrelated(_ => 0));
+    Check(!Unrelated(_ => 2)); // Broker owned by client.
+    Check(!Unrelated(_ => 3)); // Missing owner.
+    Check(!Unrelated(_ => 1)); // Cycle.
+    Check(!Unrelated(h => { windows.Remove(h); return 0; })); // Destroyed during lookup.
+    // Both hooks are armed, but only the desktop hook saw the broker.
+    Check(Source(_ => 0) == IdentityCheck.EventSource.Unknown);
+    Check(Source(_ => 0, true) == IdentityCheck.EventSource.Unknown);
+    windows[1] = (thread + 1, 90);
+    Check(!Unrelated(_ => 0)); // Reused handle.
+
+    // A broker may disappear after returning its owner, or its owner
+    // may disappear before the chain can be verified.
+    windows[1] = (thread, 90);
+    Check(!Unrelated(h => { windows.Remove(h); return 2; }));
+    windows[1] = (thread, 90);
+    windows[3] = (11, 91);
+    Check(!Unrelated(h => {
+        if (h == 1) return 3;
+        windows.Remove(h);
+        return 0;
+    }));
+    Check(!Unrelated(h => { windows[h] = (thread, 91); return 0; }));
+}
+
+// A marker can make a protected window ready for inspection without proving identity.
+foreach (var type in new[] { "Text", "StatusBar" })
+{
+    Check(IdentityCheck.CanShowMarker(type, "Reader"));
+    Check(!IdentityCheck.CanShowMarker(type, "  "));
+    Check(IdentityCheck.Evidence([(type, "Reader")], "Operator", null) == "missing");
+}
+Check(!IdentityCheck.CanShowMarker("Edit", "Reader"));
+
 // Expansion can fail after the provider has already opened the popup.
 {
     bool open = false;

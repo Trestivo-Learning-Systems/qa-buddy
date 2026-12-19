@@ -1,3 +1,4 @@
+import { exitMigration } from '../runner/step-syntax.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { db } from './db.mjs';
 import { requireValid } from './http.mjs';
@@ -18,6 +19,8 @@ export async function saveTest(input, client = db, { createOnly = false } = {}) 
   } catch (error) {
     requireValid(false, error.message);
   }
+  const migration = exitMigration(resolved, input.migration);
+  requireValid(migration !== null, 'Migration evidence must match the reviewed scenarios.');
   await verifyTabPlan(input.target, resolved, input.mode);
   const plan = settings({ ...input, script: resolved, agent: 'Local', source: 'docs' });
   // Serialize concurrent saves for this target and name. Earlier revisions stay immutable.
@@ -28,7 +31,7 @@ export async function saveTest(input, client = db, { createOnly = false } = {}) 
     ON CONFLICT (target, name) ${createOnly ? 'DO NOTHING' :
       'DO UPDATE SET revisions = test_library.revisions || EXCLUDED.revisions'}
     RETURNING id, jsonb_array_length(revisions) AS revision`,
-    [plan.target, name, JSON.stringify({ ...plan, script, data, saved: new Date() })],
+    [plan.target, name, JSON.stringify({ ...plan, script, data, migration, saved: new Date() })],
   );
   return result.rows[0];
 }
@@ -41,7 +44,7 @@ export async function listTests() {
 }
 
 // Link only an exact replay. Edited copies still get an independent campaign fingerprint.
-export async function replayId(client, reference, plan, script) {
+export async function replayId(client, reference, plan, script, migration) {
   const { id, revision } = reference;
   requireValid(
     typeof id === 'string' &&
@@ -57,8 +60,12 @@ export async function replayId(client, reference, plan, script) {
   );
   const test = rows[0]?.test;
   requireValid(test, 'Saved test revision unavailable. Reopen the library.');
-  const { data, script: template, saved, ...conditions } = test;
-  return expand(template, data) === script && isDeepStrictEqual(conditions, plan)
+  const { data, script: template, saved, migration: evidence, ...conditions } = test;
+  const resolved = expand(template, data);
+  const reviewed = exitMigration(resolved, evidence);
+  requireValid(reviewed !== null && (!reviewed || isDeepStrictEqual(reviewed, migration)),
+    'Migration evidence must match the saved revision. Reopen the library.');
+  return resolved === script && isDeepStrictEqual(conditions, plan) && isDeepStrictEqual(reviewed, migration)
     ? `library-${id}-v${revision}`
     : null;
 }

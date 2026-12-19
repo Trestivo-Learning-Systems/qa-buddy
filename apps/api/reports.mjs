@@ -39,10 +39,10 @@ function filters(query) {
 const scopeFor = (previous) => `
 WITH campaign_runs AS (
  SELECT c.id::text campaign_id,c.state->>'name' campaign_name,c.state->>'target' target,
-        c.state->>'mode' campaign_mode,c.state->'profiles' profiles,r->>'runId' run_id
+        c.state->>'mode' campaign_mode,c.state->'profiles' profiles,r->>'runId' run_id,r->>'round' campaign_round
  FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(COALESCE(c.state->'results','[]'::jsonb)) r
 ), scope AS (
- SELECT r.*,c.campaign_id,c.campaign_name,c.target,c.campaign_mode,c.profiles
+ SELECT r.*,c.campaign_id,c.campaign_round,c.campaign_name,c.target,c.campaign_mode,c.profiles
  FROM runs r LEFT JOIN campaign_runs c ON c.run_id=r.id
  WHERE ($1::int IS NULL OR (
    r.started_at >= to_char((now() AT TIME ZONE 'UTC') - ($1::int * ${previous ? 2 : 1} * interval '1 day'),'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -276,8 +276,8 @@ export async function report(query = new URLSearchParams()) {
         `${scoped}, campaign_times AS (
         SELECT campaign_id,
           MIN(started_at::timestamptz) FILTER (WHERE failed>0) first_failure,
-          MAX(started_at::timestamptz+duration_ms*interval '1 millisecond') FILTER (WHERE failed=0 AND passed>0) recovered,
-          COUNT(*) FILTER(WHERE failed>0) failed_rounds
+          MAX(started_at::timestamptz+duration_ms*interval '1 millisecond') FILTER (WHERE status='passed' AND failed=0 AND passed>0) recovered,
+          COUNT(DISTINCT COALESCE('round-' || campaign_round, 'run-' || id::text)) FILTER(WHERE failed>0) failed_rounds
         FROM scope WHERE campaign_id IS NOT NULL GROUP BY campaign_id
       )
       SELECT COUNT(*)::int affected,

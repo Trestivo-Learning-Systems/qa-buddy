@@ -25,7 +25,7 @@ export function relay(op, fields) {
   });
 }
 
-export async function runnerRequest(app, token, command, timeout = 12000) {
+export async function runnerRequest(app, token, command, timeout = 12000, signal) {
   if (app.endpoint === outbound) {
     const { data, status } = await relay('request', { token, command, timeout });
     return Response.json(data, { status });
@@ -45,7 +45,7 @@ export async function runnerRequest(app, token, command, timeout = 12000) {
   return fetch(new URL(command.path, url), {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     headers: {
       'content-type': 'application/json',
       authorization: 'Bearer ' + token,

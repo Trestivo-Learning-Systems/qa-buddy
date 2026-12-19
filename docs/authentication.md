@@ -191,3 +191,22 @@ For WinForms developers, compare [Form.Show(owner)](https://learn.microsoft.com/
 - Authenticated recordings omit preview images and authenticated failures omit screenshots. OCR and template checks still inspect the app locally. PostgreSQL records explicit verify and forget attempts in `auth_events` with target, profile ID, time and outcome.
 - Labels, profile IDs, input steps and assertions may appear in history, JSON, issue trackers and repair messages. Use synthetic data. There is no general-purpose redactor for arbitrary content. Do not put credentials in names, documentation, markers or steps.
 - Use only trusted application origins and an isolated runner. Browser routing is not network isolation. Applications requiring unrestricted third-party requests, service workers or WebSockets may need a dedicated test environment. Anyone with access to the local dashboard can use its configured identities.
+
+### Reviewed Windows exit checks
+
+For a disposable signed-in window, keep the identity marker separate from other visible controls. On the Windows runner, add an optional `exitControls` array to the local `existing` profile. List each visible label, button and supported group box by exact AutomationId, UI Automation role and accessible name. For example,
+
+```json
+"exitControls": [
+  { "id": "Heading", "role": "Text", "name": "Catalog" },
+  { "id": "BrowseAction", "role": "Button", "name": "Browse" }
+]
+```
+
+Use the `Group` role only for a named native Windows group box with a matching visible caption. Review each child separately. Generic panels, custom containers and tabbed workspaces remain unsupported. Move these workflows to manual review. Never approve a warning or omit a field to get a passing result.
+
+Review up to 64 unique controls using synthetic, static names. Omit the array for a window containing only the marker. Never include prompts, warnings or sensitive data. Missing or additional controls, editable content, changed names and unexpected dialogs block verification. The runner never clicks these controls.
+
+For native labels and buttons, the visible caption must match the reviewed accessible name, including on the identity marker. The runner checks captions at launch and again before close. Only the temporary “Signing in” label may transition to the marker. A conflicting warning blocks close even if the accessible name stays the same.
+
+Approve each synthetic row only after confirming the mapped window, equivalent test identity and absence of unsaved work. Use **Stop exit check** during an active launch to cancel pending work. A close already sent cannot be recalled. Inspect any remaining session before retrying.

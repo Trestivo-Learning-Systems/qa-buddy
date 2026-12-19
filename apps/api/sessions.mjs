@@ -263,20 +263,30 @@ export function runnerToken(app) {
   return token;
 }
 
-async function remote(app, options) {
+async function remote(app, options, signal) {
   const token = runnerToken(app);
   const request = async (payload) => {
     requireValid(!app.connectionReady || app.connectionReady(), 'Managed SSH tunnel is offline. Verify this runner in Connections.', 503);
     const response = await runnerRequest(app, token, { path: '/session', input: payload },
-      payload.op === 'open' && app.kind === 'windows' && options.profile
-        ? 240000 : options.verify ? 210000 : 60000).catch((error) => {
+      ['open','openExit'].includes(payload.op) && app.kind === 'windows' && options.profile
+        ? 240000 : options.verify ? 210000 : 60000,
+      payload.op === 'close' ? undefined : signal).catch((error) => {
       if (error.status) throw error;
       throw Error('Runner unavailable. Check the tunnel and runner service.');
     });
     const result = await response.json();
     if (result.challenge) options.onChallenge?.(promptKind(result.challenge));
-    if (result.authRequired)
-      throw authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason, result.destinationStatus);
+    if (options.exitStep && payload.op === 'step' && !response.ok)
+      throw Object.assign(Error('Exit verification failed.'), {
+        status: response.status, exitAssertionRan: result.exitAssertionRan === true,
+      });
+    if (result.authRequired || (options.exitStep && payload.op === 'openExit' && !response.ok)) {
+      const error = result.authRequired
+        ? authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason, result.destinationStatus)
+        : Object.assign(Error('Protected launch failed.'), { status: response.status });
+      if (options.exitStep) error.exitCleanupConfirmed = result.exitCleanupConfirmed === true;
+      throw error;
+    }
     if (!response.ok && app.kind === 'windows' && !result.focusRequired &&
         payload.op === 'step' && windowsDestinationMessage(result.destinationStatus)) {
       const reason = windowsIdentityMessage(result.identityReason);
@@ -295,7 +305,7 @@ async function remote(app, options) {
     // A slow discovery probe sends empty pending heartbeats between observations.
     const observed = payload.op === 'discover'
       ? result.pending !== true || result.backend !== undefined
-      : ['open', 'snapshot', 'inspect'].includes(payload.op);
+      : ['open', 'openExit', 'snapshot', 'inspect'].includes(payload.op);
     if (observed && app.kind === 'windows') {
       // A status response started before this observation cannot restore stale readiness.
       if (result.backend !== 'uia3') delete app.verification;
@@ -313,7 +323,7 @@ async function remote(app, options) {
       profile: options.profile,
       mfa: !!app.public.profiles.find((p) => p.id === options.profile)?.mfa,
     });
-  const { id, video, backend } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
+  const { id, video, backend } = await request({ op: options.exitStep ? 'openExit' : 'open', id: app.id, kind: app.kind, ...options });
   if(options.video && video!==true){
     await request({op:'close',id});
     throw Error('Update this runner to enable video capture.');
@@ -326,7 +336,10 @@ async function remote(app, options) {
       ? request({ op: 'taskStep', id, step, taskStamp: verification.taskStamp, receipt: verification.receipt })
       : verification?.navigationStamp
       ? request({ op: 'navigate', id, step, navigationStamp: verification.navigationStamp })
-      : request({ op: 'step', id, step }),
+      : request({ op: 'step', id, step }).then(result => {
+          if (options.exitStep && result.exited !== true) throw Error('Missing verified exit evidence.');
+          return result;
+        }),
     ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
     ...(app.kind === 'windows' && options.execution === 'supervised' ? {
       windows: async () => (await request({ op: 'windows', id })).choices,
@@ -358,6 +371,8 @@ export async function session(
   testOptions = {},
   discovery = false,
   video = false,
+  exitStep,
+  signal,
 ) {
   const app = lookup(target);
   if (app.public.remote)
@@ -406,12 +421,13 @@ export async function session(
       onChallenge,
       mfa: !!info?.mfa,
       discovery,
+      exitStep,
       video,
       testOptions: normalizeTestOptions(testOptions),
     };
     const driver = app.public.remote
-      ? await remote(app, options)
-      : await (await import('../runner/engine.mjs')).openSession(app, options);
+      ? await remote(app, options, signal)
+      : await (await import('../runner/engine.mjs')).openSession(app, { ...options, signal });
     clearChallenge();
     try {
       await saved;
@@ -449,6 +465,13 @@ export async function session(
     active.delete(slot);
     clearChallenge();
     await saved;
+    if (exitStep) {
+      const failure = e.authRequired
+        ? authError(profile, detected || info?.challenge, e.identityReason, e.destinationStatus)
+        : Object.assign(Error('Protected launch failed.'), { status: e.status || 502 });
+      failure.exitCleanupConfirmed = e.exitCleanupConfirmed === true;
+      throw failure;
+    }
     if (e.authRequired) throw authError(profile, detected || info?.challenge, e.identityReason, e.destinationStatus);
     if (profile)
       throw Object.assign(
@@ -524,9 +547,12 @@ export function supervise({ token, approve, choice, remember = false, note = '' 
   approval.finish(approve, { choice, remember, note: note.trim() });
   return { ok: true };
 }
-export function confirmStep(campaign, step, lane, decision = {}) {
+export function confirmStep(campaign, step, lane, decision = {}, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const stop = () => finish(false, { note: '' });
     const finish = (ok, answer) => {
+      signal?.removeEventListener('abort', stop);
       clearTimeout(timer);
       approvals.delete(token);
       if (ok) resolve(answer);
@@ -534,6 +560,7 @@ export function confirmStep(campaign, step, lane, decision = {}) {
     };
     const timer = setTimeout(() => finish(false), 300000);
     const token = randomUUID();
+    signal?.addEventListener('abort', stop, { once: true });
     approvals.set(token, { info: { campaign, step, lane, ...decision, token }, finish });
   });
 }

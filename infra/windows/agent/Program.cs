@@ -10,6 +10,19 @@ using FlaUI.UIA3;
 using FlaUI.UIA2;
 using Candidate = OwnedDesktop.Candidate;
 
+if (args is ["--guard-exit", var digest, var token, var parent])
+{
+    try
+    {
+        if (digest.Length != 64 || !digest.All(Uri.IsHexDigit) ||
+            !Guid.TryParseExact(token, "N", out _) || !int.TryParse(parent, out var pid))
+            throw new ArgumentException();
+        OwnedDesktop.GuardExit(digest, token, pid);
+    }
+    catch { Environment.ExitCode = 1; }
+    return;
+}
+
 // Only this writer owns stdout. Neither library diagnostics nor client logs are replies.
 Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
 var protocol = Console.Out;
@@ -96,6 +109,7 @@ sealed partial class DesktopAgent : IDisposable
                 RequireAllowedExecutable(command.Path);
                 OwnedDesktop.CheckDesktop();
                 return new(true);
+            case "launchExit":
             case "launch":
                 if (instance != null) throw new Refusal("Close the current app first.");
                 var fullPath = RequireAllowedExecutable(command.Path);
@@ -114,7 +128,7 @@ sealed partial class DesktopAgent : IDisposable
                 menuRoot = null;
                 appIdentity = Hash(Environment.MachineName, fullPath.ToUpperInvariant(),
                     FileVersionInfo.GetVersionInfo(fullPath).FileVersion, Backend);
-                instance = new OwnedDesktop(fullPath);
+                instance = new OwnedDesktop(fullPath, command.Op == "launchExit");
                 opening = true;
                 Cleanup = "active";
                 stage = "waiting for an owned foreground window";
@@ -122,7 +136,7 @@ sealed partial class DesktopAgent : IDisposable
                 for (;;)
                 {
                     await Task.Delay(150);
-                    var result = Discover(null);
+                    var result = Discover(null, exitOnly: command.Op == "launchExit");
                     if (!result.Pending) return result;
                     if (offered.Length > 0)
                         throw new Refusal("Multiple eligible windows. Use supervised discovery to choose the active window.");
@@ -131,6 +145,47 @@ sealed partial class DesktopAgent : IDisposable
             case "windows": return Windows();
             case "selectWindow": return SelectWindow(command.Choice);
             case "identity": return Identity(command);
+            case "requestExit":
+            {
+                var budget = Stopwatch.StartNew();
+                App.BeginExitPreflight();
+                if (command.TimeoutMs is < 1000 or > 30000)
+                    throw new Refusal("Require a reviewed exit timeout of 1–30 seconds.");
+                if (!command.Pinned || command.Name == null ||
+                    !Regex.IsMatch(command.Name, @"\A[a-zA-Z0-9_.-]{1,80}\z") ||
+                    IdentityCheck.SensitiveIdentifier.IsMatch(command.Name))
+                    throw new Refusal("Map a non-sensitive root AutomationId.");
+                var exitWindow = CheckPin();
+                ExitInventory? baseline = null;
+                ExitInventory VerifyExitIdentity()
+                {
+                    var inventory = new ExitInventory(command.ExitControls);
+                    var evidence = Identity(command, inventory);
+                    if (evidence.Matched != true || evidence.Partial || identityPath != null ||
+                        CheckPin() != exitWindow || !ownerConfirmed || verifiedOwner != exitWindow ||
+                        command.Expected != exitWindow.Cookie.ToString() ||
+                        Resolve(exitWindow).Properties.AutomationId.ValueOrDefault != command.Name)
+                        throw new Refusal("Signed-in root window could not be verified.");
+                    if (!inventory.Verified || (baseline != null && !inventory.SameAs(baseline)))
+                        throw new Refusal("Unexpected window content. Inspect the launched session.");
+                    return inventory;
+                }
+                baseline = VerifyExitIdentity();
+                void InspectContent()
+                {
+                    var root = Resolve(exitWindow);
+                    var inventory = new ExitInventory(command.ExitControls);
+                    partial = false;
+                    _ = Visible(root, exit: inventory, marker: command.Marker!.Trim()).ToArray();
+                    if (partial || !inventory.SameAs(baseline) || root.Properties.AutomationId.ValueOrDefault != command.Name)
+                        throw new Refusal("Unexpected window content. Inspect the launched session.");
+                }
+                App.RequestExit(exitWindow, budget, command.TimeoutMs, VerifyExitIdentity, InspectContent);
+                pin = null;
+                return new(true, Matched: true, WindowToken: command.Expected);
+            }
+            case "observeExit":
+                return new(true, Matched: App.ObserveExit(command.Expected), WindowToken: command.Expected);
             case "snapshot": return Snapshot(false);
             case "inspect": return Snapshot(true);
             case "navigate":
@@ -245,14 +300,14 @@ sealed partial class DesktopAgent : IDisposable
         }
         if (error is not Refusal) pin = null;
         if (op is "navigate" or "screenshot" or "point" or "activate-fill" or "shortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
-        if (op is "launch" or "discover")
+        if (op is "launch" or "launchExit" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
         return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
             IdentityReason: (error as OwnerFailure)?.Reason ?? (error as Unconfirmed)?.Reason,
             DestinationStatus: (error as Unconfirmed)?.Status);
     }
 
-    private Response Discover(int? choice)
+    private Response Discover(int? choice, bool exitOnly = false)
     {
         if (!opening) throw new Refusal("No pending discovery.");
         if (Elapsed > (offered.Length > 0 || chosen != null ? 60000 : 12000))
@@ -283,7 +338,8 @@ sealed partial class DesktopAgent : IDisposable
             stable = null;
             return new(true, Pending: true);
         }
-        stage = "waiting for usable controls beyond a toolbar or inaccessible region";
+        stage = exitOnly ? "waiting for visible sign-in content" :
+            "waiting for usable controls beyond a toolbar or inaccessible region";
         Response view;
         try { view = Read(active); }
         catch (Exception error) when (error is not Refusal || error is WindowChanged)
@@ -291,7 +347,11 @@ sealed partial class DesktopAgent : IDisposable
             stable = null;
             return new(true, Pending: true);
         }
-        if (!view.Controls!.Any(c => c.Role != "text" && c.Enabled && c.Selector != null && !c.Chrome))
+        // A protected exit needs no clickable control. Identity is checked
+        // separately against the pinned window after it stabilizes.
+        if (!view.Controls!.Any(c =>
+            (c.Role != "text" && c.Enabled && c.Selector != null && !c.Chrome) ||
+            (exitOnly && IdentityCheck.CanShowMarker(c.ControlType, c.Name))))
         {
             stable = null;
             return new(true, Pending: true);
@@ -372,7 +432,7 @@ sealed partial class DesktopAgent : IDisposable
         catch { pin = null; throw; }
     }
 
-    private Response Identity(Command command)
+    private Response Identity(Command command, ExitInventory? exit = null)
     {
         if (string.IsNullOrWhiteSpace(command.Marker) || command.Marker.Length > 200)
             throw new Refusal("A local Windows profile marker is required.");
@@ -386,12 +446,13 @@ sealed partial class DesktopAgent : IDisposable
         if (expected != null && expected != current) throw new WindowChanged();
         var window = Resolve(current);
         partial = false;
-        var visible = Visible(window).ToArray();
+        var visible = Visible(window, exit: exit, marker: command.Marker.Trim()).ToArray();
         string Evidence(IEnumerable<Item> fields) =>
             IdentityCheck.Evidence(fields.Select(c => (c.Type.ToString(), c.Name)), command.Marker, command.Expired);
         identityPath = null;
         var reason = Evidence(visible);
         bool direct = reason == "matched";
+        if (direct) App.IdentityVerified();
         if (reason == "missing" && !opening && ownerConfirmed &&
             verifiedOwner is Candidate owner && owner != current)
         {
@@ -717,17 +778,31 @@ sealed partial class DesktopAgent : IDisposable
 
     private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null, bool? Password = null);
     private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false, bool inMenu = false, Item? menuParent = null,
-        ControlIdentity.DiscoveryIds? discoveryIds = null, bool blocked = false)
+        ControlIdentity.DiscoveryIds? discoveryIds = null, bool blocked = false, ExitInventory? exit = null, string marker = "")
     {
         if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
         {
             // Refuse foreign subtrees before reading names, IDs or values.
             if (e.Properties.ProcessId.ValueOrDefault != App.Pid) { partial = foreignTree = true; continue; }
-            // Omitted subtrees can hide duplicate IDs. Never read their names or IDs.
-            bool? password = e.Properties.IsPassword.TryGetValue(out var value) ? value : null;
-            if (password == true) { discoveryIds?.SkipPassword(); continue; }
+            // A protected session must also reject virtual dialogs with no native handle.
             var type = e.ControlType;
+            if (type == ControlType.Window && App.ProtectedExit)
+            {
+                partial = true;
+                throw new Refusal("Unexpected window. Inspect the launched session.");
+            }
+            bool? password = e.Properties.IsPassword.TryGetValue(out var value) ? value : null;
+            var onScreen = !e.Properties.IsOffscreen.ValueOrDefault;
+            // Never read a password's name, ID or value. For protected exit,
+            // an unclassified visible field cannot be treated as a known label.
+            if (password == true || (exit != null && password == null && type != ControlType.TitleBar))
+            {
+                discoveryIds?.SkipPassword();
+                if (onScreen && exit != null)
+                    exit.Observe(type.ToString(), true, IntPtr.Zero, null, marker);
+                continue;
+            }
             var rawId = discoveryIds == null ? null : e.Properties.AutomationId.ValueOrDefault;
             var inaccessible = blocked || ControlIdentity.Inaccessible(type.ToString(), password);
             discoveryIds?.Observe(rawId, !inaccessible);
@@ -738,20 +813,28 @@ sealed partial class DesktopAgent : IDisposable
                 discoveryIds?.Excluded(e, depth + 1, parent => parent.FindAllChildren(), DescribeTarget);
                 continue;
             }
+
+            var name = onScreen && exit != null ? e.Name?.Trim() ?? "" : null;
+            if (onScreen && exit != null)
+            {
+                var handle = e.Properties.NativeWindowHandle.ValueOrDefault;
+                exit.Observe(type.ToString(), false, handle, name, marker, e.Properties.AutomationId.ValueOrDefault,
+                    type == ControlType.Group && App.IsNativeGroup(handle));
+            }
             var data = dataRegion || type is ControlType.DataGrid or ControlType.Document;
             var uncertain = opaque || data || type == ControlType.Custom;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
             Item? current = null;
-            if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
+            if (onScreen && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
                 if (uncertain) partial = opaqueRegion = true;
-                current = new Item(e, e.Name?.Trim() ?? "", (discoveryIds == null ? e.Properties.AutomationId.ValueOrDefault : rawId)?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent, password);
+                current = new Item(e, name ?? e.Name?.Trim() ?? "", (discoveryIds == null ? e.Properties.AutomationId.ValueOrDefault : rawId)?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent, password);
                 yield return current;
             }
             // Hidden ancestors are omitted from the inventory. Keep the actual direct
             // parent so a label cannot attach to a previous visible sibling.
             var nested = inMenu || (sandboxMenus && current?.Id.EndsWith("Menu", StringComparison.Ordinal) == true);
-            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null, discoveryIds, inaccessible))
+            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null, discoveryIds, inaccessible, exit, marker))
                 yield return child;
         }
     }
@@ -1145,7 +1228,7 @@ sealed partial class DesktopAgent : IDisposable
 
 sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend,
     int? RequestId = null, bool Poll = false, int? Choice = null,
-    string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null);
+    string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null, int TimeoutMs = 0, ExitControl[]? ExitControls = null);
 sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns);
 sealed record Choice(int Number, bool Active);
 sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null, bool? Sensitive = null, bool TreeUnique = false);

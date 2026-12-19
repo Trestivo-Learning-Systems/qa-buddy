@@ -16,13 +16,38 @@ sealed class OwnedDesktop : IDisposable
     public int Count { get; private set; }
     public record struct Candidate(IntPtr Handle, IntPtr Cookie);
 
-    public OwnedDesktop(string path)
+    private readonly bool preserve;
+    public bool ProtectedExit => preserve;
+    private Candidate? closing;
+    private Action? inspectRemainingWindow;
+    private PromptWatch? prompts;
+    private readonly Process? guard;
+
+    private static EventWaitHandle? Reserve(string name, bool protect)
     {
+        if (protect)
+        {
+            var marker = new EventWaitHandle(false, EventResetMode.ManualReset, name, out var created);
+            if (created) return marker;
+            marker.Dispose();
+        }
+        else if (EventWaitHandle.TryOpenExisting(name, out var existing)) existing.Dispose();
+        else return null;
+        throw new Refusal("Resolve the previous protected session before launching again.");
+    }
+
+    public OwnedDesktop(string path, bool preserve = false)
+    {
+        this.preserve = preserve;
         CheckDesktop();
-        job = CreateJobObject(IntPtr.Zero, null);
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
+        using var marker = Reserve(MarkerPrefix + key, preserve);
+        var token = Guid.NewGuid().ToString("N");
+        job = CreateJobObject(IntPtr.Zero, preserve ? JobPrefix + token : null);
         var limits = new ExtendedLimits();
-        // Terminate only this disposable client on helper exit, never its children.
-        limits.Basic.Flags = 0x2000 | 0x1000; // KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK
+        // Exit checks must leave the client alive if the helper stops before verification.
+        limits.Basic.Flags = preserve ? 0u : 0x2000u | 0x1000u; // KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK
         if (job.IsInvalid || !SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>()))
             throw new Refusal("Could not establish the cleanup job.");
         var start = new ProcessStartInfo(path)
@@ -31,15 +56,32 @@ sealed class OwnedDesktop : IDisposable
             UseShellExecute = false, RedirectStandardInput = true,
             RedirectStandardOutput = true, RedirectStandardError = true
         };
-        process = Process.Start(start) ?? throw new Refusal("Could not start the approved application.");
+        if (preserve) prompts = new PromptWatch(job);
         try
         {
-            if (!AssignProcessToJobObject(job, process.Handle))
-                throw new Refusal("Cannot guarantee cleanup of the launched process.");
-            // Client diagnostics cannot inherit or fill the agent's protocol pipes.
-            process.StandardInput.Close();
-            _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            if (preserve) guard = StartGuard(key, token);
+            prompts?.Check();
+            process = preserve ? ProtectedLaunch.Start(path, job) : Process.Start(start) ?? throw new Refusal("Could not start the approved application.");
+            prompts?.Bind(process.Id);
+        }
+        catch
+        {
+            guard?.Dispose();
+            prompts?.Dispose();
+            job.Dispose();
+            throw;
+        }
+        try
+        {
+            if (!preserve)
+            {
+                if (!AssignProcessToJobObject(job, process.Handle))
+                    throw new Refusal("Cannot guarantee cleanup of the launched process.");
+                // Client diagnostics cannot inherit or fill the agent's protocol pipes.
+                process.StandardInput.Close();
+                _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+                _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            }
             started = process.StartTime.ToUniversalTime().Ticks;
             if (!string.Equals(process.MainModule?.FileName, path, StringComparison.OrdinalIgnoreCase))
                 throw new Refusal("Executable mismatch. Process handoff is unsupported.");
@@ -89,6 +131,7 @@ sealed class OwnedDesktop : IDisposable
 
     public Candidate[] Candidates()
     {
+        prompts?.Check();
         CheckProcess();
         var found = new List<Candidate>();
         bool unidentified = false;
@@ -512,8 +555,455 @@ sealed class OwnedDesktop : IDisposable
         bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 
+    // Out-of-context WinEvents are delivered on the installing thread. Give
+    // them their own pump even while the command thread blocks in WM_CLOSE.
+    private static (uint Thread, int Pid) IdentifyWindow(IntPtr window)
+    {
+        var thread = GetWindowThreadProcessId(window, out var pid);
+        return (thread, pid);
+    }
+
+    private bool Unrelated(IntPtr window, int client, uint thread, int pid) =>
+        IdentityCheck.UnrelatedWindow(window, client, thread, IdentifyWindow,
+            handle => GetWindow(handle, 4 /* GW_OWNER */), pid, closeHelpers.Contains);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+
+    public bool IsNativeGroup(IntPtr handle)
+    {
+        var name = new StringBuilder(256);
+        return handle != IntPtr.Zero && GetWindowThreadProcessId(handle, out var pid) != 0 && pid == Pid &&
+            IsWindowVisible(handle) && GetClassName(handle, name, name.Capacity) != 0 &&
+            IdentityCheck.NativeGroup(name.ToString(), GetWindowLong(handle, -16 /* GWL_STYLE */));
+    }
+
+    // Compare the visible label or button caption independently of its UIA
+    // name. Never read edit fields. An unreadable or truncated caption
+    // cannot corroborate any reviewed name.
+    private static bool TryControlCaption(IntPtr handle, int client, out string caption)
+    {
+        caption = "";
+        var name = new StringBuilder(256);
+        if (GetClassName(handle, name, name.Capacity) == 0 ||
+            GetWindowThreadProcessId(handle, out var pid) == 0 || pid != client) return false;
+        var type = name.ToString();
+        if (!IdentityCheck.OrdinaryControlClass(type)) return false;
+        if (type.Equals("EDIT", StringComparison.OrdinalIgnoreCase) ||
+            type.StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase)) return true;
+        var text = new StringBuilder(1026);
+        var length = GetWindowText(handle, text, text.Capacity);
+        if (length > 0 && length < text.Capacity - 1) caption = text.ToString();
+        return true;
+    }
+
+    private sealed class PromptWatch : IDisposable
+    {
+        private readonly ManualResetEventSlim ready = new(), stop = new();
+        private readonly AutoResetEvent drain = new(false), drained = new(false);
+        private IntPtr firstWindow;
+        private readonly SignInChildren signInChildren = new();
+        private readonly ManualResetEventSlim launched = new();
+        private int client;
+        private readonly SafeFileHandle job;
+        private readonly byte[] members = new byte[MemberBufferSize];
+
+        // Query between the two HWND identity reads. A helper can start,
+        // show an unowned prompt and exit before the first close snapshot.
+        // Never propagate exceptions through the native callback.
+        private bool InJob(int pid)
+        {
+            try
+            {
+                int count = ReadMembers(job, members);
+                for (int i = 0; i < count; i++)
+                    if (MemberAt(members, i) == pid) return true;
+                return false;
+            }
+            catch
+            {
+                failed = true;
+                return true;
+            }
+        }
+
+        public void Bind(int pid)
+        {
+            client = pid;
+            launched.Set();
+        }
+
+        private readonly Thread pump;
+        private volatile bool unexpected, failed, checkingExit, identityVerified, nameChanged;
+
+        // Allow sign-in to populate the marker. Once observed, never reset
+        // the watch between identity polls or while awaiting the exit step.
+        public void IdentityVerified() => identityVerified = true;
+
+        public void BeginPreflight() => checkingExit = true;
+
+        // Preserve the identity diagnostic for a persistent marker mismatch.
+        // A restored marker must still fail at the event drain before close.
+        public void CheckExit()
+        {
+            Check();
+            if (nameChanged) throw new Refusal("Unexpected window content change. Inspect the launched session.");
+        }
+
+        private delegate void WinEvent(IntPtr hook, uint kind, IntPtr window,
+            int objectId, int child, uint thread, uint time);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module,
+            WinEvent callback, uint pid, uint thread, uint flags);
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWinEvent(IntPtr hook);
+
+        public PromptWatch(SafeFileHandle job)
+        {
+            this.job = job;
+            pump = new Thread(MonitorWindows) { IsBackground = true };
+            pump.Start();
+            ready.Wait();
+        }
+
+        // The root is unknown at launch. Allow only one provisional top-level
+        // handle and require it to match the independently verified target.
+        private void Track(IntPtr window)
+        {
+            var previous = Interlocked.CompareExchange(ref firstWindow, window, IntPtr.Zero);
+            if (window == IntPtr.Zero || (previous != IntPtr.Zero && previous != window))
+                unexpected = true;
+        }
+
+        public void VerifyRoot(IntPtr root, ExitInventory? inventory = null)
+        {
+            Track(root);
+            drain.Set();
+            if (!drained.WaitOne(500)) failed = true;
+            // After the drain the pump rejects all further child shows.
+            // Include controls hidden before the final UIA snapshot.
+            if (!failed && inventory != null && !signInChildren.ReviewedBy(inventory))
+                unexpected = true;
+            CheckExit();
+        }
+
+        private void MonitorWindows()
+        {
+            const uint DialogStart = 0x10, ObjectShow = 0x8002, NameChange = 0x800C;
+            IntPtr clientDialogs = IntPtr.Zero, clientShows = IntPtr.Zero, names = IntPtr.Zero;
+            WinEvent callback = (hook, kind, window, objectId, child, thread, eventTick) =>
+            {
+                bool virtualShow = kind == ObjectShow && (objectId != 0 || child != 0);
+                // Virtual children have no HWND to review later. Attribute
+                // their shows from launch, even if hidden before sign-in.
+                // Desktop hooks cover startup and dialogs hosted by brokers
+                // even after process-filtered hooks are installed.
+                bool clientHook = hook == clientDialogs || hook == clientShows;
+                var source = IdentityCheck.AttributeEvent(window, client, thread, clientHook,
+                    IdentifyWindow, handle => GetWindow(handle, 4 /* GW_OWNER */), InJob);
+                if (source == IdentityCheck.EventSource.Unrelated) return;
+                if (source != IdentityCheck.EventSource.Client)
+                {
+                    unexpected = true;
+                    return;
+                }
+                if (kind == NameChange)
+                {
+                    if (identityVerified || checkingExit) nameChanged = true;
+                    else signInChildren.ObserveName(window, objectId, child);
+                    return;
+                }
+                if (kind == DialogStart || virtualShow) unexpected = true;
+                else if ((GetWindowLong(window, -16) & 0x40000000 /* WS_CHILD */) == 0)
+                    Track(window);
+                else if (checkingExit || !TryControlCaption(window, client, out var caption))
+                    unexpected = true;
+                else signInChildren.Observe(window, caption);
+            };
+            IntPtr dialogs = IntPtr.Zero, shows = IntPtr.Zero;
+            try
+            {
+                // Create this thread's message queue before registering hooks.
+                System.Windows.Forms.Application.DoEvents();
+                // Filter in the callback so launch events are covered before Bind.
+                dialogs = SetWinEventHook(DialogStart, DialogStart, IntPtr.Zero, callback, 0, 0, 0);
+                shows = SetWinEventHook(ObjectShow, ObjectShow, IntPtr.Zero, callback, 0, 0, 0);
+                // Use one hook from before launch. Duplicate delivery would
+                // make a single marker transition look like two edits.
+                names = SetWinEventHook(NameChange, NameChange, IntPtr.Zero, callback, 0, 0, 0);
+                failed = dialogs == IntPtr.Zero || shows == IntPtr.Zero || names == IntPtr.Zero;
+                ready.Set();
+                if (failed) return;
+                launched.Wait();
+                if (client == 0) return;
+                clientDialogs = SetWinEventHook(DialogStart, DialogStart, IntPtr.Zero, callback, (uint)client, 0, 0);
+                clientShows = SetWinEventHook(ObjectShow, ObjectShow, IntPtr.Zero, callback, (uint)client, 0, 0);
+                if (clientDialogs == IntPtr.Zero || clientShows == IntPtr.Zero)
+                {
+                    failed = true;
+                    return;
+                }
+                while (!stop.Wait(10))
+                {
+                    bool requested = drain.WaitOne(0);
+                    System.Windows.Forms.Application.DoEvents();
+                    if (requested) drained.Set();
+                }
+                // Drain queued events after the process has exited, before success.
+                System.Windows.Forms.Application.DoEvents();
+            }
+            catch { failed = true; }
+            finally
+            {
+                ready.Set();
+                if (names != IntPtr.Zero && !UnhookWinEvent(names)) failed = true;
+                if (clientShows != IntPtr.Zero && !UnhookWinEvent(clientShows)) failed = true;
+                if (clientDialogs != IntPtr.Zero && !UnhookWinEvent(clientDialogs)) failed = true;
+                if (shows != IntPtr.Zero && !UnhookWinEvent(shows)) failed = true;
+                if (dialogs != IntPtr.Zero && !UnhookWinEvent(dialogs)) failed = true;
+                GC.KeepAlive(callback);
+            }
+        }
+
+        public void Check()
+        {
+            if (failed) throw new Refusal("Cannot monitor the launched session for prompts.");
+            if (unexpected) throw new Refusal("Unexpected window. Inspect the launched session.");
+        }
+
+        public void Dispose()
+        {
+            stop.Set();
+            launched.Set();
+            pump.Join();
+            launched.Dispose();
+            drain.Dispose();
+            drained.Dispose();
+            ready.Dispose();
+            stop.Dispose();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobAccounting
+    {
+        public long User, Kernel, PeriodUser, PeriodKernel;
+        public uint Faults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
+    [DllImport("kernel32.dll")]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, int type,
+        out JobAccounting accounting, int length, IntPtr returned);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject")]
+    private static extern bool QueryMembers(SafeFileHandle job, int type,
+        [Out] byte[] members, int length, IntPtr returned);
+
+    private uint processesAtClose;
+    private JobAccounting Accounting() => Accounting(job);
+    private static JobAccounting Accounting(SafeFileHandle job)
+    {
+        if (!QueryInformationJobObject(job, 1, out var stats, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero))
+            throw new Refusal("Cannot verify protected process accounting.");
+        return stats;
+    }
+
+    private const string MarkerPrefix = @"Local\QABuddy.Exit.";
+    private const string JobPrefix = @"Local\QABuddy.ExitJob.";
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle OpenJobObject(uint access, bool inherit, string name);
+
+    // The runner may terminate the protocol agent even on cancellation. Hold
+    // the reservation outside both that agent and the disposable job, before
+    // any client code runs. Pass opaque names and the agent PID only.
+    private static Process StartGuard(string key, string token)
+    {
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, JobPrefix + token + ".ready");
+        var start = new ProcessStartInfo(Environment.ProcessPath ?? throw new Refusal("Missing agent path."))
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            ArgumentList = { "--guard-exit", key, token, Environment.ProcessId.ToString() }
+        };
+        var child = Process.Start(start) ?? throw new Refusal("Cannot protect the launched session.");
+        if (ready.WaitOne(5000) && !child.HasExited) return child;
+        child.Dispose();
+        throw new Refusal("Cannot verify the session guard.");
+    }
+
+    internal static void GuardExit(string key, string token, int parentId)
+    {
+        using var parent = Process.GetProcessById(parentId);
+        using var marker = EventWaitHandle.OpenExisting(MarkerPrefix + key);
+        using var ready = EventWaitHandle.OpenExisting(JobPrefix + token + ".ready");
+        using var tracked = OpenJobObject(4, false, JobPrefix + token); // JOB_OBJECT_QUERY
+        if (tracked.IsInvalid || parent.HasExited || Accounting(tracked).TotalProcesses != 0) return;
+        ready.Set();
+        while (true)
+        {
+            // Read parent state first so cancellation during CreateProcess
+            // cannot turn a pre-launch snapshot into proof of an empty job.
+            var stopped = parent.HasExited;
+            try
+            {
+                var stats = Accounting(tracked);
+                if ((stopped || stats.TotalProcesses != 0) && stats.ActiveProcesses == 0) return;
+            }
+            catch (Refusal) { /* Keep the reservation until a query succeeds. */ }
+            Thread.Sleep(100);
+        }
+    }
+
+    private static readonly int MemberBufferSize = 8 + 128 * IntPtr.Size;
+    private static int MemberAt(byte[] buffer, int index) =>
+        BitConverter.ToInt32(buffer, 8 + index * IntPtr.Size);
+
+    private static int ReadMembers(SafeFileHandle job, byte[] buffer)
+    {
+        if (!QueryMembers(job, 3, buffer, buffer.Length, IntPtr.Zero))
+            throw new Refusal("Cannot enumerate protected processes.");
+        int count = BitConverter.ToInt32(buffer, 4);
+        if (count is < 0 or > 128 || count != BitConverter.ToInt32(buffer, 0))
+            throw new Refusal("Incomplete protected process list.");
+        return count;
+    }
+
+    private readonly HashSet<int> closeHelpers = new();
+
+    private void MonitorHelpers()
+    {
+        var before = Accounting();
+        var buffer = new byte[MemberBufferSize];
+        int count = ReadMembers(job, buffer);
+        if (count != before.ActiveProcesses)
+            throw new Refusal("Protected process membership changed.");
+        for (int i = 0; i < count; i++)
+            closeHelpers.Add(MemberAt(buffer, i));
+        if (closeHelpers.Count != count || !closeHelpers.Remove(Pid))
+            throw new Refusal("Cannot confirm the launched process.");
+        processesAtClose = before.TotalProcesses;
+    }
+
+    // Candidates() excludes disabled owners. Include every visible top-level
+    // window here so a prompt cannot be mistaken for a successful exit.
+    private void RejectPrompt(Candidate target)
+    {
+        prompts?.Check();
+        // Include transient processes that exited between observations.
+        var exited = process.HasExited;
+        var stats = Accounting();
+        if (stats.TotalProcesses != processesAtClose || (exited && stats.ActiveProcesses != 0))
+            throw new Refusal("Unexpected window or helper during close. Inspect the launched session.");
+        if (!EnumWindows((handle, _) =>
+        {
+            var (thread, pid) = IdentifyWindow(handle);
+            if (!IsWindowVisible(handle)) return true;
+            if (pid != Pid) return Unrelated(handle, Pid, thread, pid);
+            return (handle == target.Handle && GetProp(handle, property) == target.Cookie &&
+                 IsWindowEnabled(handle) && !IsIconic(handle));
+        }, IntPtr.Zero)) throw new Refusal("Unexpected window. Inspect the launched session.");
+    }
+
+    public void IdentityVerified() => prompts?.IdentityVerified();
+
+    public void BeginExitPreflight() =>
+        (prompts ?? throw new Refusal("Missing launch monitoring.")).BeginPreflight();
+
+    public void RequestExit(Candidate target, Stopwatch budget, int timeoutMs, Func<ExitInventory> verifyIdentity, Action inspectContent)
+    {
+        if (!preserve || closing != null || GetWindow(target.Handle, 4) != IntPtr.Zero)
+            throw new Refusal("Require a fresh disposable root window.");
+        closing = target;
+        var watch = prompts ?? throw new Refusal("Missing launch monitoring.");
+        MonitorHelpers();
+        watch.VerifyRoot(target.Handle);
+        RejectPrompt(target);
+        VerifyTarget(target);
+        // Keep dispatch on the command thread. A refusal must never leave
+        // another thread waiting to send WM_CLOSE.
+        if (!GracefulClose.Request(target.Handle, Pid, property, target.Cookie, budget, timeoutMs, () =>
+        {
+            RejectPrompt(target);
+            var inventory = verifyIdentity();
+            watch.VerifyRoot(target.Handle, inventory);
+            VerifyTarget(target);
+            RejectPrompt(target);
+            // Also inspect children already present before the final event drain.
+            bool ambiguous = false;
+            EnumChildWindows(target.Handle, (child, _) =>
+            {
+                // Reject unmapped native children even if UIA omitted them.
+                ambiguous = IsWindowVisible(child) && (!inventory.Contains(child) ||
+                    !TryControlCaption(child, Pid, out var caption) || !inventory.MatchesCaption(child, caption));
+                return !ambiguous;
+            }, IntPtr.Zero);
+            if (ambiguous) throw new Refusal("Unexpected window. Inspect the launched session.");
+            watch.VerifyRoot(target.Handle);
+            if (GetWindow(target.Handle, 4) != IntPtr.Zero)
+                throw new Refusal("Require a fresh disposable root window.");
+            Verify(target);
+            watch.CheckExit();
+        }))
+        {
+            RejectPrompt(target);
+            throw new Refusal("Graceful close timed out or failed. Inspect the launched session.");
+        }
+        inspectRemainingWindow = inspectContent;
+        InspectAfterDispatch(target);
+    }
+
+    private void InspectAfterDispatch(Candidate target)
+    {
+        prompts?.CheckExit();
+        RejectPrompt(target);
+        if (IsWindow(target.Handle) && IsWindowVisible(target.Handle))
+        {
+            Verify(target);
+            (inspectRemainingWindow ?? throw new Refusal("Missing exit inspection."))();
+            prompts?.CheckExit();
+        }
+    }
+
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr handle);
+
+    public bool ObserveExit(string? token)
+    {
+        if (closing is not Candidate target || target.Cookie.ToString() != token)
+            throw new Refusal("No matching graceful close request.");
+        CheckDesktop();
+        InspectAfterDispatch(target);
+        if (!process.HasExited) return false;
+        var watch = prompts ?? throw new Refusal("Exit observation already completed.");
+        prompts = null;
+        watch.Dispose();
+        watch.CheckExit();
+        RejectPrompt(target);
+        if (process.ExitCode != 0 || IsWindow(target.Handle))
+            throw new Refusal("Clean process and window exit not confirmed.");
+        return true;
+    }
+
     public void Dispose()
     {
+        prompts?.Dispose();
+        prompts = null;
+        // No kill-on-close, even on cancellation, protocol failure or a hung prompt.
+        if (preserve)
+        {
+            try
+            {
+                if (!process.HasExited || Accounting().ActiveProcesses != 0)
+                    throw new Refusal("Session left open. Inspect for prompts or unsaved work.");
+                if (guard == null || !guard.WaitForExit(1500) || guard.ExitCode != 0)
+                    throw new Refusal("Session guard could not confirm cleanup.");
+            }
+            finally
+            {
+                guard?.Dispose();
+                process.Dispose();
+                job.Dispose();
+            }
+            return;
+        }
         job.Dispose();
         try
         {
@@ -557,6 +1047,7 @@ sealed class OwnedDesktop : IDisposable
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr h, ref Point point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
     private delegate bool EnumWindow(IntPtr handle, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr param);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr param);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out Rect rect);
@@ -581,7 +1072,7 @@ sealed class OwnedDesktop : IDisposable
     private static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder name, int size, out int needed);
     [DllImport("wtsapi32.dll")] private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr buffer, out int size);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
-    [DllImport("kernel32.dll")] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string? name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string? name);
     [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref ExtendedLimits info, int length);
     [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
 }

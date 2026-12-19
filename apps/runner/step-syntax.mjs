@@ -1,4 +1,4 @@
-export const assertion = /^(exact-name|exact-button-text|exact-tab-selection|available|see|absent|ocr|image|status|json|outcome) /;
+export const assertion = /^(verified-exit|exact-name|exact-button-text|exact-tab-selection|available|see|absent|ocr|image|status|json|outcome) /;
 // Explicit Windows actions. No inferred shortcut, modifier, key sequence or
 // unverified submission. A transition must name the expected new control.
 export function windowsAction(step) {
@@ -55,7 +55,7 @@ export function requirementLines(text, kind) {
     if (/^(?:api GET|outcome|exact-name|exact-button-text|exact-tab-selection|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
       return line;
     // Keep ordinary requirements like "Submit the form" as text.
-    if (kind === 'windows' && (/^(select-item|set-check|set-radio) /i.test(body) ||
+    if (kind === 'windows' && (/^(verified-exit|select-item|set-check|set-radio) /i.test(body) ||
         windowsAction(body.split('|', 1)[0].trim()))) return line;
     return `see ${line}`;
   });
@@ -91,7 +91,134 @@ export function tabPlanIssue(steps, app) {
   return '';
 }
 
+// One indivisible terminal operation. The row ordinal keeps identical approved
+// iterations distinct without putting data values into plans or reports.
+export function exitSpec(step) {
+  const match = typeof step === 'string' && step.length <= 250 &&
+    /^verified-exit ([\w.-]{1,80}) @id:([\w.-]{1,80}) within ([1-9]|[12]\d|30)s row ([1-9]\d?|100)$/.exec(step);
+  if (match && !sensitiveIdentifier.test(match[2]))
+    return { target: 'app:' + match[1], name: match[2], seconds: Number(match[3]), row: Number(match[4]) };
+}
+
+// Generate the only accepted coverage statements from structured locations.
+export function exitTrace(at, rows, seconds) {
+  return [
+    at(3) + ' Original local row count unknown. Imported synthetic rows: ' +
+      rows + '. No historical data or identity variation replayed.',
+    at(5) + ' through ' + at(10) + ' One fresh launch per reviewed synthetic row. No local sheet traversal.',
+    at(6) + ' Replace helper with verified existing Windows sign-in.',
+    at(7) + ' Request graceful close of the mapped disposable window.',
+    at(8) + ' Independently require window disappearance and process exit within ' + seconds + 's.',
+    at(11) + ' Logging omitted. No evidence from logging or cleanup.',
+  ];
+}
+
+function reviewedTrace(root, map, scenario, spec) {
+  const path = value => value.length <= 512 && value.split('/').every(part =>
+    /^[\p{L}\p{N}_()[\]. -]{1,255}$/u.test(part) && !/^[ .]|[ .]$/.test(part));
+  const script = value => path(value) && /\/script\.mts$/i.test(value);
+  const call = /^([^:]+):([1-9]\d{0,6}) RunAction$/.exec(map[0]);
+  if (!call || call[1] !== root || !script(root) || map.length < 8) return;
+  const prefix = root + ':' + call[2] + ' mapped via ';
+  for (const link of map.slice(1, -7)) {
+    if (!link.startsWith(prefix)) return;
+    const alias = link.slice(prefix.length);
+    if (alias === 'reviewed alias' || alias === 'ActionInfo metadata') continue;
+    const descriptor = /^([^:]+\.usr):[1-9]\d{0,6} automatic alias$/i.exec(alias);
+    if (!descriptor || !path(descriptor[1])) return;
+  }
+  const trace = map.slice(-7);
+  const action = trace[0].split(':')[0];
+  if (!script(action) || action.toLowerCase() === root.toLowerCase()) return;
+  const count = /Imported synthetic rows: ([1-9]\d?|100)\./.exec(trace[0])?.[1];
+  if (!count || Number(count) < spec.row) return;
+  const number = line => Number(/^[^:]+:([1-9]\d{0,6}) /.exec(line)?.[1]);
+  const positions = { 3: number(trace[0]), 5: number(trace[1]), 6: number(trace[2]),
+    7: number(trace[3]), 8: number(trace[4]), 10: number(trace[1].split(' through ').at(-1)),
+    11: number(trace[5]) };
+  // Blank and comment lines can increase the offset between consecutive statements.
+  let previous = 1;
+  for (const [index, line] of Object.entries(positions)) {
+    const offset = line - Number(index);
+    if (!Number.isInteger(offset) || offset < previous) return;
+    previous = offset;
+  }
+  const at = i => action + ':' + positions[i];
+  const expected = [...exitTrace(at, count, spec.seconds), at(6) + ' ' + scenario];
+  if (expected.every((line, i) => line === trace[i])) return Number(count);
+}
+
+// Operator-reviewed annotations only. These never supply executable steps,
+// authentication settings or evidence of a successful assertion.
+export function exitMigration(script, entries) {
+  if (entries === undefined) return undefined;
+  const lines = script.split('\n').map(line => line.trim()).filter(Boolean);
+  if (!Array.isArray(entries) || !entries.length || entries.length !== lines.length || entries.length > 16)
+    return null;
+  if (exitBatchIssue(lines.map(splitScenario))) return null;
+  const result = [];
+  const safeLine = value => typeof value === 'string' && value.length <= 4096 && !/[\x00-\x1f]/.test(value);
+  for (const [index, scenario] of lines.entries()) {
+    const entry = entries[index];
+    const { profile, steps } = splitScenario(scenario);
+    const spec = exitSpec(steps[0]);
+    if (!spec || !profile || profile.length > 80 || scenario !== 'as ' + profile + ': ' + steps[0] ||
+        entry?.scenario !== scenario || !safeLine(entry.source) ||
+        !entry.source.endsWith(' · row ' + spec.row) || !Array.isArray(entry.sourceMap) ||
+        entry.sourceMap.length > 16 || !entry.sourceMap.every(safeLine)) return null;
+    const root = entry.source.slice(0, entry.source.lastIndexOf(' · row '));
+    const importedRows = reviewedTrace(root, entry.sourceMap, scenario, spec);
+    // Iterations of one imported loop share every link and coverage statement.
+    if (!importedRows || (index && (result[0].sourceMap.length !== entry.sourceMap.length ||
+        entry.sourceMap.slice(0, -1).some((line, i) => result[0].sourceMap[i] !== line)))) return null;
+    result.push({ source: entry.source, scenario, sourceMap: [...entry.sourceMap],
+      originalRows: null, importedRows, approvedRows: entries.length, row: spec.row });
+  }
+  return result;
+}
+
+// Inspect the source before target-specific conversion can add a "see" prefix.
+export function hasExitRequirement(text) {
+  return typeof text === 'string' && text.split(/[\r\n]/).some(line =>
+    requirementBody(normalizeRequirementLine(line)).split('|').some(step => /^\s*verified-exit\s/i.test(step)));
+}
+
+// Advisor summaries can embed a command inside JSON, a failure or a decision prompt.
+export function hasExitContext(text) {
+  return typeof text === 'string' && /verified-exit/i.test(text) &&
+    (hasExitRequirement(text) || /as\s+[\w.-]+:\s*(?:edge:\s*)?verified-exit\b|verified-exit\s+[\w.-]+\s+@id:/i.test(text));
+}
+
+export function hasExitStep(script) {
+  return typeof script === 'string' && script.split('\n').some(line =>
+    splitScenario(line.trim()).steps.some(step => step.startsWith('verified-exit ')));
+}
+
+export function exitBatchIssue(scenarios, mode = 'standard') {
+  if (!scenarios.some(s => s.steps[0].startsWith('verified-exit '))) return '';
+  const rows = new Set();
+  const first = exitSpec(scenarios[0].steps[0]);
+  for (const { steps, profile } of scenarios) {
+    const spec = exitSpec(steps[0]);
+    if (mode !== 'standard' || !spec || !first || spec.target !== first.target || spec.name !== first.name ||
+        spec.seconds !== first.seconds || !profile || profile !== scenarios[0].profile || rows.has(spec.row))
+      return 'Run reviewed exits separately in standard mode with one identity, one mapping and unique rows.';
+    rows.add(spec.row);
+  }
+  return '';
+}
+
+export function exitIssue({ steps, edge, profile }, app) {
+  if (!steps.some(step => step.startsWith('verified-exit '))) return '';
+  const spec = exitSpec(steps[0]);
+  if (!spec || steps.length !== 1 || edge || !profile || app?.kind !== 'windows' ||
+      spec.target !== app.target || !app.profiles?.some(p => p.id === profile && p.method === 'existing'))
+    return 'Use one reviewed Windows exit with the mapped target and an explicit existing sign-in profile.';
+  return '';
+}
+
 export function validStep(step, app) {
+  if (exitSpec(step)) return !app || app.kind === 'windows';
   if (typeof step === 'string' && /^(select-item|set-check|set-radio) /.test(step)) {
     const match = /^(select-item|set-check|set-radio) (@id:[\w.-]{1,80}|@scope:[\w.-]{1,80}(?:\/[\w.-]{1,80}){1,8}) = ([\w.-][\w .-]{0,98})$/.exec(step);
     return (!app || app.kind === 'windows') && step.length <= 250 && step.trim() === step &&

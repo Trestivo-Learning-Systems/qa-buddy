@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { claimCampaign } from './campaign-claim.mjs';
+import { claimCampaign, deliveryResultIndex } from './campaign-claim.mjs';
+
+test('reconciliation stays bound to its delivery even after a same-round resume', () => {
+  const results = [
+    { round: 1, runId: 'paused' },
+    { round: 1, runId: 'delivered' },
+    { round: 2, runId: 'later' },
+  ];
+  assert.equal(deliveryResultIndex(results, { round: 1 }), 1);
+  results.push({ round: 1, runId: 'another' });
+  assert.equal(deliveryResultIndex(results, { round: 1, runId: 'delivered' }), 1);
+  for (const runId of ['missing', 'later'])
+    assert.throws(() => deliveryResultIndex(results, { round: 1, runId }), { status: 409 });
+});
 
 const script = 'exact-tab-selection @id:Pages = Inventory';
 

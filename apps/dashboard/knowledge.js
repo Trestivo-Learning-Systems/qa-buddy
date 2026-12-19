@@ -19,7 +19,7 @@ const requirementList = (requirements = []) =>
         .join('')}</ul>`
     : '<p class="muted">No requirements were supplied with this learning draft.</p>';
 
-export function mountKnowledge({ setup, review, delivery, api, values, showError }) {
+export function mountKnowledge({ setup, review, delivery, api, values, showError, reviewedMigration, migrationDetails, restoreMigration }) {
   const setupSlot = document.querySelector('#knowledgeSetup');
   const reviewSlot = document.querySelector('#knowledgeReview');
   const deliverySlot = document.querySelector('#knowledgeDelivery');
@@ -53,9 +53,9 @@ export function mountKnowledge({ setup, review, delivery, api, values, showError
     setupSlot.innerHTML = `<details class="knowledge-card" ${enabled ? 'open' : ''}><summary>System learning <small>Optional, local and reviewable</small></summary><p>When enabled, Draft checks learns a versioned local draft from your selected source. It never sends an extra request to a remote model.</p><label><input type="checkbox" name="knowledgeEnabled" ${enabled ? 'checked' : ''} /> Learn this system for this draft</label><label>Pages to inspect <select name="knowledgePages"><option value="1" ${pages === '1' ? 'selected' : ''}>One page</option><option value="2" ${pages === '2' ? 'selected' : ''}>Up to two pages</option><option value="3" ${pages === '3' ? 'selected' : ''}>Up to three pages</option></select></label><small>Exploration reads approved pages without clicking. Documentation learning uses the text in this form.</small><p data-knowledge-status>${escape(statusText)}</p></details>`;
     const pending = latest && !matchingApproval();
     reviewSlot.innerHTML = latest
-      ? `<aside class="knowledge-card"><b>LEARNING DRAFT</b><h3>${matchingApproval() ? 'Approved reviewed plan' : 'Review changes before use'}</h3><p>${latest.changes?.added?.length || 0} proposed additions · ${latest.changes?.removed?.length || 0} removed observations</p><details><summary>Requirements and linked checks</summary>${requirementList((matchingApproval() ? approved : latest).requirements)}</details><details><summary>Show proposed changes</summary><pre>+ ${escape(latest.changes?.added?.join('\n+ ') || 'None')}\n- ${escape(latest.changes?.removed?.join('\n- ') || 'None')}</pre></details>${pending ? '<button type="button" class="light" data-approve-knowledge>Approve this reviewed plan</button><small>Approval is required again after editing the scenario text.</small>' : '<p class="knowledge-confirmed">✓ This exact plan is approved for the selected learning version.</p>'}</aside>`
+      ? `<aside class="knowledge-card"><b>LEARNING DRAFT</b><h3>${matchingApproval() ? 'Approved reviewed plan' : 'Review changes before use'}</h3>${migrationDetails(matchingApproval() ? approved : latest)}<p>${latest.changes?.added?.length || 0} proposed additions · ${latest.changes?.removed?.length || 0} removed observations</p><details><summary>Requirements and linked checks</summary>${requirementList((matchingApproval() ? approved : latest).requirements)}</details><details><summary>Show proposed changes</summary><pre>+ ${escape(latest.changes?.added?.join('\n+ ') || 'None')}\n- ${escape(latest.changes?.removed?.join('\n- ') || 'None')}</pre></details>${pending ? '<button type="button" class="light" data-approve-knowledge>Approve this reviewed plan</button><small>Approval is required again after editing the scenario text.</small>' : '<p class="knowledge-confirmed">✓ This exact plan is approved for the selected learning version.</p>'}</aside>`
       : retained
-        ? `<aside class="knowledge-card"><b>RETAINED LEARNING</b><h3>Previously approved version</h3><p>Approved ${escape(new Date(retained.approvedAt).toLocaleString())}. Load it only when it still matches the intended test.</p><button type="button" class="light" data-load-approved>Load approved plan for review</button></aside>`
+        ? `<aside class="knowledge-card"><b>RETAINED LEARNING</b><h3>Previously approved version</h3>${migrationDetails(approved)}<p>Approved ${escape(new Date(retained.approvedAt).toLocaleString())}. Load it only when it still matches the intended test.</p><button type="button" class="light" data-load-approved>Load approved plan for review</button></aside>`
         : '';
     deliverySlot.innerHTML = matchingApproval()
       ? `<aside class="knowledge-receipt"><strong>Approved local learning retained</strong><br><small>Version ${escape(approved.version.slice(0, 12))} · plan and source digests recorded with this campaign.</small><details><summary>Requirement coverage</summary>${requirementList(approved.requirements)}</details></aside>`
@@ -92,13 +92,13 @@ export function mountKnowledge({ setup, review, delivery, api, values, showError
     }
   }
 
-  async function draft(input) {
+  async function draft(input, migration) {
     if (!enabled) return null;
     const requestedTarget = input.target;
     if (target !== requestedTarget) await refresh(requestedTarget);
     statusText = 'Learning a local draft…';
     render();
-    const learned = await api('knowledge/learn', { ...input, maxPages: Number(pages) });
+    const learned = await api('knowledge/learn', { ...input, migration, maxPages: Number(pages) });
     if (requestedTarget !== targetNow())
       throw Error('The application changed while learning. Draft the plan again.');
     target = requestedTarget;
@@ -119,6 +119,7 @@ export function mountKnowledge({ setup, review, delivery, api, values, showError
       target: targetNow(),
       version: latest.id,
       plan: reviewedPlan,
+      migration: reviewedMigration(reviewedPlan),
     });
     if (plan() !== reviewedPlan) throw Error('Plan changed during approval. Review the new text.');
     latest = { ...latest, script: reviewedPlan };
@@ -129,11 +130,12 @@ export function mountKnowledge({ setup, review, delivery, api, values, showError
   }
 
   function loadApproved() {
-    if (!retained?.script) return;
+    if (!retained?.script || target !== targetNow()) return;
     const script = review.querySelector('#script');
     if (!script) return;
     latest = { ...retained, script: retained.approvedScript || retained.script };
     script.value = latest.script;
+    restoreMigration(approved?.migration);
     approved = { ...approved, requirements: approved?.requirements || retained.requirements };
     statusText = 'Loaded the retained plan. Review it before choosing delivery.';
     render();

@@ -68,3 +68,14 @@ test('local assistance uses pending steps and preserves user-proposed text for r
   );
   assert.equal(localAnswer('Add: see Ready', context, []).proposal, 'see Ready');
 });
+
+test('advisor stays local before truncation and while editing a reviewed migration', async () => {
+  const { localAdvisorOnly } = await import('./advisor.js');
+  const step = 'as observer: verified-exit demo @id:Desk within 6s row 1';
+  assert.equal(localAdvisorOnly({ script: 'see Desk' }), false);
+  for (const context of [
+    { script: 'see Desk\n'.repeat(1200) + step },
+    { docs: step }, { pending: { step } }, { migration: [{}] }, { item: { migration: [{}] } },
+    { result: { failures: [{ steps: [{ step }] }] } },
+  ]) assert.equal(localAdvisorOnly(context), true);
+});

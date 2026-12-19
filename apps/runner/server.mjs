@@ -4,7 +4,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
 import { openSession, runnerReadiness } from './engine.mjs';
 import { AuthenticationRequired, forgetProfile, windowsIdentityMessage, windowsDestinationMessage } from './auth.mjs';
-import { checkStep } from './steps.mjs';
+import { checkStep, openRunnerExit, runRunnerStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
 
 const token = process.env.PACK_RUNNER_TOKEN;
@@ -40,13 +40,14 @@ async function dispatch({
   navigationStamp, shortcutStamp, binding, taskStamp, receipt,
   profile,
   profileMethod,
+  exitStep,
   verify,
   mfa,
   discovery,
   choice,
   video,
   keep,
-}) {
+}, response) {
   if (op === 'forget') {
     requireValid(!lease, 'Runner is busy.', 409);
     const app = apps.find((entry) => entry.id === id && entry.kind === kind);
@@ -54,7 +55,11 @@ async function dispatch({
     await forgetProfile(app, profile, mfa === true);
     return {};
   }
-  if (op === 'open') {
+  if (op === 'open' || op === 'openExit') {
+    // Polling jobs have no live client connection to revoke a pending exit.
+    if (op === 'openExit') requireValid(response && !response.destroyed,
+      'Reviewed exit requires a connected direct runner.', 409);
+    if (op === 'openExit') requireValid(typeof exitStep === 'string' && exitStep, 'Missing reviewed exit.');
     requireValid(!lease, 'Runner is busy.', 409);
     const app = apps.find((a) => a.id === id && a.kind === kind);
     requireValid(app, 'Application not configured on this runner.');
@@ -68,7 +73,9 @@ async function dispatch({
     if (identity?.mfa && !mfa && !verify)
       throw new AuthenticationRequired('Second factor required.', identity.challenge || 'unknown');
     let challenge = identity?.mfa ? identity.challenge || 'unknown' : undefined;
-    const session = await openSession(app, {
+    const open = signal => openSession(app, {
+      signal,
+      exitStep: op === 'openExit' ? exitStep : undefined,
       execution,
       mobile: mobile === true,
       video:video===true,
@@ -78,8 +85,11 @@ async function dispatch({
       mfa: mfa === true,
       onChallenge: (kind) => (challenge = kind),
     });
-    lease = { session, id: randomUUID(), app };
-    return { id: lease.id, challenge, video: video === true, backend: app.public.backend };
+    const publish = session => {
+      lease = { session, id: randomUUID(), app };
+      return { id: lease.id, challenge, video: video === true, backend: app.public.backend };
+    };
+    return op === 'openExit' ? openRunnerExit(response, open, publish) : publish(await open());
   }
   requireValid(lease && lease.id === id, 'Session expired.', 409);
   const { session, app } = lease;
@@ -127,7 +137,8 @@ async function dispatch({
       return {};
     case 'step': {
       checkStep(step, app.public);
-      const result = await session.step(step);
+      const result = await runRunnerStep(session, step, response);
+      if (result?.exited === true) return { exited: true };
       if (app.kind === 'windows' && Number.isSafeInteger(result?.scans) && Number.isSafeInteger(result.scanMs))
         return { scans: result.scans, scanMs: result.scanMs };
       return {};
@@ -143,7 +154,7 @@ async function dispatch({
       requireValid(false, 'Unknown runner command.');
   }
 }
-async function execute({ path, id, input }) {
+async function execute({ path, id, input }, response) {
   try {
     if (path === '/status') {
       const selected = apps.find((app) => app.id === id);
@@ -170,7 +181,7 @@ async function execute({ path, id, input }) {
     busy = true;
     clearTimeout(timer);
     try {
-      return { status: 200, data: await dispatch(input) };
+      return { status: 200, data: await dispatch(input, response) };
     } finally {
       busy = false;
       if (lease)
@@ -189,6 +200,8 @@ async function execute({ path, id, input }) {
       data: {
         error: err.authRequired ? 'Authentication is required or has expired.' : err.message,
         authRequired: err.authRequired === true,
+        exitCleanupConfirmed: err.exitCleanupConfirmed,
+        exitAssertionRan: err.exitAssertionRan,
         identityReason: windowsIdentityMessage(err.identityReason) ? err.identityReason : undefined,
         destinationStatus: windowsDestinationMessage(err.destinationStatus) ? err.destinationStatus : undefined,
         focusRequired: err.focusRequired === true,
@@ -242,7 +255,7 @@ const server = createServer(async (req, res) => {
       path: req.url,
       id: req.headers['x-qa-app-id'],
       input: req.url === '/session' ? JSON.parse(body) : undefined,
-    });
+    }, res);
     res.statusCode = result.status;
     res.end(JSON.stringify(result.data));
   } catch (err) {

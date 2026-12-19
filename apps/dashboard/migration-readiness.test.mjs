@@ -1,3 +1,4 @@
+import { exitTrace } from '../runner/step-syntax.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mountMigration } from './migration.js';
@@ -649,4 +650,50 @@ test('a partial click review can be saved with ordinary cases even after discove
   assert.equal(blocked.script, '');
   assert.match(blocked.migrationGap, /Script.mts:2/);
   assert.ok(blocked.uftProof);
+});
+
+test('reviewed exit handoff includes source links and remains exportable after staging', async t => {
+  const { exitMigration } = await import('../runner/step-syntax.mjs');
+  const { get, apps, state } = dialog(t);
+  const app = { target: 'app:lab', kind: 'windows', profiles: [{ id: 'reader', method: 'existing' }] };
+  apps.push(app);
+  await get('migrate').onclick();
+  get('migrationTarget').value = app.target;
+  await get('migrationTarget').onchange();
+  const script = 'as reader: verified-exit lab @id:Canvas within 5s row 2';
+  const source = 'Start/Script.mts · row 2';
+  const sourceMap = [
+    'Start/Script.mts:1 RunAction',
+    ...exitTrace(i => 'Check/Script.mts:' + (i + 1), 3, 5),
+    'Check/Script.mts:7 ' + script,
+  ];
+  const input = get('migrationFiles');
+  input.files = [new File([saveQueue([{
+    source, script, sourceMap: sourceMap.join('\n'),
+    title: 'Unverified title', prerequisites: 'Unverified setup',
+    steps: 'Approved rows: 99', expected: 'Unverified result', reviewed: true,
+  }])], 'queue.json')];
+  await input.onchange({ target: input });
+  const preview = get('casePreview').innerHTML;
+  assert.ok(preview.includes(sourceMap.join('\n')));
+  assert.ok(preview.includes('Expected: ' + script));
+  assert.doesNotMatch(preview, /Unverified|rows: 99/);
+  assert.equal(get('caseEdit').readOnly, true);
+  assert.equal(get('planBatches').disabled, true);
+  get('reviewCase').onclick();
+  get('nextBatch').onclick();
+  await get('applyBatch').onclick();
+  const entries = [{ source, scenario: script, sourceMap }];
+  assert.deepEqual(state.applied, [[script, true, app, entries]]);
+  const [text, , , migration] = state.applied[0];
+  assert.deepEqual(exitMigration(text, migration), [
+    { ...entries[0], originalRows: null, importedRows: 3, approvedRows: 1, row: 2 },
+  ]);
+  assert.equal(exitMigration(text.replace('5s', '6s'), migration), null);
+  assert.equal(exitMigration(text, [{ ...entries[0], sourceMap: [] }]), null);
+  await get('migrate').onclick();
+  assert.equal(get('planBatches').disabled, true);
+  assert.equal(get('saveManifest').disabled, false);
+  await get('saveManifest').onclick();
+  assert.deepEqual(state.downloads, ['qa-migration-manifest.json']);
 });

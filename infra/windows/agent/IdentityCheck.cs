@@ -1,5 +1,88 @@
 using System.Text.RegularExpressions;
 
+// Every child seen during launch must survive to the reviewed UIA scan.
+// Only the pending sign-in label may transition to the identity marker.
+internal sealed class SignInChildren
+{
+    private readonly Dictionary<IntPtr, string?> shown = new();
+    private bool ambiguous;
+    private IntPtr pending, renamed;
+    internal const string PendingCaption = "Signing in";
+
+    public void ObserveName(IntPtr handle, int objectId, int child)
+    {
+        if (pending == IntPtr.Zero || handle != pending || renamed != IntPtr.Zero || child != 0 ||
+            (objectId != 0 && objectId != -4 /* OBJID_CLIENT */))
+            ambiguous = true;
+        else renamed = handle;
+    }
+
+    public void Observe(IntPtr handle, string? caption = null)
+    {
+        if (handle == IntPtr.Zero || shown.Count > 65) ambiguous = true;
+        else if (shown.TryAdd(handle, caption))
+        {
+            if (caption != PendingCaption) return;
+            if (pending != IntPtr.Zero) ambiguous = true;
+            pending = handle;
+        }
+        else if (shown[handle] != caption)
+        {
+            // Duplicate show notifications can straddle sign-in. Never
+            // overwrite evidence of an earlier conflicting caption.
+            if (handle == pending && shown[handle] == PendingCaption && caption != null)
+                shown[handle] = caption;
+            else ambiguous = true;
+        }
+    }
+
+    public bool ReviewedBy(ExitInventory inventory) =>
+        !ambiguous && inventory.Verified && (pending == IntPtr.Zero || inventory.IsMarker(pending)) &&
+        shown.All(pair => inventory.Contains(pair.Key) &&
+            (pair.Value == null || pair.Value == PendingCaption || inventory.MatchesCaption(pair.Key, pair.Value)));
+}
+
+internal sealed record ExitControl(string Id, string Role, string Name);
+
+internal sealed class ExitInventory(ExitControl[]? controls = null)
+{
+    private readonly ExitControl[] expected = controls ?? [];
+    private readonly Dictionary<string, IntPtr> matched = new();
+    private readonly Dictionary<IntPtr, string?> handles = new();
+    private IntPtr markerHandle;
+    private bool seen, unexpected;
+
+    public void Observe(string role, bool password, IntPtr handle, string? name, string marker, string? id = null, bool nativeGroup = false)
+    {
+        if (password || (handle != IntPtr.Zero && !handles.TryAdd(handle, name)))
+        {
+            unexpected = true;
+            return;
+        }
+        if (name == marker && !seen && IdentityCheck.CanShowMarker(role, marker))
+        {
+            seen = true;
+            markerHandle = handle;
+            return;
+        }
+        // Only an explicitly mapped, native group box can be structural.
+        // The caller still walks and verifies every descendant separately.
+        var supported = role is "Text" or "Button" || (role == "Group" && nativeGroup && handle != IntPtr.Zero);
+        if (name == marker || string.IsNullOrWhiteSpace(name) || !supported ||
+            string.IsNullOrEmpty(id) || IdentityCheck.SensitiveIdentifier.IsMatch(id) ||
+            !expected.Contains(new ExitControl(id, role, name)) || !matched.TryAdd(id, handle))
+            unexpected = true;
+    }
+
+    public bool Verified => seen && !unexpected && expected.Length <= 64 && matched.Count == expected.Length;
+    public bool Contains(IntPtr handle) => Verified && handles.ContainsKey(handle);
+    public bool MatchesCaption(IntPtr handle, string caption) =>
+        Verified && handles.TryGetValue(handle, out var reviewed) && reviewed == caption;
+    public bool IsMarker(IntPtr handle) => Verified && handle == markerHandle;
+    public bool SameAs(ExitInventory prior) => Verified && prior.Verified && markerHandle == prior.markerHandle &&
+        matched.Count == prior.matched.Count && matched.All(pair => prior.matched.TryGetValue(pair.Key, out var h) && h == pair.Value);
+}
+
 internal readonly record struct DropdownItemState(int ProcessId, bool Enabled, bool Password, bool Sensitive, bool ListItem)
 {
     public bool IsSafe(int owner) => ProcessId == owner && Enabled && !Password && !Sensitive && ListItem;
@@ -66,6 +149,50 @@ internal sealed class DropdownOwnership(Func<IntPtr> nativeList, int owner)
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
 {
+    // A client hook cannot corroborate a desktop event from a broker.
+    // Require stable attribution all the way through the owner chain.
+    internal enum EventSource { Unknown, Client, Unrelated }
+
+    public static bool NativeGroup(string name, int style) =>
+        (style & 0xF) == 7 /* BS_GROUPBOX */ && OrdinaryControlClass(name) &&
+        (name.Equals("BUTTON", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase));
+
+    public static bool OrdinaryControlClass(string name) =>
+        Regex.IsMatch(name, @"\A(?:WindowsForms10\.(?:STATIC|BUTTON|EDIT)\.[a-z0-9_.-]+|STATIC|BUTTON|EDIT)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static EventSource AttributeEvent(IntPtr window, int client, uint eventThread, bool clientHook,
+        Func<IntPtr, (uint Thread, int Pid)> identify, Func<IntPtr, IntPtr> owner,
+        Func<int, bool> inJob)
+    {
+        if (window == IntPtr.Zero || eventThread == 0) return EventSource.Unknown;
+        var sender = identify(window);
+        if (sender.Thread != eventThread || sender.Pid == 0) return EventSource.Unknown;
+        if (sender.Pid == client) return EventSource.Client;
+        if (clientHook || !UnrelatedWindow(window, client, eventThread, identify, owner, sender.Pid, inJob))
+            return EventSource.Unknown;
+        return EventSource.Unrelated;
+    }
+
+    public static bool UnrelatedWindow(IntPtr window, int client, uint eventThread,
+        Func<IntPtr, (uint Thread, int Pid)> identify, Func<IntPtr, IntPtr> owner, int expectedPid,
+        Func<int, bool> inJob)
+    {
+        for (int depth = 0; depth < 32; depth++)
+        {
+            var before = identify(window);
+            if (before.Thread == 0 || before.Pid == 0 || before.Pid == client || inJob(before.Pid) ||
+                (depth == 0 && (before.Thread != eventThread || before.Pid != expectedPid))) return false;
+            var next = owner(window);
+            var after = identify(window);
+            if (after != before) return false;
+            if (next == IntPtr.Zero) return true;
+            window = next;
+        }
+        return false;
+    }
+
     internal static readonly Regex SensitiveIdentifier = new(
         @"pass|token|secret|credential|otp|key|cvv|cvc|(?-i:(?:^|[^a-zA-Z]|(?<=[a-z])(?=P))[Pp][Ii][Nn](?=$|[^a-zA-Z]|[A-Z][a-z]))|(?:^|[^a-z]|security|card|payment|enter|confirm|txt|user|atm)pin(?:$|[^a-z]|code|number|entry|input|field|box|edit|value|text)|(?:one[_.\-\p{Pd}\u2212]?time|verification|authenticator|recovery|security|2fa|mfa)[_.\-\p{Pd}\u2212]?code",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -117,6 +244,10 @@ internal static class IdentityCheck
         return viaIntermediate ? "chainMatched" : "ownerMatched";
     }
 
+    public static bool CanShowMarker(string type, string name) =>
+        (type is "Text" or "Button" or "MenuItem" or "Hyperlink" or "StatusBar") &&
+        !string.IsNullOrWhiteSpace(name);
+
     public static string Evidence(IEnumerable<(string Type, string Name)> visible, string expected, string? expired)
     {
         if (string.IsNullOrWhiteSpace(expected)) return "missing";
@@ -126,7 +257,7 @@ internal static class IdentityCheck
         {
             if (!string.IsNullOrWhiteSpace(expired) && name.Contains(expired, StringComparison.Ordinal))
                 return "expired";
-            if (type is "Text" or "Button" or "MenuItem" or "Hyperlink" or "StatusBar")
+            if (CanShowMarker(type, name))
             {
                 if (name.Trim().Equals(expected.Trim(), StringComparison.Ordinal)) count++;
                 else if (name.Contains(expected, StringComparison.Ordinal)) conflicting = true;

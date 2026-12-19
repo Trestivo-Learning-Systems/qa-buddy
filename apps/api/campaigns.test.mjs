@@ -1,3 +1,4 @@
+import { exitTrace } from '../runner/step-syntax.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -210,6 +211,8 @@ test(
       PACK_JIRA_PROJECT: 'QA',
       PACK_JIRA_EMAIL: 'fixture',
       PACK_JIRA_TOKEN: 'fake',
+      PACK_FIXTURE_URL: target + 'data',
+      PACK_FIXTURE_TOKEN: randomUUID(),
       PACK_REPAIR_URL: target + 'repair',
       PACK_REPAIR_TOKEN: 'out',
       PACK_CALLBACK_TOKEN: 'in',
@@ -267,6 +270,33 @@ test(
     const { getRun, ingest } = await import('./ingest.mjs');
     const { report } = await import('./reports.mjs');
     const rounds = (await wait(path, 'passed')).results;
+    await t.test('tracker retries use the delivered run across same-round sign-in pauses', async () => {
+      const original = await wait(path, 'passed');
+      const receipt = original.deliveries.at(-1);
+      assert.equal(receipt.runId, rounds[1].runId);
+      for (const legacy of [false, true]) {
+        const item = structuredClone(original);
+        item.id = randomUUID();
+        const delivery = item.deliveries.at(-1);
+        delivery.status = 'error';
+        for (const result of item.results) result.runId = randomUUID();
+        delivery.runId = item.results.at(-1).runId;
+        if (legacy) delete delivery.runId;
+        const resumed = item.results.at(-1);
+        resumed.delivery = 'retry pending';
+        const paused = { ...resumed, runId: randomUUID(), failed: 1, delivery: 'paused' };
+        item.results.splice(1, 0, paused);
+        if (!legacy) item.results.push({ ...paused, runId: randomUUID() });
+        await db.query('INSERT INTO campaigns(id,state) VALUES ($1,$2)', [item.id, item]);
+        const saved = await post('campaigns/' + item.id + '/reconcile', { confirmedAbsent: true });
+        assert.equal(saved.results[1].delivery, 'paused');
+        assert.equal(saved.results[2].delivery, 'Jira QA-1');
+        assert.equal(saved.deliveries.at(-1).runId, resumed.runId);
+        const body = requests.at(-1).data.body.content[0].content[0].text;
+        assert.ok(body.includes(resumed.runId));
+        assert.ok(!body.includes(paused.runId));
+      }
+    });
     const verified = await getRun(rounds[1].runId);
     assert.equal(verified.baseline.run.id, rounds[0].runId);
     assert.equal(verified.tests[0].steps.at(-1).status, 'passed');
@@ -301,6 +331,27 @@ test(
     assert.equal(recent.summary.checks, 3);
     assert.equal(recent.previous.pass_rate, 0);
     assert.equal(recent.previous.scored, 1);
+    await t.test('recovery counts distinct failed rounds across sign-in pauses and resumes', async () => {
+      const project = 'Round history';
+      let tick = Date.UTC(2025, 0, 1);
+      const startedAt = () => new Date(tick += 1000).toISOString();
+      for (const rounds of [[1, 1], [1, 2], [null, null]]) {
+        const results = [];
+        for (const round of rounds) {
+          const { runId } = await ingest({ project, startedAt: startedAt(), tests: [{ title: 'Paused', status: 'failed' }] });
+          results.push({ runId, round, interrupted: true });
+        }
+        const { runId } = await ingest({ project, startedAt: startedAt(), tests: [{ title: 'Resumed', status: 'passed' }] });
+        results.push({ runId, round: rounds.at(-1) });
+        await db.query('INSERT INTO campaigns(id,state) VALUES ($1,$2)', [randomUUID(), { results }]);
+      }
+      const { recovery } = await report(new URLSearchParams({ project, days: 'all' }));
+      assert.equal(recovery.affected, 3);
+      assert.equal(recovery.recovered, 3);
+      // Legacy results without round metadata retain separate run counts.
+      assert.equal(recovery.repeated, 2);
+    });
+
     const second =
       'campaigns/' +
       (await post('campaigns', { ...config, script: 'absent Ready', repair: false, output: 'JSON' })).id;
@@ -308,6 +359,265 @@ test(
     await post(second + '/retest', { round: 1 });
     await wait(second, 'exhausted');
     await assert.rejects(post(second + '/retest', { round: 2 }), { status: 409 });
+
+    await t.test('provider can plan ordinary text but cannot introduce a reviewed exit', async sub => {
+      const prose = 'see Read the verified-exit guide';
+      let content = prose;
+      const provider = sub.mock.method(globalThis, 'fetch', async () =>
+        Response.json({ choices: [{ message: { content } }] }));
+      assert.equal((await post('learn', { ...config, docs: prose })).script, prose);
+      content = 'as reader: verified-exit lab @id:Panel within 3s row 2';
+      await assert.rejects(post('learn', config), /Review Windows exit mappings locally/);
+      assert.equal(provider.mock.callCount(), 2);
+    });
+
+    for (const [failure, cleanupFails, loggingFails] of [
+      ['cancel'], ['stop-setup'], ['stop-open'], ['stop-step'], ['prompt'], ['preflight'], ['sign-in'], ['confirmed'], ['replacement'],
+      ['prompt', true], ['prompt', false, true], ['completion-log', false, true],
+    ]) {
+      await t.test('reviewed exit preserves campaign evidence after ' + failure +
+        (cleanupFails ? ' and failed cleanup' : '') + (loggingFails ? ' and failed logging' : ''), async sub => {
+        const { registerPairedRunner, unregisterPairedRunner, pending, supervise } = await import('./sessions.mjs');
+        const id = 'lab-' + randomUUID();
+        const pair = () => registerPairedRunner({
+          id, kind: 'windows', label: 'Synthetic lab', endpoint: 'http://127.0.0.1:4180/',
+          token: randomUUID(), profiles: [{ id: 'reader', method: 'existing' }], backend: 'uia3',
+        });
+        const { target } = pair();
+        sub.after(() => unregisterPairedRunner(target));
+        let launches = 0;
+        let cancelledRequest;
+        if (loggingFails) {
+          const query = db.query.bind(db);
+          sub.mock.method(db, 'query', (sql, params, ...rest) => {
+            if (launches === 2 && String(sql).includes('INSERT INTO knowledge_events') &&
+                params[0] === target &&
+                (failure === 'completion-log' ? params[1] === 'completed' : ['observed', 'completed'].includes(params[1])))
+              return Promise.reject(Error('private diagnostic'));
+            return query(sql, params, ...rest);
+          });
+        }
+        const calls = [];
+        const fixtureActions = [];
+        sub.mock.method(globalThis, 'fetch', async (url, init) => {
+          if ((cleanupFails || failure === 'stop-setup') && String(url).endsWith('/data')) {
+            const { action, namespace } = JSON.parse(init.body);
+            fixtureActions.push(action);
+            if (failure === 'stop-setup' && action === 'setup')
+              await post('campaigns/' + campaign.id + '/stop', { round: 1 });
+            return Response.json({ action, namespace, ok: cleanupFails ? action === 'setup' : true });
+          }
+          assert.equal(url.pathname, '/session');
+          const { op } = JSON.parse(init.body);
+          calls.push(op);
+          if ((failure === 'stop-open' && op === 'openExit') || (failure === 'stop-step' && op === 'step')) {
+            await assert.rejects(post('campaigns/' + campaign.id + '/stop', { round: 2 }), { status: 409 });
+            assert.equal(init.signal.aborted, false);
+            await post('campaigns/' + campaign.id + '/stop', { round: 1 });
+            cancelledRequest = init.signal.aborted;
+            init.signal.throwIfAborted();
+          }
+          if (op === 'close') assert.equal(init.signal.aborted, false);
+          if (op === 'openExit') {
+            if (++launches === 2 && !['prompt', 'preflight', 'completion-log'].includes(failure))
+              return Response.json({ authRequired: true, exitCleanupConfirmed: ['confirmed', 'replacement'].includes(failure) }, { status: 409 });
+            return Response.json({ id: randomUUID(), backend: 'uia3' });
+          }
+          if (launches === 2 && failure !== 'completion-log') return Response.json({
+            error: 'private diagnostic', exitAssertionRan: op === 'step' && failure === 'prompt',
+          }, { status: 400 });
+          return Response.json(op === 'step' ? { exited: true } : { cleanup: 'closed' });
+        });
+        const scenarios = (failure === 'completion-log' ? [1, 2] : [1, 2, 3]).map(row =>
+          'as reader: verified-exit ' + id + ' @id:Canvas within 5s row ' + row);
+        const migration = scenarios.map((scenario, index) => ({
+          scenario, source: 'Demo/Start/Script.mts · row ' + (index + 1),
+          sourceMap: [
+            'Demo/Start/Script.mts:1 RunAction',
+            ...exitTrace(i => 'Demo/Check/Script.mts:' + (i + 1), 5, 5),
+            'Demo/Check/Script.mts:7 ' + scenario,
+          ],
+        }));
+        const requestPlan = {
+          ...config, target, execution: 'supervised', profiles: ['reader'], agent: 'Local',
+          output: 'JSON', repair: false, limit: 1,
+          fixture: cleanupFails || failure === 'stop-setup' ? 'managed' : 'none',
+          build: 'sample-1', environment: 'lab', gates: { maxFailures: 1 },
+          script: scenarios.join('\n'), migration,
+        };
+        if (failure === 'confirmed') {
+          const { saveTest, listTests } = await import('./library.mjs');
+          const first = await saveTest(requestPlan);
+          const revised = migration.map(entry => ({
+            ...entry, sourceMap: entry.sourceMap.map(line => line.replace('rows: 5', 'rows: 6')),
+          }));
+          await assert.rejects(saveTest({ ...requestPlan, migration: migration.slice(1) }), /Migration evidence/);
+          const second = await saveTest({ ...requestPlan, migration: revised });
+          const versions = (await listTests()).filter(item => item.id === first.id);
+          assert.deepEqual(versions.map(item => item.revision), [2, 1]);
+          assert.deepEqual(versions.map(item => item.migration[0].importedRows), [6, 5]);
+          assert.deepEqual(versions.map(item => item.migration[0].approvedRows), [3, 3]);
+          for (const evidence of [undefined, versions[0].migration])
+            await assert.rejects(post('campaigns', { ...requestPlan, library: first, migration: evidence }),
+              /Migration evidence/);
+          assert.equal(second.id, first.id);
+          assert.equal(launches, 0);
+          Object.assign(requestPlan, { library: first, migration: versions[1].migration, script: versions[1].script });
+        }
+        let campaign;
+        campaign = await post('campaigns', requestPlan);
+        let state;
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const request = pending();
+          if (request?.campaign === campaign.id)
+            supervise({ token: request.token, approve: launches < (failure === 'cancel' ? 1 : 2) });
+          state = await campaigns('GET', '/api/campaigns/' + campaign.id);
+          if (state.status !== 'testing') break;
+          await delay(50);
+        }
+        if (failure === 'stop-setup') {
+          assert.equal(state.status, 'stopped');
+          assert.deepEqual(calls, []);
+          assert.deepEqual(fixtureActions, ['setup', 'cleanup']);
+          assert.deepEqual(state.results, []);
+          return;
+        }
+        if (failure.startsWith('stop-')) {
+          assert.equal(cancelledRequest, true);
+          assert.equal(state.results[0].passed, 0);
+          assert.equal(state.results[0].release.coverage[0].missing, 3);
+          assert.equal(state.status, 'stopped');
+          assert.deepEqual(calls, failure === 'stop-open' ? ['openExit'] : ['openExit', 'step', 'close']);
+          assert.equal(state.results[0].interrupted, true);
+          assert.equal(state.results[0].release.underlying, 'incomplete');
+          assert.equal(state.exitProgress, undefined);
+          return;
+        }
+        if (failure === 'cancel') {
+          assert.equal(state.status, 'stopped');
+          assert.deepEqual(calls, ['openExit', 'step', 'close']);
+          const [partial] = state.results;
+          assert.equal(partial.interrupted, true);
+          assert.deepEqual([partial.passed, partial.failed], [1, 0]);
+          assert.equal(partial.release.coverage[0].missing, 2);
+          assert.equal(partial.release.underlying, 'incomplete');
+          const history = await getRun(partial.runId);
+          assert.equal(history.run.status, 'incomplete');
+          assert.deepEqual(history.tests.map(row => row.status), ['passed']);
+          return;
+        }
+        const resumable = ['confirmed', 'replacement'].includes(failure);
+        if (loggingFails)
+          assert.match(
+            state.error,
+            failure === 'completion-log' ? /log campaign completion/ : /log the exit observation.*log campaign completion/,
+          );
+        assert.equal(state.status, resumable ? 'auth_required' : 'error');
+        const [result] = state.results;
+        if (failure === 'completion-log') {
+          assert.equal(result.interrupted, true);
+          assert.deepEqual([result.passed, result.failed], [2, 0]);
+          assert.equal(result.release.underlying, 'incomplete');
+          const history = await getRun(result.runId);
+          assert.equal(history.run.status, 'incomplete');
+          assert.deepEqual(history.tests.map(row => row.status), ['passed', 'passed']);
+          assert.deepEqual(calls, ['openExit', 'step', 'close', 'openExit', 'step', 'close']);
+          return;
+        }
+        if (!resumable) {
+          assert.match(state.error, /protected session may still be open/);
+          assert.equal(state.exitProgress, undefined);
+          for (const action of ['resume', 'verify', 'retest', 'exception']) {
+            await assert.rejects(post('campaigns/' + campaign.id + '/' + action, {
+              round: 1, profile: 'reader', reason: 'Synthetic review', approvedBy: 'Reviewer',
+            }), { status: 409 });
+          }
+          assert.equal(launches, 2);
+          assert.equal(state.results[0].release.state, 'incomplete');
+          assert.match(state.results[0].release.reason, /cleanup unverified/);
+        }
+        if (cleanupFails) {
+          assert.deepEqual(fixtureActions, ['setup', 'cleanup']);
+          assert.match(state.error, /Test data cleanup/);
+          assert.equal(result.fixtureReceipt.cleaned, false);
+          assert.deepEqual(result.fixtureReceipt, state.fixtureReceipt);
+        }
+        assert.equal(result.release.underlying, 'incomplete');
+        assert.match(result.release.reason, resumable ? /Authentication/ : /interrupted/);
+        assert.ok(result.runId);
+        const [coverage] = result.release.coverage;
+        assert.deepEqual([coverage.executed, coverage.completed, coverage.missing],
+          failure === 'prompt' ? [2, 2, 1] : [2, 1, 2]);
+        assert.deepEqual([result.passed, result.failed], [1, 1]);
+        assert.match(result.tests[0].title, /row 1$/);
+        assert.match(result.failures[0].error.message, resumable ? /row 2.*sign-in/ : /row 2.*Cleanup unverified/);
+        const attempted = ['prompt', 'preflight'].includes(failure);
+        assert.equal(result.failures[0].steps[0].status, attempted ? 'failed' : 'notRun');
+        if (attempted) {
+          const run = await getRun(result.runId);
+          const row = run.tests.find(test => test.title.endsWith('row 2'));
+          assert.equal(row.steps[0].exitAssertionRan, failure === 'prompt');
+        }
+        assert.ok(!JSON.stringify(state).includes('private diagnostic'));
+        assert.deepEqual(calls, ['openExit', 'step', 'close', 'openExit',
+          ...(attempted ? ['step', 'close'] : [])]);
+        if (failure === 'replacement') {
+          assert.equal(state.exitProgress.completed.length, 1);
+          unregisterPairedRunner(target);
+          assert.equal(pair().target, target);
+          await assert.rejects(post('campaigns/' + campaign.id + '/resume', { round: 1 }),
+            { status: 409, message: /registration changed/ });
+          const paused = await campaigns('GET', '/api/campaigns/' + campaign.id);
+          assert.equal(paused.status, 'auth_required');
+          assert.deepEqual(paused.results, state.results);
+          assert.equal(launches, 2);
+          await post('campaigns/' + campaign.id + '/stop', { round: 1 });
+          return;
+        }
+        if (resumable) {
+          await post('campaigns/' + campaign.id + '/exception', {
+            round: 1, runId: result.runId, approvedBy: 'Reviewer', reason: 'Reviewed sign-in pause',
+          });
+          await post('campaigns/' + campaign.id + '/resume', { round: 1 });
+          const approvals = [];
+          for (let attempt = 0; attempt < 200; attempt++) {
+            const request = pending();
+            if (request?.campaign === campaign.id) {
+              approvals.push(request.step.match(/row (\d+)$/)?.[1]);
+              supervise({ token: request.token, approve: approvals.length <= 2 });
+            }
+            state = await campaigns('GET', '/api/campaigns/' + campaign.id);
+            if (state.status !== 'testing') break;
+            await delay(50);
+          }
+          assert.deepEqual(approvals, ['2', '3']);
+          assert.equal(launches, 4);
+          assert.equal(state.status, 'passed');
+          assert.equal(state.release.planId, 'library-' + requestPlan.library.id + '-v1');
+          assert.deepEqual(state.migration, migration.map((entry, index) => ({
+            ...entry, row: index + 1, originalRows: null, importedRows: 5, approvedRows: 3,
+          })));
+          assert.equal(state.round, 1);
+          assert.equal(state.exitProgress, undefined);
+          assert.equal(state.results[0].release.underlying, 'incomplete');
+          assert.equal(state.results[0].release.state, 'exception');
+          assert.equal(state.results[0].release.exceptions[0].runId, result.runId);
+          const final = state.results.at(-1);
+          assert.deepEqual(final.release.exceptions, []);
+          assert.deepEqual(final.tests.map(test => test.title.slice(-5)), ['row 1', 'row 2', 'row 3']);
+          assert.deepEqual([final.passed, final.failed], [3, 0]);
+          assert.equal(final.release.underlying, 'ready');
+          assert.deepEqual([final.total, final.carried], [3, 1]);
+          const history = await db.query(
+            'SELECT title, status FROM tests WHERE run_id IN ($1, $2) ORDER BY title, status',
+            [result.runId, final.runId],
+          );
+          assert.deepEqual(history.rows.map(row => [row.title.slice(-5), row.status]), [
+            ['row 1', 'passed'], ['row 2', 'failed'], ['row 2', 'passed'], ['row 3', 'passed'],
+          ]);
+        }
+      });
+    }
 
     const fetchLocal = globalThis.fetch;
     const posted = [];

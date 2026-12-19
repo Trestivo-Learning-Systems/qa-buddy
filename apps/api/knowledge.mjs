@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { exitMigration, hasExitStep } from '../runner/step-syntax.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -86,12 +88,14 @@ function requirementMap(docs, script) {
     .split('\n')
     .filter(Boolean)
     .map((title) => ({ id: digest(title).slice(0, 12), title }));
+  // Reviewed iterations can differ only in the final row number.
+  const exitPlan = hasExitStep(script);
   return requirements.map((requirement, index) => ({
     id: digest(`${index}:${requirement}`).slice(0, 12),
     requirement,
-    checks: checks.filter((check) =>
-      check.title.toLowerCase().includes(requirement.toLowerCase().slice(0, 36)),
-    ),
+    checks: exitPlan || hasExitStep(requirement)
+      ? checks.filter(check => check.title.trim() === requirement)
+      : checks.filter(check => check.title.toLowerCase().includes(requirement.toLowerCase().slice(0, 36))),
   }));
 }
 
@@ -226,8 +230,12 @@ export async function learnSystem(input) {
   );
   const journal = await read(target);
   const prior = journal.versions.at(-1);
+  const migration = exitMigration(learned.script, input.migration);
+  requireValid(migration !== null, 'Migration evidence must match the learning draft.');
+  const identity = `${target}\n${learned.evidence}\n${learned.script}`;
   const version = {
-    id: digest(`${target}\n${learned.evidence}\n${learned.script}`),
+    id: digest(migration ? identity + '\n' + JSON.stringify(migration) : identity),
+    ...(migration ? { migration } : {}),
     capturedAt: new Date().toISOString(),
     source,
     maxPages,
@@ -245,15 +253,19 @@ export async function learnSystem(input) {
   return { version: { ...version, evidence: undefined }, approved: journal.approved };
 }
 
-export async function approveKnowledge({ target, version, plan, mode = 'both', profiles = [] }) {
+export async function approveKnowledge({ target, version, plan, mode = 'both', profiles = [], execution, migration }) {
   requireValid(typeof target === 'string' && target, 'Choose an application.');
   const journal = await read(target);
   const selected = journal.versions.find((item) => item.id === version);
   requireValid(selected, 'That learning version is no longer available.', 404);
   requireValid(typeof plan === 'string' && plan.trim(), 'Review a plan before approving knowledge.');
   await verifyTabPlan(target, plan, mode);
-  validatePlan(plan, mode, target, profiles);
+  validatePlan(plan, mode, target, profiles, execution);
+  const reviewed = exitMigration(plan, migration ?? selected.migration);
+  requireValid(reviewed !== null && (!selected.migration || isDeepStrictEqual(reviewed, selected.migration)),
+    'Migration evidence must match the learning draft.');
   const approved = {
+    ...(reviewed ? { migration: reviewed } : {}),
     version: selected.id,
     approvedAt: new Date().toISOString(),
     planDigest: digest(plan),
@@ -270,7 +282,7 @@ export async function approveKnowledge({ target, version, plan, mode = 'both', p
   return result;
 }
 
-export async function verifyKnowledge({ target, knowledge, plan }) {
+export async function verifyKnowledge({ target, knowledge, plan, migration }) {
   if (!knowledge) return null;
   const journal = await read(target);
   requireValid(
@@ -283,5 +295,7 @@ export async function verifyKnowledge({ target, knowledge, plan }) {
     'The reviewed plan changed. Approve the updated plan again.',
     409,
   );
+  requireValid(isDeepStrictEqual(journal.approved.migration, migration),
+    'Migration evidence changed. Review the learning draft again.', 409);
   return journal.approved;
 }

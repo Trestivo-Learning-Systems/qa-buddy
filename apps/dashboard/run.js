@@ -124,6 +124,8 @@ function overview(root, data, visible) {
   const heading = element('div', 'run-overview-heading');
   heading.append(element('b', '', 'RUN REPORT'), element('h1', '', run.project || 'QA run'));
   heading.append(element('p', '', `${when(run.started_at)} · ${duration(run.duration_ms)} total`));
+  if (run.metadata?.interrupted)
+    heading.append(element('p', '', 'Round interrupted. Counts cover only the checks that ran.'));
   const provenance = [
     run.metadata?.environment,
     run.metadata?.build,

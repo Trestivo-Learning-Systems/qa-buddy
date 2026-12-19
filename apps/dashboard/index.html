@@ -722,6 +722,13 @@ upload Evidence = sample.pdf | see Ready</pre
             placeholder="Action1/Script.mts:4 = Caption"></textarea>
         </label>
         <small>Use the exact path and line from review, one per line. Enter only a CSV column name after =. Bindings clear on import.</small>
+        <details><summary>Reviewed Windows sign-in and exit</summary>
+          <p>Choose a Windows target first. Supply a synthetic CSV with only Iteration, numbered 1 through 100 at most. Each approved row launches a fresh session. Use the Local planner, the same profile, standard mode and supervised execution. Approve each row before launch.</p>
+          <label>Existing test profile ID<input id="exitProfile" autocomplete="off" /></label>
+          <label>Source window label<input id="exitLabel" autocomplete="off" /></label>
+          <label>Root AutomationId<input id="exitId" autocomplete="off" /></label>
+          <label><input type="checkbox" id="exitConfirm" /> I confirm the helper is equivalent to this signed-in marker check and each launch is disposable with no unsaved work. I reviewed all other visible labels and buttons in the Windows profile’s exitControls list. Extra or changed controls block close. Inspect any session left open after failure.</label>
+        </details>
         <label>Synthetic data<input id="uftData" type="file" accept=".csv" /></label>
         <label>Reviewed action aliases (optional)
           <textarea id="uftAliases" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"

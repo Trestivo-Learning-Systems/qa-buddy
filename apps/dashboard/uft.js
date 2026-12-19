@@ -1,5 +1,6 @@
+import { delimitedRows } from './documents.js';
 import { compatibleReviewedSteps, controlReviewTitle, reviewSuffix, sealReview, supportsRequirement } from './migration-cases.js';
-import { sensitiveIdentifier, sensitiveLabel, validStep } from '../runner/step-syntax.mjs';
+import { exitMigration, exitTrace, sensitiveIdentifier, sensitiveLabel, validStep } from '../runner/step-syntax.mjs';
 
 // Re-slice native repositories on verification so the entire opaque asset
 // is compared without decoding it. Only classification needs the prefix.
@@ -612,7 +613,7 @@ export async function verifiedControls(cases, report) {
   return verified;
 }
 
-export async function readUft(files, approvedCsv, reviewedAliases = {}, literalBindings = '', reviewControl, discovery) {
+export async function readUft(files, approvedCsv, reviewedAliases = {}, literalBindings = '', reviewControl, discovery, exitReview) {
   const { choices, restricted, explicitConflict, windows: discoveredWindows } = await discoveryEvidence(discovery);
   const reviewTarget = discovery?.target;
   // Decisions belong to this selection only. An opaque site identity prevents
@@ -622,6 +623,28 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
   const evidence = reviewing ? [] : undefined;
   // Relative paths can repeat across folder selections in the same queue.
   let importId;
+// Match the entire action, never a fragment inside arbitrary control flow.
+function localExit(lines) {
+  const code = lines.map((line, i) => ({ line, number: i + 1 }))
+    .filter(({ line }) => line && !/^Rem(?:\s|$)/i.test(line));
+  if (code.length !== 12 || code.some(c => c.line.length > 4096)) return;
+  const l = code.map(c => c.line);
+  const count = /^Dim\s+([a-z]\w*)$/i.exec(l[1])?.[1].toLowerCase();
+  const index = /^Dim\s+([a-z]\w*)$/i.exec(l[2])?.[1].toLowerCase();
+  const window = /^SwfWindow\("([^"\x00-\x1f]{1,100})"\)\.Close\(\)$/i.exec(l[7]);
+  const check = /^assertNotExists\s+SwfWindow\("([^"]+)"\),\s*([1-9]|[12]\d|30)$/i.exec(l[8]);
+  if (!/^Option Explicit$/i.test(l[0]) || !count || !index || count === index ||
+      [count,index].some(n => /^(datatable|login|swfwindow|assertnotexists|logger|null|micpass)$/.test(n)) ||
+      !new RegExp('^' + count + '\\s*=\\s*DataTable\\.LocalSheet\\.GetRowCount\\(\\)$','i').test(l[3]) ||
+      !new RegExp('^' + index + '\\s*=\\s*1$','i').test(l[4]) ||
+      !new RegExp('^While\\s+' + index + '\\s*<=\\s*' + count + '$','i').test(l[5]) ||
+      !/^login\s+DataTable\.LocalSheet\.GetParameter\("User"\),\s*DataTable\.LocalSheet\.GetParameter\("Password"\)$/i.test(l[6]) ||
+      !window || !check || window[1] !== check[1] ||
+      !new RegExp('^' + index + '\\s*=\\s*' + index + '\\s*\\+\\s*1$','i').test(l[9]) ||
+      !/^Wend$/i.test(l[10]) || !/^logger\s+micPass,\s*"(?:""|[^"])*",\s*null$/i.test(l[11])) return;
+  return { code, label: window[1], seconds: check[2] };
+}
+
   const bindings = new Map();
   for (const line of literalBindings.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -819,6 +842,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
       throw Error('Use 1–100 synthetic rows with unique, non-secret column names.');
     rows = data.map((values) => Object.fromEntries(header.map((h, i) => [h, values[i]])));
   }
+  const iterations = approvedCsv && rows.every((r, i) =>
+    Object.keys(r).length === 1 && r.Iteration === String(i + 1));
   const count = roots.length * rows.length;
   if (count > 1000) throw Error('Split the UFT import into at most 1,000 scenarios.');
   // Reserve each row its own share so the first project cannot starve later ones.
@@ -835,6 +860,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
         gaps = [],
         active = new Set(),
         loaded = new Set();
+      const caseSource = root.path + ' · row ' + (index + 1);
+      let exitPlan, wrapper;
       let budget = workShare;
       let output = 0;
       const record = (list, line) => {
@@ -894,6 +921,38 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             // Opaque binaries supply no mapping. Invalid exports fail closed.
             if (await cachedRepository(local) !== false) localEvidence.add(local);
           }
+        }
+        if (key === root.key) {
+          const calls = lines.filter(l => l && !/^(Rem(?:\s|$)|Option Explicit$)/i.test(l));
+          wrapper = calls.length === 1 && /^RunAction\s+"[^"]+"\s*,\s*oneIteration$/i.test(calls[0]);
+        }
+        const exit = active.size === 1 && wrapper && lines.length <= budget && localExit(lines);
+        if (exit) {
+          budget -= lines.length;
+          const at = i => path + ':' + exit.code[i].number;
+          const { app, profile, label, id } = exitReview || {};
+          for (const line of exitTrace(at, iterations ? rows.length : 0, exit.seconds))
+            record(trace, line);
+          if (!iterations || roots.length !== 1)
+            record(gaps, at(5) + ' — Choose one project and a synthetic Iteration CSV numbered from 1.');
+          if (exitReview?.confirmed !== true || app?.kind !== 'windows' || !/^app:[\w.-]{1,80}$/.test(app.target) ||
+              !/^[\w.-]{1,80}$/.test(profile || '') || !app.profiles?.some(p => p.id === profile && p.method === 'existing'))
+            record(gaps, at(6) + ' — Confirm equivalent sign-in with one existing Windows profile and disposable session.');
+          const literal = literalId.exec(exit.label);
+          if ((exit.label.includes(':=') && (!literal || literal[1] !== id)) ||
+              typeof id !== 'string' || label !== exit.label || !/^[\w.-]{1,80}$/.test(id || '') || sensitiveIdentifier.test(id))
+            record(gaps, at(7) + ' — Map the exact source window to a non-sensitive root AutomationId.');
+          if (!gaps.length) {
+            exitPlan = 'as ' + profile + ': verified-exit ' + app.target.slice(4) + ' @id:' + id +
+              ' within ' + exit.seconds + 's row ' + (index + 1);
+            const link = at(6) + ' ' + exitPlan;
+            // Require the same provenance as queue restore and campaign staging.
+            if (exitMigration(exitPlan, [{
+              source: caseSource, scenario: exitPlan, sourceMap: [...trace, link],
+            }])) record(trace, link);
+            else record(gaps, at(6) + ' — Unsupported exit source links. Check project, action and descriptor paths before reimporting.');
+          }
+          return;
         }
         active.add(key);
         const blocks = [];
@@ -1400,7 +1459,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
       if (blockedCheckpoint) gaps.push(root.path + ' — Unreachable final exact checkpoint');
       else if (dependencyBlocked)
         gaps.push(root.path + ' — Final checkpoint unknown until action dependencies are resolved');
-      else if (!steps.at(-1)?.startsWith('exact-'))
+      else if (!exitPlan && !steps.at(-1)?.startsWith('exact-'))
         gaps.push(root.path + ' — Missing final exact checkpoint');
       // Only reviewed workflows carry selection and binding requirements.
       if (hasReview && !gaps.length) for (const action of visited) reviewedScripts.add(action);
@@ -1410,11 +1469,12 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
         ...(hasReview && { uftImportId: importId, uftTarget: reviewTarget }),
         ...(pins.length && !gaps.length && { uftWindow: JSON.stringify(pins) }),
         ...(hasReview && !gaps.length && { uftRequirements: JSON.stringify(requirements) }),
-        source: root.path + ' · row ' + (index + 1) + (hasReview ? reviewSuffix : ''),
+        source: exitPlan ? caseSource : root.path + ' · row ' + (index + 1) + (hasReview ? reviewSuffix : ''),
         title: hasReview ? controlReviewTitle : 'UFT Windows workflow',
         steps: trace.join('\n'),
-        expected: steps.filter((s) => s.startsWith('exact-')).join('\n'),
-        script: gaps.length ? '' : steps.join(' | '),
+        ...(exitPlan && !gaps.length ? { note: 'Review the identity, window, coverage differences and approve this iteration.' } : {}),
+        expected: exitPlan ? (gaps.length ? '' : exitPlan) : steps.filter((s) => s.startsWith('exact-')).join('\n'),
+        script: gaps.length ? '' : exitPlan || steps.join(' | '),
         migrationGap: gaps.join('\n'),
         sourceMap: trace.join('\n'),
       };

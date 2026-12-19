@@ -2,6 +2,7 @@ import { mountPairing, observeRunnerResponse } from './pairing.js';
 import { askOperator, discussion } from './clarification.js';
 import { workflowPicker, evidenceList } from './research-ui.js';
 import { apiBase, preferences } from './scope.js';
+import { exitMigration, hasExitStep } from '../runner/step-syntax.mjs';
 import { mountMigration } from './migration.js';
 import { navigate } from './navigation.js';
 import { mountAdvisor } from './advisor.js';
@@ -9,7 +10,7 @@ import { latestTests } from './gaps.js';
 import { expand } from './library.js';
 import { renderTestOptions, readTestOptions } from './breadth.js';
 import { mountKnowledge } from './knowledge.js';
-import { triage, actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
+import { roundTrail, roundSummary, triage, actionPayload, gateInputs, decision, deployment, retestFields, showCoverage } from './decision.js';
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
   String(value ?? '')
@@ -57,7 +58,14 @@ const values = () => ({
   profiles: [...new FormData(setup).getAll('profiles')],
   docs: fields.source.value === 'docs' ? fields.docs.value : '',
 });
-const knowledge = mountKnowledge({ setup, review: $('#review'), delivery, api, values, showError });
+const knowledge = mountKnowledge({
+  setup, review: $('#review'), delivery, api, values, showError, reviewedMigration, migrationDetails,
+  restoreMigration(entries) {
+    migration = entries;
+    prepareReview();
+    autosave();
+  },
+});
 function resetExtras(item) {
   renderTestOptions($('#testOptions'), item?.testOptions || {});
   knowledge.reset(item);
@@ -524,6 +532,7 @@ async function finishDesktop() {
   delivery.reset();
 
   resetExtras();
+  migration = undefined;
   $('#recordState').textContent = 'Ready to review';
   fields.source.value = 'record';
   fields.agent.value = 'Local';
@@ -564,20 +573,6 @@ function step(index) {
   $('#builder form:not([hidden]) :is(input,textarea,select)').focus({
     preventScroll: true,
   });
-}
-
-function roundTrail(item) {
-  const marks = item.results.map((result) => {
-    const outcome = result.failed ? 'failed' : 'passed';
-    const label = `Round ${result.round}: ${result.passed} passed, ${result.failed} failed`;
-    return `<span class="mark ${outcome}" role="img" aria-label="${label}" title="${label}">${result.failed ? '×' : '✓'}</span>`;
-  });
-  if (item.results.length < item.round) {
-    marks.push(
-      `<span class="mark" role="img" aria-label="Round ${item.round}: ${esc(item.status)}">${item.status === 'error' ? '!' : '…'}</span>`,
-    );
-  }
-  return `<span class="trail">${marks.join('')}<span>Round ${item.round} of ${item.limit}</span></span>`;
 }
 
 const guide = $('#guide');
@@ -835,8 +830,11 @@ function detail(item) {
     <p>${esc(item.target)} · ${item.agent} · ${item.mode} · ${trackerName(item.output)}${item.destination ? ' · ' + esc(item.destination) : ''}</p>
     ${item.profiles?.length ? `<p class="auth-review">Protected identities: ${item.profiles.map(esc).join(', ')}. Secret values are not shown.</p>` : '<p class="muted">Guest session</p>'}
     ${item.release?.planId?.startsWith('library-') ? '<small>Saved test · ' + esc(item.release.planId) + '</small>' : ''}
+    ${migrationDetails(item)}
     ${roundTrail(item)}
     ${studio.pending?.campaign === item.id ? decisionPrompt(studio.pending) : ''}
+    ${item.status === 'testing' && hasExitStep(item.script) && studio.pending?.campaign !== item.id
+      ? '<button class="light" data-action="stop">Stop exit check</button>' : ''}
     <div id="detailGaps"></div>
     ${decision(item)}
     ${item.testOptions && item.testOptions.browser && appCatalog().find((a) => a.target === item.target)?.kind === 'web' ? `<small>Test conditions · ${[item.testOptions.browser, item.testOptions.locale, item.testOptions.timezone, item.testOptions.network === 'none' ? '' : item.testOptions.network].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
@@ -862,7 +860,7 @@ function detail(item) {
       .map(
         (
           result,
-        ) => `<article class="card"><div class="row"><strong>Round ${result.round} · ${result.passed} passed · ${result.failed} failed</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
+        ) => `<article class="card"><div class="row"><strong>${esc(roundSummary(result))}</strong><a href="#result/${result.runId}/${item.id}">Inspect run →</a></div>
       ${(result.tests||[]).filter(t=>t.video).map(t=>'<p>'+esc(t.project+' · '+t.title)+'<br>'+esc(videoReceipt(t.video))+'</p>').join('')}
       ${result.healed?.length ? '<p>Auto-healed · ' + result.healed.map((entry) => esc(entry.project + ' · ' + entry.step + (entry.replacement ? ' → ' + entry.replacement : ''))).join('<br>') + '</p>' : ''}
       ${result.proposal ? '<p>Verified step changes await review in Knowledge → Project research and workflow changes.</p>' : ''}
@@ -1059,6 +1057,17 @@ const editor = $('#script');
 const draftKey = 'qa-buddy-review-v1';
 let workflows = [];
 let library;
+let migration;
+function migrationDetails(item) {
+  if (!item.migration?.length) return '';
+  return `<details><summary>Reviewed migration · source locations and coverage differences</summary>Rows reviewed for this plan: ${item.migration.length}<br>${item.migration.map(entry =>
+    `<strong>${esc(entry.source)}</strong><pre>${esc(entry.sourceMap.join('\n'))}</pre>`).join('')}</details>`;
+}
+function reviewedMigration(script) {
+  const evidence = exitMigration(script, migration);
+  if (evidence === null) throw Error('The plan differs from the reviewed migration. Restore the approved steps or start a new campaign.');
+  return evidence;
+}
 function reviewData() {
   const { docs, ...plan } = values();
   return {
@@ -1066,6 +1075,7 @@ function reviewData() {
     name: $('#testName').value.trim(),
     script: editor.value,
     parameters: $('#parameters').value,
+    migration,
   };
 }
 function resolvedScript() {
@@ -1118,7 +1128,9 @@ $('#saveTest').onclick = async function () {
   try {
     const item = reviewData();
     const { parameters, ...plan } = item;
-    const { id, revision } = await api('library', { ...plan, data: JSON.parse(parameters.trim() || '{}') });
+    const { id, revision } = await api('library', {
+      ...plan, migration: reviewedMigration(resolvedScript()), data: JSON.parse(parameters.trim() || '{}'),
+    });
     if (JSON.stringify(item) !== JSON.stringify(reviewData())) {
       $('#saveStatus').textContent = 'Saved revision ' + revision + '. New edits remain in the draft.';
       return;
@@ -1161,7 +1173,7 @@ async function loadLibrary() {
         (test) =>
           `<article class="entry"><div class="grow"><strong>${esc(test.name)} · v${test.revision}</strong>
       <small>${esc(test.target)} · ${esc(test.mode)} · ${date(test.saved)}</small>
-      <details><summary>Inspect steps</summary><pre>${esc(test.script)}</pre></details></div>
+      <details><summary>Inspect steps</summary><pre>${esc(test.script)}</pre></details>${migrationDetails(test)}</div>
       <button type="button">Open test</button></article>`,
       ),
       tests.length ? 'No matching tests.' : 'Save a test from Review to start your library.',
@@ -1234,6 +1246,13 @@ $('#insertWorkflow').onclick = () => {
   const item = workflows[$('#workflow').selectedIndex];
   if (item) {
     const text = expand(item.script, item.data);
+    if (item.migration || migration) {
+      const evidence = exitMigration(editor.value + '\n' + text, [
+        ...(migration || []), ...(item.migration || []),
+      ]);
+      if (!evidence) return showError(Error('Open the reviewed revision separately in the library.'));
+      migration = evidence;
+    }
     if (text.includes('\n') || /^(as |edge:)/.test(text)) {
       editor.setSelectionRange(editor.value.length, editor.value.length);
       insertSteps(text);
@@ -1250,6 +1269,7 @@ function openBuilder(item) {
   advisor.reset();
   if (!studio) return showError(Error('Connect to the results API before starting a campaign.'));
   setup.reset();
+  migration = item?.migration;
   $('#importStatus').textContent = '';
   editor.value = '';
   prepareReview(item);
@@ -1364,6 +1384,7 @@ function refreshAdvisor() {
     context = {
       ...input,
       script,
+      migration,
       key: 'draft:' + input.target,
       phase: !$('#setup').hidden ? 'Setup' : !$('#review').hidden ? 'Review' : 'Delivery',
     };
@@ -1653,7 +1674,8 @@ mountMigration({
   builderTarget: () => fields.target.value,
   builderMode: () => fields.mode.value,
   existing: () => fields.docs.value,
-  apply(text, startNew, app) {
+  existingMigration: () => migration,
+  apply(text, startNew, app, entries = []) {
     if (!studio) throw Error('Connect to the results API before adding a batch.');
     if (startNew) {
       if (!openBuilder()) throw Error('Unable to open campaign setup.');
@@ -1665,6 +1687,12 @@ mountMigration({
       }
     }
     if (app.kind !== 'unselected' && fields.target.value !== app.target) throw Error('Select a configured campaign target.');
+    const combined = [...(migration || []), ...entries];
+    if (combined.length) {
+      const evidence = exitMigration(text, combined);
+      if (!evidence) throw Error('Start a separate campaign with the reviewed migration rows.');
+      migration = evidence;
+    }
     fields.source.value = 'docs';
     fields.docs.value = text;
     fields.docs.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1722,7 +1750,7 @@ document.addEventListener('submit', async (event) => {
           'Authenticated exploration uses the Local planner. Choose Local or use documentation.',
         );
       }
-      const learned = await knowledge.draft(input);
+      const learned = await knowledge.draft(input, migration);
       const plan =
         typeof learned === 'string'
           ? { script: learned, evidence: 'Local learning draft · review the proposed changes below.' }
@@ -1737,6 +1765,7 @@ document.addEventListener('submit', async (event) => {
     } else if (event.target === $('#review')) {
       const input = values();
       const script = resolvedScript();
+      reviewedMigration(script);
       const preview = await api('coverage', {
         script,
         mode: input.mode,
@@ -1747,6 +1776,7 @@ document.addEventListener('submit', async (event) => {
       $('#fixtureFields').hidden =
         !/(?:^|[|:\n])\s*(?:click(?:-image)?|choose|fill|upload) /i.test(script) && !studio.fixtureReady;
       const { count } = await api('learn/validate', {
+        execution: input.execution,
         script,
         mode: input.mode,
         target: input.target,
@@ -1777,6 +1807,7 @@ document.addEventListener('submit', async (event) => {
         autoHeal: !$('#healingFields').hidden && $('#autoHeal').checked,
         fixture: routing.fixture.value,
         ...knowledge.payload(),
+        migration: reviewedMigration(script),
         script,
         output: routing.output.value,
         limit: routing.loop.checked ? Number(routing.limit.value) : 1,

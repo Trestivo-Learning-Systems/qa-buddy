@@ -1,5 +1,5 @@
 import { decisionFor } from './decisions.mjs';
-import { validStep, windowsAction } from './step-syntax.mjs';
+import { exitSpec, validStep, windowsAction } from './step-syntax.mjs';
 import { resolveAction } from './healing.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, lstat } from 'node:fs/promises';
@@ -81,7 +81,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response, this.selectedWindow, this.inspectedWindow) ||
-              ((response.controls || /^(scope|state)\./.test(next.op) || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+              ((response.controls || /^(scope|state)\./.test(next.op) || ['requestExit', 'observeExit', 'identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           this.inspectedWindow = next.op === 'inspect' && response.ok
@@ -152,7 +152,7 @@ export class JsonLineAgent {
     }
     this.child.kill();
   }
-  call(message) {
+  call(message, timeout = this.timeout) {
     if (this.failure) return Promise.reject(this.failure);
     // Older agents can interpret a scoped path as a literal visible label.
     if (this.windows && (
@@ -171,7 +171,7 @@ export class JsonLineAgent {
     const id = ++this.sequence;
     const line = JSON.stringify(this.windows ? { ...message, requestId: id } : message);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.fail('Native agent timed out'), this.timeout);
+      const timer = setTimeout(() => this.fail('Native agent timed out'), message.op === 'requestExit' ? timeout : Math.min(timeout, this.timeout));
       this.pending.push({ id, op: message.op, start: Date.now(), timer, resolve, reject });
       this.child.stdin.write(line + '\n');
     });
@@ -189,6 +189,11 @@ export class JsonLineAgent {
 }
 
 function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
+  if (op === 'launchExit') op = 'launch';
+  if (op === 'requestExit' || op === 'observeExit')
+    return /^\d+$/.test(response.windowToken) && typeof response.windowToken === 'string' &&
+      typeof response.matched === 'boolean' && response.pending === false && response.cleanup === 'active' &&
+      response.candidates === 1 && (op === 'observeExit' || response.matched);
   const approved = response.candidates === 1 || (selectedWindow && response.selected === true &&
     response.windowToken === selectedWindow && Number.isInteger(response.candidates) &&
     response.candidates > 1 && response.candidates <= 12);
@@ -755,7 +760,7 @@ export function windowsSnapshot(response) {
   };
 }
 
-async function nativeSession(app, { mobile, profile, discovery, execution }) {
+async function nativeSession(app, { mobile, profile, discovery, execution, exitStep, signal }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args, app);
   const poll = app.kind === 'windows' && discovery === true && !profile;
@@ -765,18 +770,21 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
   const wait = identity && process.env.QA_BUDDY_WINDOWS_HANDOFF_MS;
   let coverage = 'No stable native window observed';
   const identify = async (pinned) => {
+    signal?.throwIfAborted();
     const view = await agent.call({
       op: 'identity', marker: identity.verifyText, expired: identity.expiredText, pinned,
     });
+    signal?.throwIfAborted();
     coverage = (view.partial ? 'Partial accessibility coverage' : 'Native window inspected') +
       (view.truncated ? ' including controls beyond the first 200' : '');
     return view;
   };
-  let lastIdentityReason;
+  let lastIdentityReason, verifiedToken;
   const requireMatch = (view) => {
     const detail = windowsIdentityMessage(view.identityReason);
     if (view.matched === true && !detail) {
       lastIdentityReason = undefined;
+      verifiedToken = view.windowToken;
       return;
     }
     lastIdentityReason = detail ? view.identityReason : undefined;
@@ -788,7 +796,8 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
     if (wait && (!/^\d+$/.test(wait) || Number(wait) < 1000 || Number(wait) > 180000))
       throw Error('QA_BUDDY_WINDOWS_HANDOFF_MS must be 1000–180000 milliseconds.');
     // With a handoff the browser can take focus before native discovery even starts.
-    await agent.call({ op: 'launch', path: resolve(app.path), backend: app.backend, poll: poll || !!wait });
+    signal?.throwIfAborted();
+    await agent.call({ op: exitStep ? 'launchExit' : 'launch', path: resolve(app.path), backend: app.backend, poll: poll || !!wait });
     if (wait) {
       console.info('Windows sign-in · Complete the browser prompt, then focus the launched app. Waiting for the native identity marker.');
       await waitForWindowsIdentity(() => identify(false), requireMatch, Number(wait));
@@ -796,7 +805,13 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
     } else if (identity) requireMatch(await identify(true));
     else if (profile) await verifyNativeAuthentication(await agent.call({ op: 'snapshot' }), app, profile);
   } catch (error) {
-    const closed = await agent.close().catch(() => null);
+    let closed;
+    try {
+      closed = await agent.close();
+    } catch {
+      // Keep the original authentication failure and report cleanup separately.
+    }
+    if (exitStep) error.exitCleanupConfirmed = closed?.cleanup === 'closed';
     if (wait && error.authRequired && lastIdentityReason) {
       error.identityReason = lastIdentityReason;
       error.message += ' ' + windowsIdentityMessage(lastIdentityReason);
@@ -820,6 +835,63 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+  if (exitStep) {
+    let consumed = false;
+    const launchSignal = signal;
+    return {
+      async step(raw, { signal = launchSignal } = {}) {
+        if (consumed || raw !== exitStep) throw Error('Only the approved exit is allowed.');
+        consumed = true;
+        signal?.throwIfAborted();
+        const { name, seconds } = exitSpec(raw);
+        const view = await identify(true);
+        if (!verifiedToken || view.windowToken !== verifiedToken || view.candidates !== 1 ||
+            view.partial !== false || view.selected || view.identityReason !== 'matched' || !view.matched)
+          throw Error('Require a single directly verified signed-in window.');
+        const timeoutMs = seconds * 1000;
+        const deadline = performance.now() + timeoutMs;
+        // The helper repeats identity checks before sending WM_CLOSE. Stop
+        // that helper on disconnect even during its synchronous preflight.
+        // Protected launches keep the application alive on helper shutdown.
+        const cancelDispatch = () => agent.fail('Exit dispatch cancelled');
+        signal?.throwIfAborted();
+        signal?.addEventListener('abort', cancelDispatch, { once: true });
+        let request;
+        try {
+          request = await agent.call({ op: 'requestExit', timeoutMs, name, expected: view.windowToken,
+            exitControls: identity.exitControls,
+            marker: identity.verifyText, expired: identity.expiredText, pinned: true }, timeoutMs);
+        } finally {
+          signal?.removeEventListener('abort', cancelDispatch);
+        }
+        signal?.throwIfAborted();
+        if (request.windowToken !== view.windowToken) throw Error('Exit window changed.');
+        let assertionRan = false;
+        try {
+          while (performance.now() < deadline) {
+            signal?.throwIfAborted();
+            const observation = await agent.call({ op: 'observeExit', expected: view.windowToken },
+              Math.max(1, deadline - performance.now()));
+            signal?.throwIfAborted();
+            if (observation.windowToken !== view.windowToken) throw Error('Exit window changed.');
+            if (performance.now() >= deadline) break;
+            assertionRan = true;
+            if (observation.matched) return { exited: true };
+            await new Promise(done => setTimeout(done, Math.min(100, deadline - performance.now())));
+          }
+          throw Error('Exit timed out. Inspect the launched session.');
+        } catch (error) {
+          if (assertionRan) error.exitAssertionRan = true;
+          throw error;
+        }
+      },
+      async close() {
+        consumed = true;
+        const { cleanup } = await agent.close();
+        return { cleanup };
+      },
+    };
   }
   const screenshot = () => capture((bytes) => bytes);
   return {
@@ -882,6 +954,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
       },
     } : {}),
     async step(raw, verification) {
+      if (exitSpec(raw)) throw Error('A dedicated reviewed exit session is required.');
       if (verification?.taskStamp != null) {
         if (app.kind !== 'windows' || execution !== 'supervised' || profile ||
             !/^[a-f0-9]{64}$/i.test(verification.taskStamp) || !/^(fill|click) /.test(raw))
@@ -1028,6 +1101,8 @@ export async function openSession(
     mobile = false,
     discovery = false,
     execution = 'unattended',
+    exitStep,
+    signal,
     profile,
     verify = false,
     onChallenge,
@@ -1037,6 +1112,10 @@ export async function openSession(
   } = {},
 ) {
   if (!app || !validKinds.has(app.kind)) throw new Error('app.kind must be web, electron, windows or macos');
+  if (exitStep !== undefined && (execution !== 'supervised' || app.kind !== 'windows' || !profile || mobile || discovery || verify || video ||
+      !exitSpec(exitStep) || exitSpec(exitStep).target !== 'app:' + app.id ||
+      !app.profiles?.some(p => p.id === profile && p.method === 'existing' && p.verifyText?.trim())))
+    throw Error('A reviewed disposable Windows session and configured identity marker are required.');
   if (typeof app.path !== 'string' || !app.path) throw new Error('app.path is required');
   if (!['unattended', 'visible', 'supervised'].includes(execution))
     throw new Error('execution must be unattended, visible or supervised');
@@ -1058,7 +1137,8 @@ export async function openSession(
     throw new Error('Electron uses its bundled Chromium engine.');
   const driver = await (['web', 'electron'].includes(app.kind)
     ? webSession(app, { mobile, execution, profile, verify, onChallenge, mfa, testOptions })
-    : nativeSession(app, { mobile, profile, discovery, execution }));
+    : nativeSession(app, { mobile, profile, discovery, execution, exitStep, signal }));
+  if (exitStep) return driver;
   if(video){
     try {return await (await import('./video.mjs')).recordVideo(driver,app.kind,process.env,discovery)}
     catch(error){await driver.close();throw error}

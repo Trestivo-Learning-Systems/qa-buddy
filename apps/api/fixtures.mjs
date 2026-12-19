@@ -62,3 +62,24 @@ export async function withFixture(item, execute, post = send, persist = async ()
     item.fixtureReceipt.cleaned = true;
   }
 }
+
+// A completed plan can contain partial row evidence and a safety warning.
+// If cleanup then fails, send that evidence through normal campaign ingestion
+// with a terminal interruption. A fresh setup on auth resume would orphan it.
+export async function withCampaignFixture(item, execute, post, persist) {
+  let execution;
+  try {
+    return await withFixture(item, async (plan) => {
+      execution = await execute(plan);
+      return execution;
+    }, post, persist);
+  } catch (cleanup) {
+    if (!execution) throw cleanup;
+    const prior = execution.interruption;
+    const interruption = prior
+      ? new AggregateError([prior, cleanup], prior.message + ' ' + cleanup.message)
+      : cleanup;
+    if (prior?.unresolved) interruption.unresolved = true;
+    return { ...execution, interruption };
+  }
+}

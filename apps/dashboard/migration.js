@@ -45,7 +45,7 @@ export function parseAliases(text) {
   return aliases;
 }
 
-export function mountMigration({ api, esc, apply, existing, catalog, refreshCatalog, builderTarget, builderMode }) {
+export function mountMigration({ api, esc, apply, existing, existingMigration, catalog, refreshCatalog, builderTarget, builderMode }) {
   const dialog = $('migration');
   const notice = $('migrationNotice');
   const picker = $('migrationFiles');
@@ -127,6 +127,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
         !item.steps && !item.sourceMap && !item.expected && !item.uftWindow) return false;
     return withheld(item);
   }
+  const prior = () => startNew ? undefined : existingMigration?.();
   function base() {
     const app = currentApp();
     if (app?.kind === 'missing') throw Error(tools.missingTargetIssue);
@@ -231,7 +232,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     let summary = batch.length + ' selected';
     let invalid = false;
     try {
-      const text = tools.batchText(base(), batch);
+      const text = tools.batchText(base(), batch, prior());
       summary += ' · ' + text.split('\n').filter((s) => s.trim()).length + '/16 scenarios';
     } catch (error) {
       summary += ' · ' + error.message;
@@ -242,14 +243,14 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     $('applyBatch').disabled = busy || invalid || !batch.length;
     let plans;
     try {
-      plans = tools.batchPlans(base(), cases);
+      plans = tools.batchPlans(base(), cases, prior());
     } catch (error) {
       $('planBatches').disabled = $('saveManifest').disabled = true;
       $('planSummary').textContent = error.message;
       return;
     }
     $('planBatches').disabled = busy || !plans.length;
-    $('saveManifest').disabled = busy || !plans.length;
+    $('saveManifest').disabled = busy || (!plans.length && !cases.some(item => item.staged));
     $('planSummary').textContent = plans.length
       ? plans.length + ' reviewable campaign plan' + (plans.length === 1 ? '' : 's') + ' ready'
       : 'No ready cases to plan.';
@@ -266,7 +267,8 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
         <p>Workflow details hidden until reviewed controls can be verified.</p>`;
       return;
     }
-    const original = [
+    const mappedExit = item.sourceMap != null && /^as [\w.-]+: verified-exit /.test(item.script);
+    const original = mappedExit ? item.sourceMap + '\nExpected: ' + item.script : [
       item.prerequisites && 'Preconditions: ' + item.prerequisites,
       item.steps && 'Steps: ' + item.steps,
       item.expected && 'Expected: ' + item.expected,
@@ -281,7 +283,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       <button class="light" id="reviewCase">${item.staged ? 'Return to queue' : 'Confirm reviewed scenario'}</button>`;
     if (item.sourceMap != null) {
       $('caseEdit').readOnly = true;
-      if (!item.staged) $('reviewCase').remove();
+      if (!item.staged && !mappedExit) $('reviewCase').remove();
     }
     const edit = $('caseEdit');
     edit.oninput = () => {
@@ -298,7 +300,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       box.disabled = true;
       count();
     };
-    edit.value = item.draft ?? item.script;
+    edit.value = item.sourceMap != null ? item.script : item.draft ?? item.script;
     if (!$('reviewCase')) return;
     $('reviewCase').onclick = async () => {
       if (item.staged) {
@@ -309,13 +311,15 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
           notice.textContent = error.message;
           return;
         }
-      } else {
-        const issue = tools.problem(edit.value, currentApp());
+      }
+      else {
+        const scenario = item.sourceMap != null ? item.script : edit.value;
+        const issue = tools.problem(scenario, currentApp());
         if (issue) {
           $('caseIssue').textContent = issue;
           return;
         }
-        item.script = edit.value.trim();
+        if (item.sourceMap == null) item.script = scenario.trim();
         delete item.draft;
         item.reviewed = true;
       }
@@ -370,6 +374,9 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     event.target.value = '';
     if (!files.length) return;
     const csv = folder && $('uftData').files[0];
+    const exitReview = folder && { app: currentApp(), profile: $('exitProfile').value.trim(),
+      label: $('exitLabel').value, id: $('exitId').value.trim(), confirmed: $('exitConfirm').checked };
+    if (folder) $('exitConfirm').checked = false;
     const bindings = folder ? $('uftBindings').value : '';
     const review = folder && $('uftReviewControls').checked ? controlReviewer() : undefined;
     if (folder) $('uftReviewControls').checked = false;
@@ -398,7 +405,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
               throw Error('Windows target changed. Select the folder again.');
           }
           const result = folder
-            ? await (await import('./uft.js')).readUft(files, csv, parseAliases(aliases), bindings, review, discovery)
+            ? await (await import('./uft.js')).readUft(files, csv, parseAliases(aliases), bindings, review, discovery, exitReview)
             : /\.json$/i.test(file.name)
             ? { cases: await tools.restoreQueue(file, confirmUnsignedWorkflow), warnings: [] }
             : await tools.readCases(file);
@@ -437,7 +444,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     for (const item of filtered()) {
       if (item.status !== 'Ready' || item.draft != null) continue;
       try {
-        tools.batchText(base(), [...batch, item]);
+        tools.batchText(base(), [...batch, item], prior());
       } catch {
         break;
       }
@@ -497,7 +504,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   }
   $('planBatches').onclick = async () => {
     if (await readinessChanged()) return;
-    const plans = tools.batchPlans(base(), cases);
+    const plans = tools.batchPlans(base(), cases, prior());
     if (!plans.length) return;
     for (const item of cases) item.selected = false;
     search.value = filter.value = '';
@@ -509,7 +516,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   };
   $('saveManifest').onclick = async () => {
     if (await readinessChanged()) return;
-    const data = JSON.stringify(tools.planManifest(base(), cases), null, 2);
+    const data = JSON.stringify(tools.planManifest(base(), cases, prior()), null, 2);
     const link = document.createElement('a');
     link.download = 'qa-migration-manifest.json';
     link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
@@ -523,7 +530,9 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       const before = revision;
       const commit = await tools.prepareStaging(cases, batch, true);
       if (revision !== before || !dialog.open || busy) return;
-      apply(tools.batchText(base(), batch), startNew, currentApp());
+      const { text, migration } = tools.migrationBatch(base(), batch, prior());
+      if (migration.length) apply(text, startNew, currentApp(), migration);
+      else apply(text, startNew, currentApp());
       commit();
       dialog.close();
     } catch (error) {
@@ -558,6 +567,8 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   };
   $('clearMigration').onclick = () => {
     if (!confirm('Remove all cases from this queue? Existing campaign drafts will stay unchanged.')) return;
+    $('exitConfirm').checked = false;
+    for (const field of ['exitProfile','exitLabel','exitId']) $(field).value = '';
     $('uftData').value = '';
     $('uftReviewControls').checked = false;
     $('uftBindings').value = '';

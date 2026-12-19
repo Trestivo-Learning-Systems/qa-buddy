@@ -1,3 +1,4 @@
+import { hasExitContext } from '../runner/step-syntax.mjs';
 import { randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 import { requireValid as check } from './http.mjs';
@@ -151,7 +152,7 @@ async function knowledge(target, documents) {
   const journal = (await db.query('SELECT journal FROM learning_journals WHERE target=$1', [target])).rows[0]
     ?.journal;
   const approved = journal?.versions.find((v) => v.id === journal.approved?.version);
-  if (approved)
+  if (approved && !hasExitContext(approved.approvedScript))
     for (const line of approved.approvedScript.split('\n'))
       items.push({
         source: 'Approved knowledge',

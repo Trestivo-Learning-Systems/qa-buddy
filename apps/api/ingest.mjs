@@ -92,7 +92,7 @@ async function saveRun({ runId, project, startedAt, durationMs, source, rows, me
         project,
         startedAt,
         totalDuration,
-        failed ? 'failed' : passed ? 'passed' : 'incomplete',
+        failed ? 'failed' : passed && !metadata.interrupted ? 'passed' : 'incomplete',
         rows.length,
         passed,
         failed,
@@ -226,7 +226,7 @@ export function ingestPlaywrightJson(report) {
 }
 
 // Normalized payload posted by the JCA QA Buddy reporter (packages/reporter).
-export function ingestNormalized(payload) {
+export function ingestNormalized(payload, { interrupted = false } = {}) {
   const rows = (payload.tests ?? []).map((t) => {
     const attempts = (t.attempts ?? []).map((a) => ({
       status: a.status ?? 'failed',
@@ -250,7 +250,8 @@ export function ingestNormalized(payload) {
       durationMs: attempts.reduce((sum, a) => sum + a.durationMs, 0),
       retries: Math.max(0, attempts.length - 1),
       steps: Array.isArray(t.steps)
-        ? t.steps.map(({ step, status, durationMs, healed, decision, replacement }) => ({
+        ? t.steps.map(({ step, status, durationMs, healed, decision, replacement, exitAssertionRan }) => ({
+            ...(typeof exitAssertionRan === 'boolean' ? { exitAssertionRan } : {}),
             ...(decision && typeof decision.choice === 'string' && typeof decision.policy === 'string'
               ? { decision: { choice: decision.choice.slice(0, 250), policy: decision.policy.slice(0, 30) } }
               : {}),
@@ -280,7 +281,7 @@ export function ingestNormalized(payload) {
     startedAt: payload.startedAt ?? new Date().toISOString(),
     durationMs: payload.durationMs ?? 0,
     source: 'pack-reporter',
-    metadata: metadataFor(payload.metadata ?? payload),
+    metadata: { ...metadataFor(payload.metadata ?? payload), ...(interrupted ? { interrupted: true } : {}) },
     rows,
   });
 }

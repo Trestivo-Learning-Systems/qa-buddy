@@ -1,3 +1,4 @@
+import { exitMigration, hasExitStep } from '../runner/step-syntax.mjs';
 import {videoPolicy} from './video-policy.mjs';
 import { previewWindowsMap } from './intelligence.mjs';
 import { visionDestination,visionRouteLabel } from './screen-advice.mjs';
@@ -6,15 +7,16 @@ import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
 import { requireValid, send } from './http.mjs';
 import { randomUUID } from 'node:crypto';
-import { claimCampaign } from './campaign-claim.mjs';
+import { claimCampaign, deliveryResultIndex } from './campaign-claim.mjs';
 import { db, transaction } from './db.mjs';
-import { ingest } from './ingest.mjs';
+import { ingestNormalized } from './ingest.mjs';
 import { boards } from './ado.mjs';
 import { profileAction, restoreProfiles } from './profiles.mjs';
 import { authChallenge, promptText } from './mfa.mjs';
 import { demo, factors, apps, pending, decisions, runnerKey, supervise, record, isRecording } from './sessions.mjs';
-import { verifyTabPlan, executePlan, learn, validatePlan, providers, settings, targets } from './planner.mjs';
+import { validateExitRegistration, verifyTabPlan, executePlan, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 import {
+  activeExceptions,
   evaluateRelease,
   planFingerprint,
   recordException,
@@ -22,7 +24,7 @@ import {
   validateDeployment,
 } from './release.mjs';
 import { verifyKnowledge } from './knowledge.mjs';
-import { fixturePolicy, fixtureReady, withFixture } from './fixtures.mjs';
+import { fixturePolicy, fixtureReady, withCampaignFixture } from './fixtures.mjs';
 
 const env = process.env;
 const ado = boards(env);
@@ -84,7 +86,7 @@ async function report(item, result) {
   const body =
     `${item.target}\nCampaign ${item.id} / ${result.runId}\n` +
     `Round ${result.round} · ${result.passed} passed · ${result.failed} failed · ${result.skipped} skipped\n` +
-    (result.round > 1 ? `Previous round had ${item.results.at(-2)?.failed} failures.\n` : '') +
+    (result.round > 1 ? `Previous round had ${item.results.findLast(entry => entry.round === result.round - 1)?.failed} failures.\n` : '') +
     (result.release?.provenance?.build
       ? `Build ${result.release.provenance.build} · ${result.release.provenance.environment} · ${result.release.provenance.commit || 'no commit recorded'}\n`
       : '') +
@@ -178,6 +180,7 @@ function deliveryEntry(item, result) {
 
 async function deliver(item, result) {
   const entry = deliveryEntry(item, result);
+  entry.runId = result.runId;
   entry.attempts++;
   entry.attemptedAt = new Date().toISOString();
   entry.status = 'pending';
@@ -198,20 +201,45 @@ async function deliver(item, result) {
   }
 }
 
+// Only the executing worker may stop a protected launch. Keep the runner
+// reserved until the normal evidence and cleanup paths have finished.
+const activeExits = new Map();
+
+async function executeRound(item, plan, healing, signal) {
+  return executePlan({ ...plan, healing, memory: interventionLog(item) }, item.exitProgress, signal);
+}
+
 async function run(item) {
   const startedAt = new Date().toISOString();
+  // A managed fixture can take time to provision.  Register the stop handle
+  // before setup begins so cancellation is accepted throughout setup, execution
+  // and cleanup.  The signal is checked immediately before runner dispatch.
+  const controller = hasExitStep(item.script) ? new AbortController() : undefined;
+  if (controller) activeExits.set(item.id, { round: item.round, controller });
   try {
     const healing = item.autoHeal ? healingStore(item.release.planId) : undefined;
-    const { tests, scenarios } = await withFixture(
+    const carried = item.exitProgress?.completed.length ?? 0;
+    const { tests, scenarios, interruption: planInterruption, progress } = await withCampaignFixture(
       item,
-      (plan) => executePlan({ ...plan, healing, memory: interventionLog(item) }),
+      (plan) => {
+        controller?.signal.throwIfAborted();
+        return executeRound(item, plan, healing, controller?.signal);
+      },
       send,
       save,
     );
-    const counts = await ingest({
+    let interruption = planInterruption;
+    if (interruption?.authRequired) {
+      // The final test records the failed launch. It needs fresh consent on resume.
+      item.exitProgress = progress;
+    } else delete item.exitProgress;
+    // Declining the first pending row after resume produced no new execution.
+    if (interruption && tests.length === carried) throw interruption;
+    const counts = await ingestNormalized({
       project: item.name,
       startedAt,
-      tests,
+      // History records executions. The round summary below includes prior approvals.
+      tests: tests.slice(carried),
       durationMs: Date.now() - Date.parse(startedAt),
       metadata: {
         environment: item.release?.environment ?? null,
@@ -220,9 +248,11 @@ async function run(item) {
         planId: item.release?.planId ?? null,
         planVersion: item.release?.planVersion ?? null,
       },
-    });
+    }, { interrupted: Boolean(interruption) });
     const result = {
       ...counts,
+      ...(interruption ? { interrupted: true } : {}),
+      ...(carried ? { carried, passed: counts.passed + carried, total: counts.total + carried } : {}),
       ...(item.fixtureReceipt ? { fixtureReceipt: { ...item.fixtureReceipt } } : {}),
       startedAt,
       round: item.round,
@@ -239,20 +269,36 @@ async function run(item) {
       verified: false,
       gates: { maxFailures: 0, requireVerifiedBuild: true, maxDurationMs: null },
     };
-    result.release = evaluateRelease(item, tests, scenarios);
+    try {
+      await logEvent(item.target, 'completed', {
+        campaign: item.id,
+        round: item.round,
+        run: counts.runId,
+        passed: counts.passed,
+        failed: counts.failed,
+      });
+    } catch (cause) {
+      if (!scenarios[0]?.steps[0]?.startsWith('verified-exit ')) throw cause;
+      const warning = 'Could not log campaign completion.';
+      if (interruption) interruption.message += ' ' + warning;
+      else interruption = Error(warning);
+      result.interrupted = true;
+      // Ingestion precedes completion logging so completed rows remain
+      // available after an observability outage.  Reconcile its status before
+      // surfacing the interruption, otherwise the stored run falsely appears
+      // passed while this campaign is blocked for review.
+      await db.query(
+        "UPDATE runs SET status='incomplete', metadata=metadata || '{\"interrupted\":true}'::jsonb WHERE id=$1 AND status='passed'",
+        [counts.runId],
+      );
+    }
+    result.release = evaluateRelease(item, tests, scenarios, interruption, result.runId);
     result.release.provenance = item.release.deployment || {
       environment: item.release.environment,
       build: item.release.build,
       commit: item.release.commit,
       verified: item.release.verified,
     };
-    await logEvent(item.target, 'completed', {
-      campaign: item.id,
-      round: item.round,
-      run: counts.runId,
-      passed: counts.passed,
-      failed: counts.failed,
-    });
     if (result.healed.length && !counts.failed && !counts.skipped && tests.length === 1) {
       try {
         const { proposeRecovery } = await import('./project-learning.mjs');
@@ -262,6 +308,8 @@ async function run(item) {
       }
     }
     item.results.push(result);
+    // Persist partial coverage before entering the authentication or stop gate.
+    if (interruption) throw interruption;
     item.status = 'reporting';
     await save(item);
     if (counts.failed && item.deliveries?.some((entry) => entry.status !== 'sent') && !item.issue) {
@@ -334,9 +382,16 @@ async function run(item) {
     item.error = error.message;
     if (error.authRequired) {
       gateRound(item);
-      await logEvent(item.target, 'auth', { campaign: item.id, round: item.round });
+      try {
+        await logEvent(item.target, 'auth', { campaign: item.id, round: item.round });
+      } catch (cause) {
+        if (!item.exitProgress) throw cause;
+        item.error += ' Could not log the authentication pause.';
+      }
     }
     await save(item);
+  } finally {
+    if (controller) activeExits.delete(item.id);
   }
 }
 
@@ -462,7 +517,7 @@ export async function campaigns(method, path, input, authorization, actor) {
   if (method === 'POST' && path === '/api/learn/validate') {
     await verifyTabPlan(input.target, input.script, input.mode);
     return {
-      count: validatePlan(input.script, input.mode, input.target, input.profiles).filter(
+      count: validatePlan(input.script, input.mode, input.target, input.profiles, input.execution).filter(
         (s) => input.mode !== 'standard' || !s.edge,
       ).length,
     };
@@ -473,6 +528,12 @@ export async function campaigns(method, path, input, authorization, actor) {
   if (method === 'POST' && match?.[2] === 'verify') return verifyRound(match[1], input);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
   requireValid(method === 'POST' && (match?.[2] || path === '/api/campaigns'), 'Unknown route', 404);
+  if (match?.[2] === 'stop' && activeExits.has(match[1])) {
+    const { round, controller } = activeExits.get(match[1]);
+    requireValid(input.round === round, 'This round is no longer active.', 409);
+    controller.abort(Object.assign(Error('Operator stopped the exit check.'), { stopped: true }));
+    return read(match[1]);
+  }
   if (match?.[2] === 'ready')
     requireValid(
       env.PACK_CALLBACK_TOKEN && authorization === `Bearer ${env.PACK_CALLBACK_TOKEN}`,
@@ -498,7 +559,7 @@ export async function campaigns(method, path, input, authorization, actor) {
         const exception = recordException(item, input);
         const latest = item.results?.at(-1);
         if (latest?.release) {
-          latest.release.exceptions = item.release.exceptions.filter((entry) => entry.round === latest.round);
+          latest.release.exceptions = activeExceptions(item, latest.runId);
           latest.release.state = latest.release.underlying === 'ready' ? 'ready' : 'exception';
         }
         await save(item, client);
@@ -520,19 +581,19 @@ export async function campaigns(method, path, input, authorization, actor) {
           'Confirm the tracker issue is absent before retrying a failed creation.',
           409,
         );
-        const result = item.results?.find((entry) => entry.round === delivery.round);
-        requireValid(result, 'The failed delivery has no saved result.', 409);
+        const resultIndex = deliveryResultIndex(item.results, delivery);
         const previousStatus = item.status;
         item.status = 'reporting';
         await save(item, client);
-        return { ...item, reconcile: { round: delivery.round, previousStatus } };
+        return { ...item, reconcile: { resultIndex, previousStatus } };
       }
       if (match[2] === 'stop') {
         item.status = 'stopped';
         await save(item, client);
         return item;
       }
-      validatePlan(item.script, item.mode, item.target, item.profiles);
+      if (match[2] === 'resume') validateExitRegistration(item.target, item.exitProgress);
+      validatePlan(item.script, item.mode, item.target, item.profiles, item.execution);
       if (match[2] === 'ready' || (match[2] === 'retest' && item.release?.verified)) {
         const receipt = validateDeployment(input, item.release);
         if (receipt.verified) {
@@ -555,20 +616,24 @@ export async function campaigns(method, path, input, authorization, actor) {
       );
       requireValid(Number.isInteger(limit) && limit >= 1 && limit <= 10, 'Choose 1–10 rounds.');
       requireValid(!repair || (repairReady && limit > 1), 'Configure repair and allow retests.');
+      const migration = exitMigration(script, input.migration);
+      requireValid(migration !== null, 'Migration evidence must match the reviewed scenarios.');
       const campaignSettings = settings(input);
       const release = releaseSettings(input);
       if (input.library) {
-        release.planId = await replayId(client, input.library, campaignSettings, script);
+        release.planId = await replayId(client, input.library, campaignSettings, script, migration);
         release.planVersion = null;
       }
       const fixture = fixturePolicy({ ...input, profiles: campaignSettings.profiles });
       const knowledge = await verifyKnowledge({
         target: campaignSettings.target,
         knowledge: input.knowledge,
+        migration,
         plan: script,
       });
       item = {
         ...campaignSettings,
+        ...(migration ? { migration } : {}),
         video:videoPolicy(input.video,campaignSettings.profiles),
         adaptive: input.adaptive === true,
         askAgain: input.askAgain === true,
@@ -625,7 +690,7 @@ export async function campaigns(method, path, input, authorization, actor) {
   if (match?.[2] === 'reconcile') {
     const reconciliation = claimed.reconcile;
     delete claimed.reconcile;
-    const result = claimed.results.find((entry) => entry.round === reconciliation.round);
+    const result = claimed.results[reconciliation.resultIndex];
     try {
       result.delivery = await deliver(claimed, result);
     } catch (error) {

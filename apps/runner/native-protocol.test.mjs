@@ -406,3 +406,20 @@ test('state operations need a fresh inspection and positive confirmation', async
     await assert.rejects(agent.call(request), /Incomplete Windows response/);
   }
 });
+
+test('a reviewed graceful close can outlast the default native call timeout', async t => {
+  const agent = helper(t, `
+    setTimeout(() => send({...message, cleanup:'active', candidates:1, matched:true,
+      windowToken:'5', pending:false, backend:'uia2'}), 300);
+  `, { kind: 'windows', backend: 'uia2', timeout: 100 });
+  const result = await agent.call({ op: 'requestExit', expected: '5', timeoutMs: 3000 }, 3000);
+  assert.equal(result.windowToken, '5');
+});
+
+test('exit receipts never accept cleanup, ambiguous ownership or missing observations', async t => {
+  for (const extra of ["cleanup:'closed'", 'candidates:2', 'matched:null', 'windowToken:null', 'pending:true']) {
+    const agent = helper(t, `send({...message, cleanup:'active', candidates:1, matched:true,
+      windowToken:'5', pending:false, backend:'uia2', ${extra}});`);
+    await assert.rejects(agent.call({ op: 'observeExit', expected: '5' }), /Incomplete Windows response/);
+  }
+});

@@ -1,5 +1,13 @@
 import { requireValid } from './http.mjs';
 
+export function deliveryResultIndex(results, delivery) {
+  // Older receipts only recorded the round. Its last result followed any sign-in pauses.
+  const index = results?.findLastIndex((entry) => entry.round === delivery.round &&
+    (delivery.runId == null || entry.runId === delivery.runId));
+  requireValid(index >= 0, 'The failed delivery has no saved result.', 409);
+  return index;
+}
+
 function checkRound(item, action, round) {
   requireValid(
     round === item.round &&

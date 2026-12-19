@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertion, requirementLines, validStep } from './step-syntax.mjs';
+import { assertion, hasExitContext, hasExitRequirement, requirementLines, validStep } from './step-syntax.mjs';
+
+test('detect reviewed requirements before target conversion without matching ordinary labels', () => {
+  const mapping = 'as reader: verified-exit lab @id:Panel within 3s row 2';
+  assert.equal(hasExitContext(JSON.stringify({ scenario: mapping })), true);
+  assert.equal(hasExitContext('Review of verified-exit lab @id:Panel within 3s row 2.'), true);
+  assert.equal(hasExitContext('see verified-exit guide | absent verified-exit label'), false);
+  for (const line of [mapping, '- ' + mapping, 'see Ready\r\n  2. ' + mapping, 'see Ready | verified-exit lab']) {
+    assert.equal(hasExitRequirement(line), true);
+  }
+  assert.equal(hasExitRequirement('see verified-exit guide | absent verified-exit label'), false);
+});
 
 test('Windows and migration validation require complete scoped selectors', () => {
   for (const app of [undefined, { kind: 'windows' }]) {
