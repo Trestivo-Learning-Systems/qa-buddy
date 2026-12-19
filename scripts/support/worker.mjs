@@ -2,7 +2,7 @@
 // deliberately a reviewer, not a remote-code execution channel.
 import { createHash } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -348,18 +348,44 @@ export async function processOne(env = process.env, fetcher = request, services)
   const prior = await readFile(receipt, 'utf8').catch((error) => {
     if (error.code !== 'ENOENT') throw error;
   });
+  const resolveClaim = async ({ status, release }) => {
+    await fetcher(origin, '/resolve', token, {
+      id: claimed.id,
+      lease: claimed.lease,
+      status,
+      ...(release ? { release } : {}),
+    });
+    // Distinguish the durable decision from the relay's acknowledgement.
+    // An acknowledgement does not imply the device has polled yet.
+    const path = join(inbox, claimed.id + '.delivery.json');
+    const ack = { id: claimed.id, status, version: release?.version, acceptedAt: new Date().toISOString() };
+    await writeFile(path + '.tmp', JSON.stringify(ack) + '\n', { mode: 0o600 });
+    await rename(path + '.tmp', path);
+  };
+  const persist = async (decision) => {
+    await writeFile(receipt + '.tmp', JSON.stringify(decision), { mode: 0o600 });
+    await rename(receipt + '.tmp', receipt);
+  };
   if (prior) {
     const { status, release } = JSON.parse(prior);
-    await fetcher(origin, '/resolve', token, { id: claimed.id, lease: claimed.lease, status, release });
+    await resolveClaim({ status, release });
     return { claimed: true, id: claimed.id, status, recovered: true };
   }
   if (env.QA_BUDDY_SUPPORT_CODEX === '1') {
     const { reviewIssue } = await import('./codex-review.mjs');
     const result = await reviewIssue({ report: claimed, inbox, env }, services);
-    if (result.deferred) return { claimed: true, id: claimed.id, deferred: true };
-    await writeFile(receipt, JSON.stringify(result), { mode: 0o600 });
+    if (result.deferred)
+      return {
+        claimed: true,
+        id: claimed.id,
+        deferred: true,
+        ...(Number.isInteger(result.attempts)
+          ? { attempts: result.attempts, attention: result.attempts >= 10, reason: result.reason }
+          : { reason: 'Matching review active.' }),
+      };
+    await persist(result);
     const { status, release } = result;
-    await fetcher(origin, '/resolve', token, { id: claimed.id, lease: claimed.lease, status, release });
+    await resolveClaim({ status, release });
     return { claimed: true, id: claimed.id, status };
   }
   let review = safeReview(claimed);
@@ -403,21 +429,14 @@ export async function processOne(env = process.env, fetcher = request, services)
       }
     }
   }
-  await writeFile(receipt, JSON.stringify({ status: review.status, reason: review.reason, release }), {
-    mode: 0o600,
-  });
-  await fetcher(origin, '/resolve', token, {
-    id: claimed.id,
-    lease: claimed.lease,
-    status: review.status,
-    ...(release ? { release } : {}),
-  });
+  await persist({ status: review.status, reason: review.reason, release });
+  await resolveClaim({ status: review.status, release });
   return { claimed: true, id: claimed.id, saved, proposal: !!proposal, ...review };
 }
 
 export async function main(env = process.env) {
   const result = await processOne(env);
-  console.log(JSON.stringify(result));
+  console.log(JSON.stringify({ time: new Date().toISOString(), ...result }));
   return result;
 }
 

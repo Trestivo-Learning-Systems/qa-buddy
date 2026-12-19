@@ -66,12 +66,23 @@ export function failedTests(error) {
   return [...paths];
 }
 
+// The gate only uses /trusted/node_modules. A new QA Buddy build number
+// must not create a new Chromium image when every dependency is unchanged.
+// The actual candidate still has its original manifests and build number.
+export function dependencyManifest(source) {
+  const manifest = JSON.parse(source);
+  manifest.version = '0.0.0';
+  if (manifest.packages?.['']) manifest.packages[''].version = '0.0.0';
+  return JSON.stringify(manifest);
+}
+
 async function makeImage({ cwd, base, temp, deadline, run = command }) {
   const hash = createHash('sha256');
   for (const name of ['package.json', 'package-lock.json']) {
     const { stdout } = await command('git', ['show', base + ':' + name], { cwd, encoding: 'buffer' });
-    await writeFile(join(temp, name), stdout, { mode: 0o600 });
-    hash.update(stdout);
+    const dependencies = dependencyManifest(stdout);
+    await writeFile(join(temp, name), dependencies, { mode: 0o600 });
+    hash.update(dependencies);
   }
   const dockerfile = `FROM node:22.23.2-bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*\nCOPY package.json package-lock.json /trusted/\nRUN cd /trusted && npm ci --ignore-scripts && npx playwright install --with-deps chromium && mkdir -p /ms-playwright && cp -a /root/.cache/ms-playwright/. /ms-playwright/ && chown -R node:node /trusted /ms-playwright\nUSER node\nWORKDIR /work\n`;
   const image = imagePrefix + ':' + hash.update(dockerfile).digest('hex').slice(0, 20);

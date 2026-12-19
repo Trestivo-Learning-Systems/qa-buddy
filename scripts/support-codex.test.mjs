@@ -37,6 +37,7 @@ async function fixture(t) {
       return { decision: review ? 'approved' : 'candidate' };
     },
     check: async () => files,
+    save: async () => {},
     verify: async () => {
       calls.push('test');
       return { ok: true, files };
@@ -142,6 +143,7 @@ test('review continues past three attempts and publishes once after approval', a
         ? { decision: 'approved' }
         : { decision: 'needs-review', summary: 'Finding ' + authors };
     if (authors) assert.equal(feedback.reviewFindings, 'Finding ' + authors);
+    if (authors > 1) assert.equal(feedback.recentFindings.at(-1).reviewFindings, 'Finding ' + (authors - 1));
     authors++;
     return { decision: 'candidate' };
   };
@@ -150,58 +152,92 @@ test('review continues past three attempts and publishes once after approval', a
   assert.deepEqual(calls, [...Array(6).fill('test'), 'publish', 'ready']);
 });
 
-test('a new lease resumes additions and edits without an early resolution or duplicate publish', async (t) => {
-  const { run, services, calls, inbox, report } = await fixture(t);
-  const git = (cwd, ...args) =>
-    execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
-        GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-      },
-    }).trim();
-  let last,
-    late = false;
-  services.now = () => Date.now() + (late ? 26 * 60000 : 0);
-  services.clone = async (root, cwd) => {
-    git(root, 'init', '-q', '-b', 'main', cwd);
-    await writeFile(join(cwd, 'file.js'), 'before\n');
-    git(cwd, 'add', 'file.js');
-    git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base');
-    return git(cwd, 'rev-parse', 'HEAD');
-  };
-  delete services.check;
-  services.verify = async () => ({ ok: true, files: ['file.js', 'file.test.mjs'] });
-  services.session = async ({ review, feedback, cwd }) => {
-    if (review) {
-      if (cwd !== last) return { decision: 'approved' };
-      late = true;
-      return { decision: 'needs-review', summary: 'Check missing branch' };
-    }
-    if (!last) {
-      last = cwd;
-      await writeFile(join(cwd, 'file.js'), 'edit\n');
-      await writeFile(join(cwd, 'file.test.mjs'), 'test\n');
-    } else {
-      assert.notEqual(cwd, last);
-      assert.equal(feedback.reviewFindings, 'Check missing branch');
-      assert.equal(await readFile(join(cwd, 'file.js'), 'utf8'), 'edit\n');
-      assert.equal(await readFile(join(cwd, 'file.test.mjs'), 'utf8'), 'test\n');
-    }
-    return { decision: 'candidate' };
-  };
-  assert.equal((await run()).deferred, true);
-  const saved = join(inbox, report.id + '.pending.json');
-  assert.equal((await stat(saved)).mode & 0o777, 0o600);
-  assert.deepEqual(calls, []);
-  late = false;
-  report.lease = randomUUID();
-  assert.equal((await run()).status, 'ready');
-  assert.deepEqual(calls, ['publish', 'ready']);
-  await assert.rejects(stat(saved), { code: 'ENOENT' });
-});
+for (const scenario of ['same base', 'unrelated push', 'overlap', 'review timeout', 'correction timeout']) {
+  test(
+    'checkpoint recovery verifies a clean unstaged candidate before publishing once: ' + scenario,
+    async (t) => {
+      const { run, services, calls, inbox, report } = await fixture(t);
+      const git = (cwd, ...args) =>
+        execFileSync('git', args, {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+            GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+          },
+        }).trim();
+      let last,
+        late = false;
+      services.now = () => Date.now() + (late ? 26 * 60000 : 0);
+      services.clone = async (root, cwd) => {
+        git(root, 'init', '-q', '-b', 'main', cwd);
+        await writeFile(join(cwd, 'file.js'), 'before\n');
+        git(cwd, 'add', 'file.js');
+        git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base');
+        if (last && ['unrelated push', 'overlap'].includes(scenario)) {
+          const path = scenario === 'overlap' ? 'file.js' : 'other.js';
+          await writeFile(join(cwd, path), 'upstream\n');
+          git(cwd, 'add', path);
+          git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'upstream');
+        }
+        return git(cwd, 'rev-parse', 'HEAD');
+      };
+      delete services.check;
+      delete services.save;
+      let gates = 0;
+      services.verify = async ({ cwd }) => {
+        assert.equal(git(cwd, 'diff', '--cached', '--name-only'), '');
+        assert.equal(git(cwd, 'ls-files', '--others'), 'file.test.mjs');
+        gates++;
+        return { ok: true, files: ['file.js', 'file.test.mjs'] };
+      };
+      const interrupted = () => {
+        throw Object.assign(Error('timeout'), { retryReview: true });
+      };
+      services.session = async ({ review, feedback, cwd }) => {
+        if (review) {
+          if (cwd !== last) return { decision: 'approved' };
+          if (scenario === 'review timeout') interrupted();
+          late = scenario !== 'correction timeout';
+          return { decision: 'needs-review', summary: 'Check missing branch' };
+        }
+        if (!last) {
+          last = cwd;
+          await writeFile(join(cwd, 'file.js'), 'edit\n');
+          await writeFile(join(cwd, 'file.test.mjs'), 'test\n');
+        } else if (scenario === 'correction timeout' && cwd === last) {
+          await writeFile(join(cwd, 'file.js'), 'incomplete');
+          interrupted();
+        } else if (scenario === 'overlap') {
+          assert.equal(feedback, undefined);
+          assert.equal(await readFile(join(cwd, 'file.js'), 'utf8'), 'upstream\n');
+          await assert.rejects(stat(join(cwd, 'file.test.mjs')), { code: 'ENOENT' });
+          await writeFile(join(cwd, 'file.js'), 'new fix\n');
+          await writeFile(join(cwd, 'file.test.mjs'), 'new test\n');
+        } else {
+          assert.notEqual(cwd, last);
+          if (scenario === 'review timeout') assert.ok(feedback.interrupted);
+          else assert.equal(feedback.reviewFindings, 'Check missing branch');
+          if (scenario === 'unrelated push') assert.equal(feedback.baseChanged, true);
+          assert.equal(await readFile(join(cwd, 'file.js'), 'utf8'), 'edit\n');
+          assert.equal(await readFile(join(cwd, 'file.test.mjs'), 'utf8'), 'test\n');
+        }
+        return { decision: 'candidate' };
+      };
+      assert.equal((await run()).deferred, true);
+      const saved = join(inbox, report.id + '.pending.json');
+      assert.equal((await stat(saved)).mode & 0o777, 0o600);
+      assert.deepEqual(calls, []);
+      late = false;
+      report.lease = randomUUID();
+      assert.equal((await run()).status, 'ready');
+      assert.deepEqual(calls, ['publish', 'ready']);
+      assert.equal(gates, 2);
+      await assert.rejects(stat(saved), { code: 'ENOENT' });
+    },
+  );
+}
 test('Docker outages do not cause edits or publish an unverified candidate', async (t) => {
   const { run, services, calls } = await fixture(t);
   services.verify = async () => {

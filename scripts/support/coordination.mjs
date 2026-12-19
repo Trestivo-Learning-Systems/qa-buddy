@@ -1,7 +1,7 @@
 // Coordinates only reports that have the same opaque fingerprint. It deliberately
 // stores no issue title, description, capture, account, or model output.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -59,9 +59,13 @@ async function json(file) {
 
 async function atomicJson(file, value, exclusive = false) {
   const temp = file + '.' + process.pid + '.' + Math.random().toString(16).slice(2);
-  if (exclusive) return writeFile(file, JSON.stringify(value) + '\n', { mode: 0o600, flag: 'wx' });
   await writeFile(temp, JSON.stringify(value) + '\n', { mode: 0o600, flag: 'wx' });
-  await rename(temp, file);
+  try {
+    if (exclusive) await link(temp, file);
+    else await rename(temp, file);
+  } finally {
+    await unlink(temp).catch(() => {});
+  }
 }
 
 async function activeMarker(directory, key, now) {
@@ -102,6 +106,89 @@ export async function releaseIssue({ report, inbox }) {
   if (!marker || marker.fingerprint !== fingerprint(report)) return false;
   await unlink(file);
   return true;
+}
+
+// A staged result is deliberately local.  It is consumed by worker.mjs on the
+// next leased claim, so a manual operator never needs a relay lease or a
+// second credential to finish a checkpointed review.
+export async function stageManualResult({ report, inbox, result, now = Date.now }) {
+  const checked = validResult(result);
+  if (checked.status !== 'ready') throw Error('Only a verified ready result can be staged.');
+  const key = fingerprint(report);
+  const directory = resolve(inbox, '.coordination');
+  const time = Number(now());
+  if (!Number.isSafeInteger(time)) throw Error('Invalid coordination clock.');
+  if (!(await activeMarker(directory, key, time)))
+    throw Error('A current manual reservation is required to stage a result.');
+
+  const receipt = join(resolve(inbox), report.id + '.review.json');
+  const existingReceipt = await json(receipt);
+  if (existingReceipt) throw Error('A local review receipt already exists.');
+  const stateFile = join(directory, key + '.json');
+  const prior = await json(stateFile);
+  if (prior?.invalid) throw Error('The matching coordination record is invalid.');
+  if (prior?.fingerprint === key && Number.isSafeInteger(prior.startedAt))
+    throw Error('A matching QA review is already active.');
+
+  // Both files are private.  Establish the shared result first.  A competing
+  // result must fail before this exact report receives a ready receipt.
+  try {
+    await atomicJson(
+      stateFile,
+      { fingerprint: key, reportId: report.id, completedAt: time, ...checked },
+      true,
+    );
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const competing = await json(stateFile);
+    if (
+      !competing ||
+      competing.fingerprint !== key ||
+      competing.reportId !== report.id ||
+      competing.status !== checked.status ||
+      JSON.stringify(competing.release) !== JSON.stringify(checked.release)
+    )
+      throw Error('A conflicting coordination result already exists.');
+  }
+  // worker.mjs can use this receipt directly for the originally staged
+  // report.  Exclusive writes keep another manual process from replacing it.
+  await atomicJson(receipt, checked, true);
+  await releaseIssue({ report, inbox });
+  return { staged: true };
+}
+
+// Used after the legacy relay /complete endpoint accepted a human-reviewed
+// result.  It replaces only that report's held receipt and leaves any active
+// worker or a different completed result untouched.
+export async function reconcileManualResult({ report, inbox, result, now = Date.now }) {
+  const checked = validResult(result);
+  const key = fingerprint(report);
+  const directory = resolve(inbox, '.coordination');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const stateFile = join(directory, key + '.json');
+  const prior = await json(stateFile);
+  if (prior?.invalid) throw Error('The matching coordination record is invalid.');
+  if (prior?.fingerprint === key && Number.isSafeInteger(prior.startedAt))
+    throw Error('A matching QA review is already active.');
+  if (prior?.status === 'ready') throw Error('A verified result already exists.');
+  if (
+    prior?.fingerprint === key &&
+    ['ready', 'needs-review'].includes(prior.status) &&
+    prior.reportId !== report.id
+  )
+    throw Error('A conflicting completed result already exists.');
+  const receipt = join(resolve(inbox), report.id + '.review.json');
+  const old = await json(receipt);
+  if (old?.invalid || (old && old.status !== 'needs-review'))
+    throw Error('The local receipt cannot be reconciled.');
+  await atomicJson(receipt, checked);
+  await atomicJson(stateFile, {
+    fingerprint: key,
+    reportId: report.id,
+    completedAt: Number(now()),
+    ...checked,
+  });
+  return { reconciled: true };
 }
 
 /**
