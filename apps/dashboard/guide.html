@@ -215,6 +215,10 @@ npm run dev</pre>
       <p>Choose <strong>Workspace → Migrate QA cases</strong> or open the <strong>QA migration center</strong>
         under Documentation to append to an existing setup. Select up to 20 files at once and 1,000 cases
         per queue. Use synthetic data. Parsing stays in this browser.</p>
+      <p>For exact tab selection, choose a Windows UIA3 campaign target in the migration center.
+        Setup keeps that target. When appending, the current setup target applies to both existing
+        requirements and imported cases. Migration checks the remote runner again before planning,
+        exporting a manifest or adding a batch that includes tab checks.</p>
       <p>For CSV, TSV, DOCX tables and visible XLSX sheets, include Steps and Expected Result columns.
         ID, Title and Preconditions are optional. Use one case per row and separate steps with | or line breaks.
         For TXT, Markdown, Word paragraphs or searchable PDF, use one scenario per line or label each field.</p>
@@ -677,6 +681,7 @@ click-image save | ocr Saved</pre>
         Verify the checksum, extract the entire archive and follow README.txt. Start Runner.cmd launches the
         bundled agent in your interactive session. Keep the test desktop unlocked and use outbound HTTPS or an authenticated
         tunnel. If building from source instead, publish the agent and allow the test app directory. In the runner catalog set kind to windows. Start with UIA3. For older WinForms clients try <code>"backend":"uia2"</code> in the local app entry and restart the runner.</p>
+      <p>Use UIA3 for exact tab selection. UIA2 may omit required tab properties. Paired and manually configured remote runners must confirm UIA3 through their authenticated status check. Set <code>"backend":"uia3"</code>, restart the runner and reconnect. QA Buddy keeps the selected backend and requires the native tab header.</p>
       <p>Choose Knowledge, select the Windows target, confirm a disposable guest environment and inspect the opening window. Choose Record a path to capture transitions. In Desktop enable Learn this path, open a session, inspect controls and navigate using the listed actions. Finish &amp; review opens a preview. Check labels, IDs and partial coverage, then select Share reviewed map or Discard. Add your expected result before replay.</p>
       <p>Use the updated runner ZIP with the matching API and dashboard. Keep the new test window in front. A blocking dialog can open first. If several windows qualify, focus the intended window on the runner and select its active number. Stop discovery ends the opening attempt. After focus loss, unlock or reconnect and refresh controls. If cleanup is unverified, check the test instance before restarting.</p>
       <p>For Microsoft sign-in in the default browser, answer Yes in Start Runner.cmd, enter the exact visible identity label in the native app and pair the windows-sso profile. Follow README.txt to load the optional extension from signin/chromium in Edge or Chrome, or signin/firefox in Firefox. For External ID, enter your tenant’s CIAM authority up to the part before <code>/oauth2/</code>, such as <code>https://contoso.ciamlogin.com/contoso.onmicrosoft.com</code>. In a dedicated test browser, choose Arm next sign-in before each launch. Complete any password, MFA or consent yourself. Return focus to the launched native app so QA Buddy can verify the account twice.</p>

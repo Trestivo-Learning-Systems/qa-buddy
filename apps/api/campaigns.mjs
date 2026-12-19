@@ -6,13 +6,14 @@ import { healingStore } from './healing.mjs';
 import { replayId } from './library.mjs';
 import { requireValid, send } from './http.mjs';
 import { randomUUID } from 'node:crypto';
+import { claimCampaign } from './campaign-claim.mjs';
 import { db, transaction } from './db.mjs';
 import { ingest } from './ingest.mjs';
 import { boards } from './ado.mjs';
 import { profileAction, restoreProfiles } from './profiles.mjs';
 import { authChallenge, promptText } from './mfa.mjs';
 import { demo, factors, apps, pending, decisions, runnerKey, supervise, record, isRecording } from './sessions.mjs';
-import { execute, learn, validatePlan, providers, settings, targets } from './planner.mjs';
+import { verifyTabPlan, executePlan, learn, validatePlan, providers, settings, targets } from './planner.mjs';
 import {
   evaluateRelease,
   planFingerprint,
@@ -201,9 +202,9 @@ async function run(item) {
   const startedAt = new Date().toISOString();
   try {
     const healing = item.autoHeal ? healingStore(item.release.planId) : undefined;
-    const tests = await withFixture(
+    const { tests, scenarios } = await withFixture(
       item,
-      (plan) => execute({ ...plan, healing, memory: interventionLog(item) }),
+      (plan) => executePlan({ ...plan, healing, memory: interventionLog(item) }),
       send,
       save,
     );
@@ -238,11 +239,7 @@ async function run(item) {
       verified: false,
       gates: { maxFailures: 0, requireVerifiedBuild: true, maxDurationMs: null },
     };
-    result.release = evaluateRelease(
-      item,
-      tests,
-      validatePlan(item.script, item.mode, item.target, item.profiles),
-    );
+    result.release = evaluateRelease(item, tests, scenarios);
     result.release.provenance = item.release.deployment || {
       environment: item.release.environment,
       build: item.release.build,
@@ -462,29 +459,29 @@ export async function campaigns(method, path, input, authorization, actor) {
     return result;
   }
   if (method === 'POST' && path === '/api/learn') return learn(input);
-  if (method === 'POST' && path === '/api/learn/validate')
+  if (method === 'POST' && path === '/api/learn/validate') {
+    await verifyTabPlan(input.target, input.script, input.mode);
     return {
       count: validatePlan(input.script, input.mode, input.target, input.profiles).filter(
         (s) => input.mode !== 'standard' || !s.edge,
       ).length,
     };
+  }
   const match = path.match(
     /^\/api\/campaigns\/([a-f0-9-]+)(?:\/(ready|retest|stop|resume|verify|exception|reconcile))?$/,
   );
   if (method === 'POST' && match?.[2] === 'verify') return verifyRound(match[1], input);
   if (method === 'GET' && match && !match[2]) return read(match[1]);
   requireValid(method === 'POST' && (match?.[2] || path === '/api/campaigns'), 'Unknown route', 404);
-  const claimed = await transaction(async (client) => {
-    await client.query('SELECT pg_advisory_xact_lock(504175)');
-    let item;
+  if (match?.[2] === 'ready')
+    requireValid(
+      env.PACK_CALLBACK_TOKEN && authorization === `Bearer ${env.PACK_CALLBACK_TOKEN}`,
+      'Invalid callback token.',
+      401,
+    );
+  const dependencies = { transaction, read, verifyTabPlan, targets };
+  const claimed = await claimCampaign(dependencies, match?.[1], match?.[2], input, async (client, item) => {
     if (match) {
-      if (match[2] === 'ready')
-        requireValid(
-          env.PACK_CALLBACK_TOKEN && authorization === `Bearer ${env.PACK_CALLBACK_TOKEN}`,
-          'Invalid callback token.',
-          401,
-        );
-      item = await read(match[1], client);
       if (match[2] === 'exception') {
         requireValid(
           item.round === input.round &&
@@ -530,20 +527,11 @@ export async function campaigns(method, path, input, authorization, actor) {
         await save(item, client);
         return { ...item, reconcile: { round: delivery.round, previousStatus } };
       }
-      requireValid(
-        input.round === item.round &&
-          (item.status === 'auth_required'
-            ? ['resume', 'stop'].includes(match[2])
-            : item.status === 'waiting' && match[2] !== 'resume'),
-        'This round is no longer waiting.',
-        409,
-      );
       if (match[2] === 'stop') {
         item.status = 'stopped';
         await save(item, client);
         return item;
       }
-      requireValid(targets.includes(item.target), 'Target no longer configured.');
       validatePlan(item.script, item.mode, item.target, item.profiles);
       if (match[2] === 'ready' || (match[2] === 'retest' && item.release?.verified)) {
         const receipt = validateDeployment(input, item.release);

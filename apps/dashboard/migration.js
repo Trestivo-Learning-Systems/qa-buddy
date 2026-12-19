@@ -18,7 +18,7 @@ export function parseAliases(text) {
   return aliases;
 }
 
-export function mountMigration({ esc, apply, existing }) {
+export function mountMigration({ api, esc, apply, existing, catalog, refreshCatalog, builderTarget, builderMode }) {
   const dialog = $('migration');
   const notice = $('migrationNotice');
   const picker = $('migrationFiles');
@@ -31,13 +31,112 @@ export function mountMigration({ esc, apply, existing }) {
     tools,
     startNew,
     busy = false;
-  const base = () => (startNew ? '' : existing());
+  let revision = 0;
+  let checking = false;
+  let unavailable = false;
+  const target = $('migrationTarget');
+  let verified;
+  let request = 0;
+  const selectedApp = () => {
+    if (startNew && !target.value) return { kind: 'unselected' };
+    const id = startNew ? target.value : builderTarget?.();
+    if (!catalog) return undefined;
+    return catalog().find((app) => app.target === id) ?? { kind: 'missing' };
+  };
+  // The probe supersedes the catalog entry it started with. Later catalog
+  // observations can revoke that result, but cannot establish readiness.
+  function reconcileVerification(app, refreshed = false) {
+    if (!verified) return;
+    if (!app?.remote || app.kind !== 'windows' || app.target !== verified.target) {
+      verified = undefined;
+    } else if (refreshed || app !== verified.entry || app.backend !== verified.catalogBackend) {
+      if (app.backend !== verified.backend) verified = undefined;
+      else {
+        verified.entry = app;
+        verified.catalogBackend = app.backend;
+      }
+    }
+  }
+  const currentApp = () => {
+    const app = selectedApp();
+    const wasVerified = !!verified;
+    reconcileVerification(app);
+    if (app?.remote && app.kind === 'windows') {
+      if (wasVerified && !verified && startNew) populateTargets();
+      const backend = verified?.backend ?? (app.backend === 'uia2' ? 'uia2' : undefined);
+      return { ...app, backend };
+    }
+    if (unavailable && app?.kind === 'windows') return { ...app, remote: true, backend: undefined };
+    return app;
+  };
+  function base() {
+    const app = currentApp();
+    if (app?.kind === 'missing') throw Error(tools.missingTargetIssue);
+    const text = startNew ? '' : existing();
+    const issue = tools.existingTabIssue(text, app, builderMode?.());
+    if (issue) throw Error('Existing requirements: ' + issue);
+    return text;
+  }
+  target.onchange = async () => {
+    verified = undefined;
+    render();
+    const app = selectedApp();
+    if (app?.remote && app.kind === 'windows') {
+      await refresh();
+      populateTargets();
+      render();
+    } else request++;
+  };
   const selected = () => cases.filter((item) => item.selected);
   const title = (item) =>
     [item.id, item.title].filter(Boolean).join(' · ') || item.steps || item.expected || item.source;
 
+  async function refresh(checkBackend = true) {
+    const attempt = ++request;
+    if (checkBackend) verified = undefined;
+    try {
+      await refreshCatalog();
+      if (attempt !== request) return;
+      const app = selectedApp();
+      reconcileVerification(app, true);
+      if (checkBackend && app?.remote && app.kind === 'windows') {
+        const catalogBackend = app.backend;
+        const { backend } = await api('learn/backend', { target: app.target });
+        if (attempt !== request) return;
+        verified = { target: app.target, backend, entry: app, catalogBackend };
+        reconcileVerification(selectedApp());
+      }
+      unavailable = false;
+    } catch {
+      if (attempt !== request) return;
+      verified = undefined;
+      unavailable = true;
+      notice.textContent = 'Unable to verify the Windows backend. Reopen migration to retry.';
+    }
+  }
+
+  function populateTargets() {
+    $('migrationTargetLabel').hidden = !startNew || !catalog;
+    if (startNew && catalog) {
+      reconcileVerification(selectedApp());
+      const previous = target.value;
+      const apps = catalog();
+      const options = apps.map((app) => {
+        const backend = app.remote ? (verified?.target === app.target ? verified.backend : undefined) : app.backend;
+        const label = [app.label, app.runner, !unavailable && backend?.toUpperCase()].filter(Boolean).join(' · ');
+        return new Option(label, app.target);
+      });
+      target.replaceChildren(new Option('Choose during setup', ''), ...options);
+      if (apps.some((app) => app.target === previous)) target.value = previous;
+    }
+  }
+
   async function open(fresh) {
     startNew = fresh;
+    revision++;
+    if (unavailable) notice.textContent = '';
+    if (refreshCatalog) await refresh();
+    populateTargets();
     try {
       tools = await import('./migration-cases.js');
       render();
@@ -64,6 +163,7 @@ export function mountMigration({ esc, apply, existing }) {
   }
 
   function count() {
+    revision++;
     const batch = selected();
     let summary = batch.length + ' selected';
     let invalid = false;
@@ -123,7 +223,7 @@ export function mountMigration({ esc, apply, existing }) {
       row.querySelector('small').textContent = 'Review · ' + item.source;
       updateCounts();
       $('caseIssue').textContent =
-        tools.problem(edit.value) || 'Confirm your changes before adding this case.';
+        tools.problem(edit.value, currentApp()) || 'Confirm your changes before adding this case.';
       const box = row.parentElement.querySelector('input');
       box.checked = false;
       box.disabled = true;
@@ -134,7 +234,7 @@ export function mountMigration({ esc, apply, existing }) {
     $('reviewCase').onclick = () => {
       if (item.staged) item.staged = false;
       else {
-        const issue = tools.problem(edit.value);
+        const issue = tools.problem(edit.value, currentApp());
         if (issue) {
           $('caseIssue').textContent = issue;
           return;
@@ -154,7 +254,7 @@ export function mountMigration({ esc, apply, existing }) {
       .join(' · ');
   }
   function render() {
-    tools.classify(cases);
+    tools.classify(cases, currentApp());
     $('migrationReview').hidden = !cases.length;
     updateCounts();
     const visible = filtered();
@@ -254,7 +354,52 @@ export function mountMigration({ esc, apply, existing }) {
     render();
     list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
   };
-  $('planBatches').onclick = () => {
+  // Live runner evidence can change while the review dialog is open.
+  async function readinessChanged(items = cases) {
+    if (checking || busy) return true;
+    if (refreshCatalog && currentApp()?.kind === 'windows') {
+      const before = revision;
+      const id = currentApp().target;
+      const hasTabs = (!startNew && tools.hasTabCheck(existing(), builderMode?.())) ||
+        items.some((item) => item.status === 'Ready' && tools.hasTabCheck(item.script));
+      checking = true;
+      await refresh(hasTabs);
+      checking = false;
+      if (!dialog.open) return true;
+      if (revision !== before || busy) {
+        populateTargets();
+        render();
+        return true;
+      }
+      const removed = currentApp()?.target !== id;
+      populateTargets();
+      // A failed refresh revokes tab verification. Other checks can still
+      // use the cached target unless the target itself changed.
+      if (removed || (hasTabs && unavailable)) {
+        render();
+        if (removed) notice.textContent = 'Campaign target changed. Review the target before continuing.';
+        return true;
+      }
+    }
+    try {
+      base();
+    } catch (error) {
+      render();
+      notice.textContent = error.message;
+      return true;
+    }
+    const previous = new Map(cases.map((item) => [item, item.status]));
+    tools.classify(cases, currentApp());
+    const changed = (item) => item.status !== previous.get(item);
+    if (!cases.some(changed)) return false;
+    render();
+    // Only changes within the requested batch should interrupt an apply.
+    if (!items.some(changed)) return false;
+    notice.textContent = 'Case readiness changed. Review the updated cases before continuing.';
+    return true;
+  }
+  $('planBatches').onclick = async () => {
+    if (await readinessChanged()) return;
     const plans = tools.batchPlans(base(), cases);
     if (!plans.length) return;
     for (const item of cases) item.selected = false;
@@ -265,7 +410,8 @@ export function mountMigration({ esc, apply, existing }) {
       'Plan 1 of ' + plans.length + ' selected. Add it to campaign setup, then return and choose the next plan.';
     render();
   };
-  $('saveManifest').onclick = () => {
+  $('saveManifest').onclick = async () => {
+    if (await readinessChanged()) return;
     const data = JSON.stringify(tools.planManifest(base(), cases), null, 2);
     const link = document.createElement('a');
     link.download = 'qa-migration-manifest.json';
@@ -273,10 +419,11 @@ export function mountMigration({ esc, apply, existing }) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
-  $('applyBatch').onclick = () => {
+  $('applyBatch').onclick = async () => {
     try {
+      if (await readinessChanged(selected())) return;
       const batch = selected();
-      apply(tools.batchText(base(), batch), startNew);
+      apply(tools.batchText(base(), batch), startNew, currentApp());
       for (const item of batch) item.staged = true;
       dialog.close();
     } catch (error) {

@@ -211,6 +211,18 @@ sealed class DesktopAgent : IDisposable
     // Commands run serially. Only these fixed stage names may enter diagnostics.
     private enum FormsStage { Input, Owner, Tree, Target, Handle, Selection, ButtonNative, TabNative, Recheck, Pin }
     private FormsStage formsStage;
+    private string? missingTabProperty;
+
+    // Only fixed property labels may cross the protocol boundary.
+    private T TabProperty<T>(string property, Func<T> read)
+    {
+        try { return read(); }
+        catch (FlaUI.Core.Exceptions.PropertyNotSupportedException)
+        {
+            missingTabProperty = property;
+            throw;
+        }
+    }
 
     public Response Failure(string? op, Exception error)
     {
@@ -218,7 +230,10 @@ sealed class DesktopAgent : IDisposable
         if (op is "exactButtonText" or "exactTabSelection" or "scope.exactButtonText" or "scope.exactTabSelection")
         {
             if (error is FlaUI.Core.Exceptions.PropertyNotSupportedException)
-                reason = "A required automation property is unavailable.";
+                reason = formsStage == FormsStage.Selection && missingTabProperty != null
+                    ? $"{Backend} cannot verify tab property {missingTabProperty}." +
+                        (Backend == "uia2" ? " Start a new Windows session with UIA3." : "")
+                    : "A required automation property is unavailable.";
             else if (error is FlaUI.Core.Exceptions.ElementNotAvailableException ||
                 error.HResult == unchecked((int)0x80040201)) // UIA_E_ELEMENTNOTAVAILABLE
                 reason = "The control is no longer available. Take a fresh snapshot.";
@@ -770,6 +785,7 @@ sealed class DesktopAgent : IDisposable
 
     private Response FormsCheckpoint(Command command, bool scoped)
     {
+        missingTabProperty = null;
         formsStage = FormsStage.Input;
         if (command.Name == null || !scoped && !Regex.IsMatch(command.Name, @"\A@id:[\w.-]{1,80}\z") ||
             SensitiveIdentifier.IsMatch(command.Name) ||
@@ -803,15 +819,16 @@ sealed class DesktopAgent : IDisposable
                     throw new Refusal("Cannot verify tab ownership.");
                 if (child.Properties.ControlType.ValueOrDefault != ControlType.TabItem) continue;
                 count++;
-                VerifyReadable(child);
-                if (!child.Patterns.SelectionItem.IsSupported)
-                    throw new Refusal("Tab selection state is unavailable.");
-                if (!child.Patterns.SelectionItem.Pattern.IsSelected.Value) continue;
+                VerifyReadable(child, true);
+                if (!TabProperty("SelectionItem", () => child.Patterns.SelectionItem.IsSupported))
+                    throw new Refusal("Tab SelectionItem pattern is unavailable." +
+                        (Backend == "uia2" ? " Start a new Windows session with UIA3." : ""));
+                if (!IsSelected(child)) continue;
                 if (selected != null) throw new Refusal("Ambiguous tab selection.");
                 index = count - 1;
                 selected = child;
             }
-            if (selected == null || !selected.Patterns.SelectionItem.Pattern.IsSelected.Value)
+            if (selected == null || !IsSelected(selected))
                 throw new Refusal("Cannot verify the selected tab.");
             if (SensitiveIdentifier.IsMatch(selected.Properties.AutomationId.ValueOrDefault ?? ""))
                 throw new Refusal("Cannot inspect a sensitive tab.");
@@ -819,8 +836,8 @@ sealed class DesktopAgent : IDisposable
             formsStage = FormsStage.TabNative;
             var selectionMatches = App.TabCaption(owner, handle, index, count, command.Value);
             formsStage = FormsStage.Selection;
-            VerifyReadable(selected);
-            if (!selected.Patterns.SelectionItem.Pattern.IsSelected.Value)
+            VerifyReadable(selected, true);
+            if (!IsSelected(selected))
                 throw new Refusal("The selected tab changed.");
             return selectionMatches;
         }
@@ -838,11 +855,21 @@ sealed class DesktopAgent : IDisposable
         return new(true, Matched: matched, Selected: selectedGroup.Length > 1, WindowToken: owner.Cookie.ToString());
     }
 
-    private void VerifyReadable(AutomationElement element)
+    private bool IsSelected(AutomationElement item) =>
+        TabProperty("SelectionItem.IsSelected", () => item.Patterns.SelectionItem.Pattern.IsSelected.Value);
+
+    private void VerifyReadable(AutomationElement element) => VerifyReadable(element, false);
+
+    private void VerifyReadable(AutomationElement element, bool tabItem)
     {
-        if (element.Properties.ProcessId.ValueOrDefault != App.Pid || element.Properties.IsPassword.Value ||
-            element.Properties.IsOffscreen.Value || !element.Properties.IsEnabled.Value ||
-            element.BoundingRectangle.Width <= 0 || element.BoundingRectangle.Height <= 0)
+        T Read<T>(string property, Func<T> read) => tabItem ? TabProperty(property, read) : read();
+        if (element.Properties.ProcessId.ValueOrDefault != App.Pid ||
+            Read("IsPassword", () => element.Properties.IsPassword.Value) ||
+            Read("IsOffscreen", () => element.Properties.IsOffscreen.Value) ||
+            !Read("IsEnabled", () => element.Properties.IsEnabled.Value))
+            throw new Refusal("Cannot verify a readable control.");
+        var bounds = Read("BoundingRectangle", () => element.BoundingRectangle);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
             throw new Refusal("Cannot verify a readable control.");
     }
 

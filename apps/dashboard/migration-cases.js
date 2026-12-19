@@ -1,5 +1,4 @@
-import { delimitedRows, readText } from './documents.js';
-import { assertion, validStep } from '../runner/step-syntax.mjs';
+import { assertion, requirementLines, splitScenario, validStep, tabPlanIssue } from '../runner/step-syntax.mjs';
 
 const columns = {
   id: ['id', 'case id', 'test id', 'test case id', 'tc id', 'key'],
@@ -161,6 +160,7 @@ export async function readCases(file) {
     sections = await (ext === 'pdf' ? pdfSections(file) : officeSections(file, ext));
   } else if (['txt', 'md', 'markdown', 'csv', 'tsv'].includes(ext)) {
     if (file.size > 1024 * 1024) throw Error('Split text files into 1 MB parts.');
+    const { delimitedRows, readText } = await import('./documents.js');
     const text = await readText(file);
     sections = ['csv', 'tsv'].includes(ext)
       ? [{ rows: delimitedRows(text, ext === 'csv' ? ',' : '\t') }]
@@ -169,13 +169,20 @@ export async function readCases(file) {
   return parseSections(file.name, sections);
 }
 
-export function problem(script) {
+export const missingTargetIssue = 'Choose a configured campaign target before planning.';
+
+export function problem(script, app) {
+  if (app?.kind === 'missing') return missingTargetIssue;
   if (!script.trim() || /[\r\n]/.test(script)) return 'Use one scenario per line.';
   const parts = script.split('|').map((step) => step.trim());
   if (parts.length > 24) return 'Split this case into at most 24 steps.';
   if (parts.some((step) => !validStep(step) || /^(?:api |status |json |upload |outcome )/.test(step)))
     return 'Check step syntax, remove sensitive inputs and keep each step to 250 characters.';
   if (!assertion.test(parts.at(-1))) return 'End with an assertion such as see Welcome.';
+  const issue = tabPlanIssue(parts, app);
+  if (issue) return issue;
+  if (app && app.kind !== 'unselected' && parts.some((step) => !validStep(step, app)))
+    return 'The selected target does not support one or more steps. Review the steps or change targets.';
   return '';
 }
 
@@ -185,7 +192,7 @@ const scenarioKey = (script) =>
     .map((step) => step.trim())
     .join('|');
 
-export function classify(cases) {
+export function classify(cases, app) {
   const seen = new Map(),
     outcomes = new Map();
   for (const item of cases) {
@@ -194,8 +201,8 @@ export function classify(cases) {
   for (const item of cases) {
     item.issue = item.migrationGap || (
       item.draft != null
-        ? problem(item.draft) || 'Confirm your changes before adding this case.'
-        : problem(item.script) || (item.reviewed ? '' : item.note));
+        ? problem(item.draft, app) || 'Confirm your changes before adding this case.'
+        : problem(item.script, app) || (item.reviewed ? '' : item.note));
     const key = scenarioKey(item.script);
     const result = key.split('|').at(-1);
     item.related = '';
@@ -212,6 +219,22 @@ export function classify(cases) {
     }
     if (item.status !== 'Ready') item.selected = false;
   }
+}
+
+// Requirements can contain profile and edge prefixes or free-form prose.
+function requirementSteps(text, mode, kind) {
+  return requirementLines(text, kind).flatMap((line) => {
+    const { edge, steps } = splitScenario(line);
+    return mode === 'standard' && edge ? [] : steps;
+  });
+}
+
+export function hasTabCheck(text, mode) {
+  return requirementSteps(text, mode, 'windows').some((step) => step.startsWith('exact-tab-selection '));
+}
+
+export function existingTabIssue(text, app, mode) {
+  return tabPlanIssue(requirementSteps(text, mode, app?.kind), app);
 }
 
 export function batchText(existing, cases) {

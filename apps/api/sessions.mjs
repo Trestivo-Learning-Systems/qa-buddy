@@ -7,6 +7,7 @@ import { windowsDecision, sessionMap, exploreGoal, navigateRoute, screenOf, veri
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
+import { observeWindowsBackend } from '../runner/step-syntax.mjs';
 import { checkStep, assertion } from '../runner/steps.mjs';
 import { windowsIdentityMessage, windowsDestinationMessage } from '../runner/auth.mjs';
 import { requireValid } from './http.mjs';
@@ -167,6 +168,7 @@ export function registerPairedRunner({
   connectionReady,
   profiles = [],
   templates = [],
+  backend,
 }) {
   requireValid(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id), 'Use a valid application ID.');
   requireValid(
@@ -187,7 +189,9 @@ export function registerPairedRunner({
     'Runner returned invalid templates.',
   );
   const info = { target, kind, label, runner, remote: true, templates, profiles, outcomes: [] };
+  if (kind === 'windows' && ['uia2', 'uia3'].includes(backend)) info.backend = backend;
   registry.push({ id, kind, endpoint: url.href, public: info, paired: true, connectionReady });
+  // Backend evidence belongs only to the live catalog, never the saved pairing.
   paired.set(target, { id, label, kind, endpoint: url.href, token, runner, profiles, templates });
   apps.push(info);
   targets.push(target);
@@ -253,9 +257,14 @@ export function authError(profile, challenge, identityReason, destinationStatus)
   );
 }
 
-async function remote(app, options) {
+export function runnerToken(app) {
   const token = app.paired ? paired.get(app.public.target)?.token : env[app.tokenEnv];
   requireValid(typeof token === 'string' && token.length >= 24, 'Runner credential is unavailable.', 503);
+  return token;
+}
+
+async function remote(app, options) {
+  const token = runnerToken(app);
   const request = async (payload) => {
     requireValid(!app.connectionReady || app.connectionReady(), 'Managed SSH tunnel is offline. Verify this runner in Connections.', 503);
     const response = await runnerRequest(app, token, { path: '/session', input: payload },
@@ -283,6 +292,15 @@ async function remote(app, options) {
         stepApplied: payload.op === 'step' && result.stepApplied === true,
       });
     requireValid(response.ok, result.error || 'Runner command failed.', response.status);
+    // A slow discovery probe sends empty pending heartbeats between observations.
+    const observed = payload.op === 'discover'
+      ? result.pending !== true || result.backend !== undefined
+      : ['open', 'snapshot', 'inspect'].includes(payload.op);
+    if (observed && app.kind === 'windows') {
+      // A status response started before this observation cannot restore stale readiness.
+      if (result.backend !== 'uia3') delete app.verification;
+      observeWindowsBackend(app.public, result.backend);
+    }
     return result;
   };
   if (options.profile)
@@ -295,12 +313,13 @@ async function remote(app, options) {
       profile: options.profile,
       mfa: !!app.public.profiles.find((p) => p.id === options.profile)?.mfa,
     });
-  const { id,video } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
+  const { id, video, backend } = await request({ op: 'open', id: app.id, kind: app.kind, ...options });
   if(options.video && video!==true){
     await request({op:'close',id});
     throw Error('Update this runner to enable video capture.');
   }
   return {
+    backend,
     step: (step, verification) => verification?.shortcutStamp
       ? request({ op: 'exploreShortcut', id, step, shortcutStamp: verification.shortcutStamp, binding: verification.binding })
       : verification?.taskStamp
@@ -828,6 +847,7 @@ export async function record(action, input, actor) {
         text: recording.text,
         controls: controls.slice(0, 200),
         image,
+        target,
         backend: snapshot.backend,
         partial: snapshot.partial || snapshot.truncated,
         videoActive:!!recording.video,

@@ -146,7 +146,10 @@ export function loadCatalog(path = file) {
     return {
       ...app,
       path: !remote && kind === 'web' ? validUrl(app.path) : app.path,
-      public: { target: 'app:' + id, kind, label, runner, remote, profiles, templates: names },
+      public: {
+        target: 'app:' + id, kind, label, runner, remote, profiles, templates: names,
+        ...(kind === 'windows' && !remote ? { backend: app.backend ?? 'uia3' } : {}),
+      },
     };
   });
 }

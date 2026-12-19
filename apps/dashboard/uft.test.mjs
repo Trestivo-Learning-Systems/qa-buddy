@@ -527,6 +527,21 @@ test('WinForms property assertions retain typed steps and source lines through e
   assert.match(first.sourceMap[0], /Script.mts:2 exact-button-text/);
   assert.match(first.sourceMap[1], /Script.mts:3 exact-tab-selection/);
   assert.equal(cases[0].expected, first.scenario.replace(' | ', '\n'));
+  classify(restored, { kind: 'windows', backend: 'uia2' });
+  assert.equal(planManifest('', restored).plans.length, 0);
+  for (const item of restored) {
+    assert.equal(item.status, 'Review');
+    assert.match(item.issue, /UIA3/);
+    assert.equal(item.selected, false);
+  }
+  classify(restored, { kind: 'windows', remote: true });
+  assert.equal(planManifest('', restored).plans.length, 0);
+  for (const item of restored) {
+    assert.equal(item.status, 'Review');
+    assert.match(item.issue, /unknown.*UIA3/);
+  }
+  classify(restored, { kind: 'windows', backend: 'uia3' });
+  assert.equal(planManifest('', restored).plans[0].sourceCases[0].scenario, first.scenario);
 });
 
 test('literal checkpoint bindings require a reviewed line and never evaluate expressions', async () => {

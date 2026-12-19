@@ -1,6 +1,7 @@
 // Run on an unlocked test desktop with the published helper and disposable fixture.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,8 @@ async function expectView(session, text) {
 async function check(backend, mode) {
   const actions = join(scratch, backend + '-' + mode);
   await rm(actions, { force: true });
+  const pidFile = actions + '.pid';
+  process.env.QA_BUDDY_FIXTURE_PID = pidFile;
   process.env.QA_BUDDY_FIXTURE_MODE = mode;
   process.env.QA_BUDDY_FIXTURE_ACTIONS = actions;
   const app = { id: 'fixture', kind: 'windows', path, backend, profiles };
@@ -131,14 +134,51 @@ async function check(backend, mode) {
       await expectView(session, 'Matched QA123');
       return;
     }
-    if (mode === 'checkpoint-button' || mode === 'checkpoint-tabs') {
-      const checks = ['exact-button-text @id:Export'];
-      if (mode === 'checkpoint-tabs') checks.unshift('exact-tab-selection @id:Options');
-      for (const check of checks) {
-        await session.step(check + ' = Save copy');
-        await assert.rejects(session.step(check + ' = Save'), { message: 'Exact Windows property did not match.' });
-        await session.step(check + ' = Save copy');
+    async function tabSequence(selector, expected, negatives, ownerDrawn = false) {
+      const id = selector.split(/[:/]/).at(-1);
+      let refusal;
+      if (backend === 'uia2') {
+        const pid = await readFile(pidFile, 'utf8');
+        const { stdout } = await promisify(execFile)(path, ['--probe-tabs', pid, id], { timeout: 15000 });
+        const property = stdout.trim();
+        assert.match(property, /^[A-Za-z.]+$/);
+        console.log('UIA2 tab probe', id, property);
+        if (property !== 'supported') {
+          const reason = property === 'SelectionItem'
+            ? 'Tab SelectionItem pattern is unavailable.'
+            : 'uia2 cannot verify tab property ' + property + '.';
+          refusal = reason + ' Start a new Windows session with UIA3. [forms.Selection]';
+        }
       }
+      for (const value of [expected, ...negatives, expected]) {
+        const view = await session.snapshot();
+        assert.equal(view.backend, backend);
+        const step = session.step('exact-tab-selection ' + selector + ' = ' + value);
+        if (refusal || ownerDrawn) {
+          const reason = refusal ?? 'Cannot verify native tab header rendering. [forms.TabNative]';
+          const op = selector.startsWith('@scope:') ? 'scope.exactTabSelection' : 'exactTabSelection';
+          await assert.rejects(step, (error) =>
+            error.message.startsWith(reason + ' [' + backend + ' · ' + op + ' #'));
+        } else if (value !== expected)
+          await assert.rejects(step, { message: 'Exact Windows property did not match.' });
+        else await step;
+      }
+      // A missing property invalidates the window pin before the next checkpoint.
+      if (refusal) await session.snapshot();
+    }
+    if (mode === 'stock-tabs') {
+      await tabSequence('@id:Workspace', 'Project list', ['Project']);
+      await tabSequence('@scope:Main/Workspace', 'Project list', ['Project']);
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      return;
+    }
+    if (mode === 'checkpoint-button' || mode === 'checkpoint-tabs') {
+      if (mode === 'checkpoint-tabs') await tabSequence('@id:Options', 'Save copy', ['Save']);
+      await session.step('exact-button-text @id:Export = Save copy');
+      await assert.rejects(session.step('exact-button-text @id:Export = Save'), {
+        message: 'Exact Windows property did not match.',
+      });
+      await session.step('exact-button-text @id:Export = Save copy');
       await assert.rejects(readFile(actions), { code: 'ENOENT' });
       return;
     }
@@ -148,20 +188,12 @@ async function check(backend, mode) {
         session.step('exact-button-text @id:Painted = Stored'),
         /Cannot verify native button caption rendering\. \[forms\.ButtonNative\]/,
       );
-      await session.step('exact-tab-selection @id:Views = History');
-      await assert.rejects(
-        session.step('exact-tab-selection @id:CustomHeaders = HiddenLabel'),
-        /Cannot verify native tab header rendering\. \[forms\.TabNative\]/,
-      );
+      await tabSequence('@id:Views', 'History', ['Archive', 'Hist', 'Overview', 'Sections']);
+      await tabSequence('@id:CustomHeaders', 'HiddenLabel', [], true);
       for (const step of [
         'exact-button-text @id:Primary = Ope',
         'exact-button-text @id:Primary = Launch',
-        'exact-tab-selection @id:Views = Archive',
-        'exact-tab-selection @id:Views = Hist',
-        'exact-tab-selection @id:Views = Overview',
-        'exact-tab-selection @id:Views = Sections',
       ]) await assert.rejects(session.step(step), { message: 'Exact Windows property did not match.' });
-      await session.step('exact-tab-selection @id:Views = History');
       await session.step('exact-button-text @id:Primary = Open');
       await assert.rejects(
         session.step('exact-button-text @id:Disabled = Blocked'),
@@ -307,6 +339,7 @@ try {
           'uppercase',
           'checkpoint-button',
           'checkpoint-tabs',
+          'stock-tabs',
           'checkpoint',
           'replaced',
           'extra',

@@ -6,10 +6,12 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   targets,
+  lookup,
   pairedRunner,
   pairedRunners,
   registerPairedRunner,
   runnerActive,
+  runnerToken,
   unregisterPairedRunner,
 } from './sessions.mjs';
 import { requireValid } from './http.mjs';
@@ -144,9 +146,16 @@ async function waitForTunnel(state) {
   }
   requireValid(false, 'Managed SSH tunnel did not become ready. Check its approved host and key.', 503);
 }
+function revokeTunnelBackend(state) {
+  if (tunnels.get(state.target) !== state || !pairedRunner(state.target)) return;
+  const app = lookup(state.target);
+  delete app.public.backend;
+  if (app.verification) delete app.verification.previousBackend;
+}
 function stopTunnel(target) {
   const current = tunnels.get(target);
   if (!current) return;
+  revokeTunnelBackend(current);
   current.stopped = true;
   clearTimeout(current.timer);
   current.child?.kill();
@@ -194,6 +203,7 @@ async function startTunnel(target, settings, wait = true) {
       if (state.stopped || state.child !== child) return;
       clearTimeout(state.timer);
       state.ready = false;
+      revokeTunnelBackend(state);
       state.child = null;
       if (state.attempts >= 4) {
         state.failed = true;
@@ -267,6 +277,8 @@ export async function restorePairings() {
   restored = true;
   try {
     for (const item of decrypt(await readFile(file, 'utf8'))) {
+      // Older stores may include a backend from a previous runner process.
+      delete item.backend;
       try {
         if (item.tunnel) {
           // A disconnected desktop must not delay dashboard startup.
@@ -317,18 +329,30 @@ async function pair(entry) {
   );
   return data.token;
 }
-async function verify(app) {
+async function verify(app, tunnelTarget) {
+  // Status is evidence only for the forward that carried the request.
+  const child = tunnelTarget && tunnels.get(tunnelTarget)?.child;
+  if (tunnelTarget) requireValid(managedGuard(tunnelTarget)(), 'Managed SSH tunnel is offline.', 503);
   const response = await runnerRequest(app, app.token, { path: '/status', id: app.id }).catch((error) => {
     if (error.status) throw error;
     requireValid(false, 'Runner unavailable. Check the tunnel.', 503);
   });
   const data = await response.json().catch(() => ({}));
+  if (tunnelTarget)
+    requireValid(
+      child && tunnels.get(tunnelTarget)?.child === child && managedGuard(tunnelTarget)(),
+      'Managed SSH tunnel changed. Verify again.',
+      503,
+    );
   requireValid(
-    response.ok && data.ok && Array.isArray(data.targets),
-    data.error || 'Runner status failed.',
+    response.ok && data?.ok === true && Array.isArray(data.targets),
+    typeof data?.error === 'string' && data.error ? data.error : 'Runner status failed.',
     response.ok ? 502 : response.status,
   );
-  const target = data.targets.find((item) => item && item.id === app.id && item.kind === app.kind);
+  // Runner application IDs are unique across kinds. Never resolve conflicts by list order.
+  const matches = data.targets.filter((item) => item?.id === app.id);
+  requireValid(matches.length <= 1, 'Runner status contains duplicate application IDs.', 502);
+  const target = matches[0]?.kind === app.kind ? matches[0] : undefined;
   const profiles = target
     ? publicProfiles(
         { id: app.id, kind: app.kind, path: app.endpoint, profiles: target.profiles || [] },
@@ -342,12 +366,19 @@ async function verify(app) {
     'Runner returned invalid templates.',
     502,
   );
+  const ready = Array.isArray(data.issues) && data.issues.length === 0;
+  const issues = Array.isArray(data.issues)
+    ? data.issues.filter((v) => typeof v === 'string' && v.trim()).slice(0, 5)
+    : [];
+  if (app.kind === 'windows' && target && !ready && !issues.length)
+    issues.push('Windows runner readiness could not be confirmed. Verify the runner again.');
   return {
     ok: true,
     busy: !!data.busy,
     configured: !!target,
-    issues: Array.isArray(data.issues) ? data.issues.filter((v) => typeof v === 'string').slice(0, 5) : [],
+    issues,
     profiles,
+    backend: app.kind === 'windows' && ready && ['uia2', 'uia3'].includes(target?.backend) ? target.backend : undefined,
     templates: target?.templates || [],
   };
 }
@@ -361,6 +392,71 @@ async function changeRegistry(change) {
     mutating = false;
   }
 }
+// Planning may read status but must never start or repair a managed tunnel.
+export async function planningBackend(target) {
+  const app = lookup(target);
+  requireValid(app.public.kind === 'windows' && app.public.remote, 'Select a remote Windows target.');
+  const { backend } = await verifyRegistered(target, false);
+  return { backend };
+}
+
+async function verifyRegistered(target, reconnect) {
+  requireValid(
+    !unavailable.has(target),
+    'Restore the approved SSH host or resolve the duplicate application ID, then restart QA Buddy.',
+    503,
+  );
+  const runner = pairedRunner(target);
+  requireValid(runner || !reconnect, 'Runner is not paired.', 404);
+  const app = lookup(target);
+  // Hide pending readiness from new plans. An already validated campaign
+  // can still compare its live lease against the last confirmed status.
+  let attempt;
+  if (app.kind === 'windows') {
+    attempt = {
+      previousBackend: app.public.backend ?? app.verification?.previousBackend,
+      done: Promise.withResolvers(),
+    };
+    if (app.verification) app.verification.superseded = true;
+    app.verification = attempt;
+    delete app.public.backend;
+  }
+  try {
+    if (reconnect && tunnelIntent.has(target)) {
+      const state = tunnels.get(target);
+      if (state?.failed) {
+        await startTunnel(
+          target,
+          { ...tunnelIntent.get(target), localPort: Number(new URL(runner.endpoint).port) },
+          false,
+        );
+      }
+      const current = tunnels.get(target);
+      requireValid(current, 'Managed SSH tunnel is unavailable.', 503);
+      await waitForTunnel(current);
+    }
+    const result = await verify(
+      runner ?? { id: app.id, kind: app.kind, endpoint: app.endpoint, token: runnerToken(app) },
+      tunnelIntent.has(target) && target,
+    );
+    // A newer check owns publication. Earlier callers can use a matching
+    // confirmed backend, but cannot restore readiness after failure or revocation.
+    while (attempt?.superseded && app.verification) await app.verification.done.promise;
+    const current = attempt && app.verification === attempt;
+    const confirmed = attempt?.superseded && result.backend && app.public.backend === result.backend;
+    requireValid(
+      pairedRunner(target) === runner && lookup(target) === app && (!attempt || current || confirmed),
+      'Runner pairing or verification changed. Verify again.',
+      409,
+    );
+    if (current && result.backend) app.public.backend = result.backend;
+    return result;
+  } finally {
+    if (attempt && app.verification === attempt) delete app.verification;
+    attempt?.done.resolve();
+  }
+}
+
 export async function pairing(path, input = {}) {
   await restorePairings();
   requireValid(!restoreFailure, restoreFailure, 503);
@@ -444,7 +540,7 @@ export async function pairing(path, input = {}) {
         token = record.endpoint === outbound ? await relay('claim', { code: record.code }) : await pair(record);
         if (tunnelState)
           requireValid(managedGuard('pending:' + record.code)(), 'Managed SSH tunnel stopped.', 503);
-        const readiness = await verify({ ...record, token });
+        const readiness = await verify({ ...record, token }, tunnelState && 'pending:' + record.code);
         requireValid(
           readiness.configured,
           'Runner does not have the requested application ID and type.',
@@ -456,6 +552,7 @@ export async function pairing(path, input = {}) {
           token,
           connectionReady: tunnelState ? managedGuard('app:' + record.id) : undefined,
           profiles: readiness.profiles,
+          backend: readiness.backend,
           templates: readiness.templates,
         });
         if (tunnelState) {
@@ -486,27 +583,7 @@ export async function pairing(path, input = {}) {
     });
   }
   if (path === '/api/pairing/verify') {
-    requireValid(
-      !unavailable.has(input.target),
-      'Restore the approved SSH host or resolve the duplicate application ID, then restart QA Buddy.',
-      503,
-    );
-    const runner = pairedRunner(input.target);
-    requireValid(runner, 'Runner is not paired.', 404);
-    if (tunnelIntent.has(input.target)) {
-      const state = tunnels.get(input.target);
-      if (state?.failed) {
-        await startTunnel(
-          input.target,
-          { ...tunnelIntent.get(input.target), localPort: Number(new URL(runner.endpoint).port) },
-          false,
-        );
-      }
-      const current = tunnels.get(input.target);
-      requireValid(current, 'Managed SSH tunnel is unavailable.', 503);
-      await waitForTunnel(current);
-    }
-    return verify(runner);
+    return verifyRegistered(input.target, true);
   }
   if (path === '/api/pairing/disconnect') {
     return changeRegistry(async () => {
@@ -569,11 +646,12 @@ export async function projectRunner(target, record) {
         tunnelIntent.set(target, record.tunnel);
       }
       if (record.endpoint === outbound) await relay('restore', { token: record.token });
-      const result = await verify(record);
+      const result = await verify(record, record.tunnel && target);
       requireValid(result.configured, 'Runner application unavailable.', 409);
       registerPairedRunner({
         ...record,
         profiles: result.profiles,
+        backend: result.backend,
         templates: result.templates,
         connectionReady: record.tunnel ? managedGuard(target) : undefined,
       });

@@ -1,4 +1,19 @@
-export function mountPairing(root, { api, esc, refresh }) {
+import { observeWindowsBackend } from '../runner/step-syntax.mjs';
+
+export function observeRunnerResponse(apps, path, body, result) {
+  let observation;
+  if (path === 'intelligence') {
+    if (body?.action === 'discovery') {
+      if (!result?.backend) return;
+      observation = result;
+    } else observation = result?.preview?.diagnostic;
+  } else if (path.startsWith('record/') && result?.controls) observation = result;
+  if (!observation) return;
+  const target = result.target ?? body?.target;
+  observeWindowsBackend(apps.find((app) => app.target === target), observation.backend);
+}
+
+export function mountPairing(root, { api, esc, refresh, appCatalog }) {
   let code;
   async function render() {
     let data;
@@ -80,8 +95,16 @@ export function mountPairing(root, { api, esc, refresh }) {
     root.querySelectorAll('[data-verify]').forEach(
       (button) =>
         (button.onclick = async () => {
+          const target = button.dataset.verify;
+          const updateBackend = (backend) => {
+            const app = appCatalog().find((entry) => entry.target === target);
+            if (app?.kind === 'windows' && app.remote) app.backend = backend;
+          };
+          button.disabled = true;
           try {
-            const status = await api('pairing/verify', { target: button.dataset.verify });
+            updateBackend(undefined);
+            const status = await api('pairing/verify', { target });
+            if (status.configured && Array.isArray(status.issues) && !status.issues.length) updateBackend(status.backend);
             root.querySelector('#pairCode').textContent = status.configured
               ? status.busy
                 ? 'Runner is connected and busy.'
@@ -90,7 +113,10 @@ export function mountPairing(root, { api, esc, refresh }) {
                   : 'Runner is connected and ready.'
               : 'Runner is connected but does not have the selected application.';
           } catch (error) {
+            updateBackend(undefined);
             root.querySelector('#pairCode').textContent = error.message;
+          } finally {
+            button.disabled = false;
           }
         }),
     );

@@ -1,3 +1,4 @@
+import { mountPairing, observeRunnerResponse } from './pairing.js';
 import { askOperator, discussion } from './clarification.js';
 import { workflowPicker, evidenceList } from './research-ui.js';
 import { apiBase, preferences } from './scope.js';
@@ -101,7 +102,7 @@ async function api(path, body) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }
-      : {},
+      : path === 'studio' ? { cache: 'no-store' } : {},
   );
   if (response.status === 401 && !$('#signOut').hidden) {
     const account = await fetch('/api/account').then((response) => response.json());
@@ -109,6 +110,7 @@ async function api(path, body) {
   }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
+  if (studio) observeRunnerResponse(appCatalog(), path, body, result);
   return result;
 }
 
@@ -674,8 +676,7 @@ async function showConnectionPane(requested) {
       const { mountComponents } = await import('./components.js');
       await mountComponents(root, { ...shared, manager: manager() }).render();
     } else if (pane === 'pairing') {
-      const { mountPairing } = await import('./pairing.js');
-      await mountPairing(root, { ...shared, refresh: async () => {
+      await mountPairing(root, { ...shared, appCatalog, refresh: async () => {
         await render();
         configureTargets();
         controls();
@@ -1641,10 +1642,29 @@ document
   .forEach((input) => input.addEventListener('change', desktopOptions));
 mountMigration({
   esc,
+  api,
+  catalog: () => studio ? appCatalog() : [],
+  async refreshCatalog() {
+    const { apps, targets } = await api('studio');
+    if (!Array.isArray(apps)) throw Error('Application catalog unavailable.');
+    studio.apps = apps;
+    studio.targets = targets;
+  },
+  builderTarget: () => fields.target.value,
+  builderMode: () => fields.mode.value,
   existing: () => fields.docs.value,
-  apply(text, startNew) {
+  apply(text, startNew, app) {
     if (!studio) throw Error('Connect to the results API before adding a batch.');
-    if (startNew) openBuilder();
+    if (startNew) {
+      if (!openBuilder()) throw Error('Unable to open campaign setup.');
+      if (app.kind !== 'unselected') {
+        fields.kind.value = app.kind;
+        configureTargets();
+        fields.target.value = app.target;
+        campaignProfileControls({ clear: true });
+      }
+    }
+    if (app.kind !== 'unselected' && fields.target.value !== app.target) throw Error('Select a configured campaign target.');
     fields.source.value = 'docs';
     fields.docs.value = text;
     fields.docs.dispatchEvent(new Event('input', { bubbles: true }));

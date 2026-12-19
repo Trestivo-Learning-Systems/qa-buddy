@@ -16,8 +16,13 @@ internal static class Program
     }
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args is ["--probe-tabs", var processId, var controlId])
+        {
+            Console.WriteLine(TabProbe.Inspect(int.Parse(processId), controlId));
+            return;
+        }
         ApplicationConfiguration.Initialize();
         if (Mode == "provider")
         {
@@ -35,6 +40,21 @@ internal static class Program
         var pidFile = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_PID");
         if (!string.IsNullOrEmpty(pidFile)) File.WriteAllText(pidFile, Environment.ProcessId.ToString());
         using var form = new Form { Text = Title, Name = "Main", Width = 460, Height = 420 };
+        if (Mode == "stock-tabs")
+        {
+            form.ClientSize = new Size(510, 280);
+            var pages = new TabControl { Name = "Workspace", Dock = DockStyle.Fill };
+            pages.TabPages.Add("Project list");
+            pages.TabPages.Add("Project");
+            pages.SelectedIndex = 0;
+            form.Controls.Add(pages);
+            form.Controls.Add(new Button {
+                Name = "ShowProjects", Text = "Project list", Dock = DockStyle.Bottom, Height = 40
+            });
+            CountActions(form);
+            Application.Run(form);
+            return;
+        }
         if (Mode is "checkpoint-button" or "checkpoint-tabs")
         {
             form.Controls.Add(new Button {

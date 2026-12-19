@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { db } from './db.mjs';
 import { requireValid } from './http.mjs';
-import { settings } from './planner.mjs';
+import { settings, verifyTabPlan } from './planner.mjs';
 import { expand } from '../dashboard/library.js';
 
 export async function saveTest(input, client = db, { createOnly = false } = {}) {
@@ -18,6 +18,7 @@ export async function saveTest(input, client = db, { createOnly = false } = {}) 
   } catch (error) {
     requireValid(false, error.message);
   }
+  await verifyTabPlan(input.target, resolved, input.mode);
   const plan = settings({ ...input, script: resolved, agent: 'Local', source: 'docs' });
   // Serialize concurrent saves for this target and name. Earlier revisions stay immutable.
   const result = await client.query(

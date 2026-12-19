@@ -5,6 +5,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { coveragePreview, planSafety, settings, validatePlan } from './planner.mjs';
 
+test('target-free coverage counts tab scenarios but only readies lanes that skip them', () => {
+  const button = 'exact-button-text @id:Export = Print';
+  for (const selector of ['@id:Pages', '@scope:Main/Pages']) {
+    const tab = 'exact-tab-selection ' + selector + ' = Inventory';
+    const mixed = button + '\nedge: ' + tab + ' | ' + button;
+    assert.equal(coveragePreview(tab, 'standard').ready, false);
+    assert.throws(() => validatePlan(tab, 'standard'), /UIA3/);
+    assert.equal(coveragePreview(mixed, 'standard').ready, true);
+    for (const mode of ['both', 'adversarial']) {
+      const preview = coveragePreview(mixed, mode, '', []);
+      assert.equal(preview.scenarios, 2);
+      assert.equal(preview.ready, false);
+    }
+  }
+});
+
 test('Both coverage requires an ordinary scenario for every selected role', () => {
   assert.throws(
     () => validatePlan('as reader: edge: absent Manage team', 'both', undefined, ['reader']),

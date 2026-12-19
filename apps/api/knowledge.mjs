@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from '@playwright/test';
 import { requireValid } from './http.mjs';
-import { coveragePreview, learn, planSafety, settings, validatePlan } from './planner.mjs';
+import { coveragePreview, learn, planSafety, settings, validatePlan, verifyTabPlan } from './planner.mjs';
 
 // Retain file journals for older installations. The first API write imports
 // that target into the shared database without changing the original file.
@@ -251,6 +251,7 @@ export async function approveKnowledge({ target, version, plan, mode = 'both', p
   const selected = journal.versions.find((item) => item.id === version);
   requireValid(selected, 'That learning version is no longer available.', 404);
   requireValid(typeof plan === 'string' && plan.trim(), 'Review a plan before approving knowledge.');
+  await verifyTabPlan(target, plan, mode);
   validatePlan(plan, mode, target, profiles);
   const approved = {
     version: selected.id,
@@ -259,12 +260,14 @@ export async function approveKnowledge({ target, version, plan, mode = 'both', p
     sourceDigest: digest(selected.evidence),
     requirements: requirementMap(selected.requirements.map((item) => item.requirement).join('\n'), plan),
   };
+  // Capture readiness alongside validation. Verification can change while save awaits I/O.
+  const result = { approved, coverage: coveragePreview(plan, mode, target, profiles), safety: planSafety(plan) };
   selected.approved = true;
   selected.approvedScript = plan;
   selected.approvedAt = approved.approvedAt;
   journal.approved = approved;
   await save(target, journal);
-  return { approved, coverage: coveragePreview(plan, mode, target, profiles), safety: planSafety(plan) };
+  return result;
 }
 
 export async function verifyKnowledge({ target, knowledge, plan }) {

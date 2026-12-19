@@ -25,6 +25,56 @@ export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path, status 200 or json /field = true. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome, status or json.';
 export const sensitiveIdentifier = /pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code/i;
 
+// Migration readiness and local planning must recognize the same requirements.
+export function normalizeRequirementLine(line) {
+  return line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim();
+}
+
+export function requirementBody(line) {
+  return line.replace(/^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?/i, '');
+}
+
+export function requirementLines(text, kind) {
+  return text.split('\n').map(normalizeRequirementLine).filter(Boolean).map((line) => {
+    const body = requirementBody(line);
+    if (/^(?:api GET|outcome|exact-name|exact-button-text|exact-tab-selection|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
+      return line;
+    // Keep ordinary requirements like "Submit the form" as text.
+    if (kind === 'windows' && windowsAction(body.split('|', 1)[0].trim())) return line;
+    return `see ${line}`;
+  });
+}
+
+export function splitScenario(line) {
+  const prefix = line.match(/^as ([a-zA-Z0-9_.-]+):\s*/);
+  if (prefix) line = line.slice(prefix[0].length);
+  const edge = /^edge:\s*/i.test(line);
+  const steps = line
+    .replace(/^edge:\s*/i, '')
+    .split('|')
+    .map((part) => part.trim());
+  return { steps, edge, profile: prefix?.[1] };
+}
+
+// Live observations can revoke readiness. Only verification can grant it.
+export function observeWindowsBackend(app, backend) {
+  if (app?.kind !== 'windows' || !app.remote || app.backend === backend) return;
+  if (backend === 'uia2') app.backend = backend;
+  else delete app.backend;
+}
+
+// A live provider can prove support, but a plan cannot assume UIA2 exposes
+// the required tab item properties. Keep target-independent imports portable.
+export function tabPlanIssue(steps, app) {
+  if (!app || !steps.some((step) => step.startsWith('exact-tab-selection '))) return '';
+  if (app.kind !== 'windows') return 'Select a Windows UIA3 target for exact tab selection.';
+  if (app.backend === 'uia2')
+    return 'UIA2 may omit required tab properties. Select a UIA3 target for exact tab selection.';
+  if (app.remote && app.backend !== 'uia3')
+    return 'Remote Windows backend unknown. Verify a UIA3 runner for exact tab selection.';
+  return '';
+}
+
 export function validStep(step, app) {
   // Migration validates Windows paths before a target is selected.
   const windowsSyntax = !app || app.kind === 'windows';
@@ -83,6 +133,6 @@ export function validStep(step, app) {
   )
     return false;
   if (app && step === 'reload' && !['web', 'electron'].includes(app.kind)) return false;
-  if (app && /^(click-image|image) /.test(step)) return app.templates.includes(step.split(' ')[1]);
+  if (app && /^(click-image|image) /.test(step)) return app.templates?.includes(step.split(' ')[1]) ?? false;
   return true;
 }

@@ -79,7 +79,7 @@ async function dispatch({
       onChallenge: (kind) => (challenge = kind),
     });
     lease = { session, id: randomUUID(), app };
-    return { id: lease.id, challenge, video:video===true };
+    return { id: lease.id, challenge, video: video === true, backend: app.public.backend };
   }
   requireValid(lease && lease.id === id, 'Session expired.', 409);
   const { session, app } = lease;
@@ -157,6 +157,7 @@ async function execute({ path, id, input }) {
           targets: apps.map((app) => ({
             id: app.id,
             kind: app.kind,
+            backend: app.public.backend,
             templates: app.public.templates,
             profiles: app.public.profiles,
           })),

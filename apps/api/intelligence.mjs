@@ -6,7 +6,7 @@ import { requireValid } from './http.mjs';
 import { keyOf, logEvent, maskStep } from './interventions.mjs';
 import { lookup, openingSession, discoveryControl } from './sessions.mjs';
 import { randomUUID } from 'node:crypto';
-import { parse } from './planner.mjs';
+import { parseWorkflow } from './workflow-parser.mjs';
 import { visualDiscovery } from '../runner/discovery.mjs';
 import { expand } from '../dashboard/library.js';
 import { buildHandbook, measures } from './handbook.mjs';
@@ -66,7 +66,7 @@ export async function report(target) {
     const script = plan.data ? expand(plan.script, plan.data) : plan.script;
     let cases;
     try {
-      cases = parse(script, app);
+      cases = parseWorkflow(script, app);
     } catch {
       return;
     }

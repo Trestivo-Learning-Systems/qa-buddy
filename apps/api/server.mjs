@@ -1,6 +1,6 @@
 import { issueChannels } from './issue-channels.mjs';
 import { components, installComponent } from './components.mjs';
-import { pairing, projectRunner, restorePairings, stopPairingTunnels } from './pairing.mjs';
+import { planningBackend, pairing, projectRunner, restorePairings, stopPairingTunnels } from './pairing.mjs';
 import { pairedRunner } from './sessions.mjs';
 import { setupStatus, setupPrepare } from './setup-wizard.mjs';
 import { maintenance } from './maintenance.mjs';
@@ -17,7 +17,7 @@ import { saveTest, listTests } from './library.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { learnSystem, approveKnowledge, getKnowledge } from './knowledge.mjs';
-import { coveragePreview } from './planner.mjs';
+import { coveragePreview, verifyTabPlan } from './planner.mjs';
 import { approveVisual, readVisual, ensureVisualTable } from './visual.mjs';
 import { report } from './reports.mjs';
 import { campaigns, recover } from './campaigns.mjs';
@@ -186,7 +186,11 @@ const server = createServer(async (req, res) => {
       ['/api/knowledge/learn', learnSystem],
       ['/api/knowledge/get', getKnowledge],
       ['/api/knowledge/approve', approveKnowledge],
-      ['/api/coverage', (v) => coveragePreview(v.script, v.mode, v.target, v.profiles)],
+      ['/api/learn/backend', (v) => planningBackend(v.target)],
+      ['/api/coverage', async (v) => {
+        await verifyTabPlan(v.target, v.script, v.mode);
+        return coveragePreview(v.script, v.mode, v.target, v.profiles);
+      }],
     ]);
     if (req.method === 'POST' && actions.has(path)) {
       if (!req.headers['content-type']?.startsWith('application/json'))
