@@ -347,7 +347,7 @@ export async function learn(input) {
       .filter(Boolean)
       .map((line) => {
         const body = line.replace(/^(?:as [a-zA-Z0-9_.-]+:\s*)?(?:edge:\s*)?/i, '');
-        if (/^(?:api GET|outcome|exact-name|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
+        if (/^(?:api GET|outcome|exact-name|exact-button-text|exact-tab-selection|available|click|choose|fill|see|absent|ocr|image|click-image) |^reload(?:\s*\||$)/i.test(body))
           return line;
         // Keep ordinary requirements like "Submit the form" as text.
         if (app.kind === 'windows' && windowsAction(body.split('|', 1)[0].trim())) return line;

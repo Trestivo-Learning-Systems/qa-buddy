@@ -708,6 +708,11 @@ upload Evidence = sample.pdf | see Ready</pre
         <p>Select a synthetic CSV first, then choose a folder containing one or more UFT tests.
         QA Buddy reads [Actions] from each project’s .usr files automatically. Each Action0 starts a separate workflow for each row. Use non-sensitive paths and control IDs only.
         Saved plans include scenarios and source links. Unsupported statements block the workflow.</p>
+        <label>Optional synthetic CSV bindings for literal button text and tab selection
+          <textarea id="uftBindings" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"
+            placeholder="Action1/Script.mts:4 = Caption"></textarea>
+        </label>
+        <small>Use the exact path and line from review, one per line. Enter only a CSV column name after =. Bindings clear on import.</small>
         <label>Synthetic data<input id="uftData" type="file" accept=".csv" /></label>
         <label>Reviewed action aliases (optional)
           <textarea id="uftAliases" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"

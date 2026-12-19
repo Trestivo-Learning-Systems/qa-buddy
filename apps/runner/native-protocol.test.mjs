@@ -167,7 +167,7 @@ test('an unproven intermediate link reports only the failed link and no observat
 });
 
 test('Windows transitions reject an unverified result and malformed lookup metadata', async (t) => {
-  for (const op of ['shortcut', 'submit', 'lookup', 'exactName', 'contains']) {
+  for (const op of ['shortcut', 'submit', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains']) {
     const agent = helper(t, 'send({...message,backend:"uia2",candidates:1,detail:{patterns:["Invoke"]}})');
     await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
   }
@@ -247,5 +247,19 @@ test('stamped navigation tracks only the latest verified owned window for identi
   for (const change of [{ candidates: 3 }, { windowToken: '' }]) {
     const invalid = helper(t, `send({...message,backend:'uia2',candidates:2,selected:true,windowToken:'2',...${JSON.stringify(change)}})`);
     await assert.rejects(invalid.call({ op: 'navigate' }), /Incomplete Windows response/);
+  }
+});
+
+test('WinForms checkpoints require a Windows AutomationId and a verified window', async (t) => {
+  for (const [step, op] of [
+    ['exact-button-text', 'exactButtonText'],
+    ['exact-tab-selection', 'exactTabSelection'],
+  ]) {
+    const check = step + ' @id:target = Blue sky';
+    assert.ok(validStep(check, { kind: 'windows' }));
+    assert.ok(!validStep(check, { kind: 'web' }));
+    assert.ok(!validStep(step + ' target = Blue sky', { kind: 'windows' }));
+    const agent = helper(t, 'send({...message,backend:"uia2",candidates:2,matched:true})');
+    await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
   }
 });

@@ -81,7 +81,7 @@ export class JsonLineAgent {
           if (
             response.ok &&
             (!validWindowsResponse(next.op, response, this.selectedWindow) ||
-              ((response.controls || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+              ((response.controls || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
           if (next.op === 'windows' || next.op === 'selectWindow')
@@ -192,6 +192,8 @@ function validWindowsResponse(op, response, selectedWindow) {
       info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
   }
   if (op === 'contains' || op === 'exactName') return typeof response.matched === 'boolean';
+  if (op === 'exactButtonText' || op === 'exactTabSelection')
+    return approved && typeof response.matched === 'boolean';
   if (op === 'navigate' && response.selected === true)
     return response.candidates === 2 && typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
   if (op === 'exploreShortcut') return response.matched === true && approved && Number.isSafeInteger(response.scans) && response.scans >= 2;
@@ -334,7 +336,7 @@ async function browserControls(page) {
 }
 function parseStep(step) {
   const action = step.match(
-    /^(exact-name|click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status|json)\b/,
+    /^(exact-name|exact-button-text|exact-tab-selection|click-image|available|click|fill|upload|reload|see|absent|ocr|image|api|status|json)\b/,
   );
   if (!action) throw new Error(`Unsupported desktop step: ${step}`);
   return { action: action[1], value: step.slice(action[0].length).trim() };
@@ -913,12 +915,17 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
         const [name, ...parts] = value.split(' = ');
         return agent.call({ op: 'fill', name, value: parts.join(' = ') });
       }
-      if (action === 'exact-name') {
+      if (action.startsWith('exact-')) {
+        const op = {
+          'exact-name': 'exactName',
+          'exact-button-text': 'exactButtonText',
+          'exact-tab-selection': 'exactTabSelection',
+        }[action];
         const [name, expected] = value.split(' = ');
         if (app.kind !== 'windows' || !validStep(raw, app)) throw Error('Invalid Windows checkpoint.');
         await this.snapshot(true);
-        if (!(await agent.call({ op: 'exactName', name, value: expected })).matched)
-          throw Error('Exact Windows control name did not match.');
+        if (!(await agent.call({ op, name, value: expected })).matched)
+          throw Error(action === 'exact-name' ? 'Exact Windows control name did not match.' : 'Exact Windows property did not match.');
         return;
       }
       if (action === 'see' || action === 'absent') {

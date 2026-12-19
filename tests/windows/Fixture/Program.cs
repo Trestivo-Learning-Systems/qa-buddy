@@ -70,10 +70,35 @@ internal static class Program
             new TextBox { Name = "PrivateInput", AccessibleName = "Secret field", UseSystemPasswordChar = true },
             primary,
             new Button { Name = "Secondary", Text = "Open" },
-            new Button { Name = "Disabled", Text = "Blocked", Enabled = false },
+            new Button { Name = "Disabled", Text = "Blocked", Enabled = false, FlatStyle = FlatStyle.System },
             details,
             status
         });
+        if (Mode == "checkpoint")
+        {
+            form.Height = 540;
+            primary.FlatStyle = FlatStyle.System;
+            primary.AccessibleName = "Launch";
+            var painted = new Button { Name = "Painted", Text = "Stored", FlatStyle = FlatStyle.Standard };
+            painted.Paint += (_, e) => {
+                e.Graphics.Clear(SystemColors.Control);
+                TextRenderer.DrawText(e.Graphics, "Shown", painted.Font, painted.ClientRectangle,
+                    SystemColors.ControlText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            };
+            panel.Controls.Add(painted);
+            var views = new TabControl { Name = "Views", AccessibleName = "Sections", Height = 90 };
+            views.TabPages.Add("Overview");
+            views.TabPages.Add(new TabPage("History") { AccessibleName = "Archive" });
+            views.SelectedIndex = 1;
+            panel.Controls.Add(views);
+            var customHeaders = new TabControl {
+                Name = "CustomHeaders", Height = 70, DrawMode = TabDrawMode.OwnerDrawFixed
+            };
+            customHeaders.TabPages.Add("HiddenLabel");
+            panel.Controls.Add(customHeaders);
+            panel.Controls.Add(new Button { Name = "Repeat", Text = "First", FlatStyle = FlatStyle.System });
+            panel.Controls.Add(new Button { Name = "Repeat", Text = "Second", FlatStyle = FlatStyle.System });
+        }
         CountActions(form);
         if (Mode is "crowded" or "custom")
         {

@@ -132,6 +132,41 @@ async function check(backend, mode) {
       return;
     }
     if (mode === 'checkpoint') {
+      await session.step('exact-button-text @id:Primary = Open');
+      await assert.rejects(
+        session.step('exact-button-text @id:Painted = Stored'),
+        /Cannot verify native button caption rendering/,
+      );
+      await session.step('exact-tab-selection @id:Views = History');
+      await assert.rejects(
+        session.step('exact-tab-selection @id:CustomHeaders = HiddenLabel'),
+        /Cannot verify native tab header rendering/,
+      );
+      for (const step of [
+        'exact-button-text @id:Primary = Ope',
+        'exact-button-text @id:Primary = Launch',
+        'exact-tab-selection @id:Views = Archive',
+        'exact-tab-selection @id:Views = Hist',
+        'exact-tab-selection @id:Views = Overview',
+        'exact-tab-selection @id:Views = Sections',
+      ]) await assert.rejects(session.step(step), /did not match/);
+      await assert.rejects(
+        session.step('exact-button-text @id:Disabled = Blocked'),
+        /Cannot verify a readable control/,
+      );
+      for (const operation of ['exact-button-text', 'exact-tab-selection']) {
+        for (const id of ['ApiKey', 'OTP', 'credentialField', 'verification_code']) {
+          await assert.rejects(
+            session.step(operation + ' @id:' + id + ' = Sample'),
+            /Expected a non-sensitive AutomationId/,
+          );
+        }
+      }
+      for (const step of [
+        'exact-button-text @id:Repeat = First',
+        'exact-button-text @id:PrivateInput = Search',
+        'exact-tab-selection @id:Primary = Launch',
+      ]) await assert.rejects(session.step(step));
       await session.step('exact-name @id:Status = QA-123');
       await assert.rejects(session.step('exact-name @id:Status = QA-12'), /did not match/);
       // A rejected prefix check leaves the session usable.  The retry must

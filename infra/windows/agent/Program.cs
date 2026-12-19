@@ -117,6 +117,9 @@ sealed class DesktopAgent : IDisposable
                     throw new Refusal("Refresh navigation choices.");
                 return Read(CheckPin(), true, command);
             case "lookup": return Lookup(command.Name);
+            case "exactButtonText":
+            case "exactTabSelection":
+                return FormsCheckpoint(command);
             case "exactName":
                 if (command.Name?.StartsWith("@id:", StringComparison.Ordinal) != true || string.IsNullOrWhiteSpace(command.Value))
                     throw new Refusal("Expected an AutomationId and visible name.");
@@ -697,6 +700,88 @@ sealed class DesktopAgent : IDisposable
             0 => throw new Refusal("No visible control with that exact name was found. Use snapshot first."),
             _ => throw new Refusal("More than one control matched. Use a unique AutomationId."),
         };
+    }
+
+    // Count IDs before visibility and role filtering. Never read unrelated names or values.
+    private AutomationElement FormsTarget(Window window, string id)
+    {
+        return ControlIdentity.Unique<AutomationElement>(window, id,
+            parent => parent.FindAllChildren(),
+            child =>
+            {
+                if (child.Properties.ProcessId.Value != App.Pid)
+                    throw new Refusal("Cannot verify control ownership.");
+                return (child.Properties.AutomationId.Value, child.ControlType.ToString(),
+                    child.Properties.IsPassword.Value);
+            }) ?? throw new Refusal("Missing, inaccessible or ambiguous AutomationId.");
+    }
+
+    private static readonly Regex SensitiveIdentifier = new(
+        @"pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private Response FormsCheckpoint(Command command)
+    {
+        if (command.Name == null || !Regex.IsMatch(command.Name, @"\A@id:[\w.-]{1,80}\z") ||
+            SensitiveIdentifier.IsMatch(command.Name) ||
+            string.IsNullOrWhiteSpace(command.Value))
+            throw new Refusal("Expected a non-sensitive AutomationId and an exact value.");
+        var owner = CheckPin();
+        var button = command.Op == "exactButtonText";
+        AutomationElement ResolveTarget()
+        {
+            var element = FormsTarget(Resolve(owner), command.Name[4..]);
+            if (element.ControlType != (button ? ControlType.Button : ControlType.Tab) ||
+                element.Properties.AutomationId.Value != command.Name[4..])
+                throw new Refusal("Cannot verify a unique Windows Forms control of the requested type.");
+            VerifyReadable(element);
+            return element;
+        }
+
+        bool ReadProperty(AutomationElement element, IntPtr handle)
+        {
+            if (button) return App.ButtonCaption(owner, handle, command.Value);
+            int count = 0, index = -1;
+            AutomationElement? selected = null;
+            foreach (var child in element.FindAllChildren())
+            {
+                if (child.Properties.ProcessId.Value != App.Pid)
+                    throw new Refusal("Cannot verify tab ownership.");
+                if (child.ControlType != ControlType.TabItem) continue;
+                count++;
+                VerifyReadable(child);
+                if (!child.Patterns.SelectionItem.IsSupported)
+                    throw new Refusal("Tab selection state is unavailable.");
+                if (!child.Patterns.SelectionItem.Pattern.IsSelected.Value) continue;
+                if (selected != null) throw new Refusal("Ambiguous tab selection.");
+                index = count - 1;
+                selected = child;
+            }
+            if (selected == null || !selected.Patterns.SelectionItem.Pattern.IsSelected.Value)
+                throw new Refusal("Cannot verify the selected tab.");
+            if (SensitiveIdentifier.IsMatch(selected.Properties.AutomationId.ValueOrDefault ?? ""))
+                throw new Refusal("Cannot inspect a sensitive tab.");
+            // AccessibleName can be an unrelated alias. Only the native header is evidence.
+            var selectionMatches = App.TabCaption(owner, handle, index, count, command.Value);
+            VerifyReadable(selected);
+            if (!selected.Patterns.SelectionItem.Pattern.IsSelected.Value)
+                throw new Refusal("The selected tab changed.");
+            return selectionMatches;
+        }
+
+        var matched = ControlIdentity.ReadStable<AutomationElement>(ResolveTarget,
+            element => element.Properties.NativeWindowHandle.Value, ReadProperty)
+            ?? throw new Refusal("The Windows Forms control changed during the checkpoint.");
+        if (CheckPin() != owner) throw new WindowChanged();
+        return new(true, Matched: matched, Selected: selectedGroup.Length > 1, WindowToken: owner.Cookie.ToString());
+    }
+
+    private void VerifyReadable(AutomationElement element)
+    {
+        if (element.Properties.ProcessId.Value != App.Pid || element.Properties.IsPassword.Value ||
+            element.Properties.IsOffscreen.Value || !element.Properties.IsEnabled.Value ||
+            element.BoundingRectangle.Width <= 0 || element.BoundingRectangle.Height <= 0)
+            throw new Refusal("Cannot verify a readable control.");
     }
 
     private AutomationElement FindNamed(string? name)

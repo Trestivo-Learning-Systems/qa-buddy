@@ -184,8 +184,8 @@ test('UFT differentiates absent checkpoints from checkpoints blocked by a depend
     action('Action0', 'SwfWindow("D").SwfButton("automationid:=lamp").CheckProperty "enabled", "PRIVATE"'),
   ]);
   assert.match(unsupported.cases[0].migrationGap, /Unsupported statement/);
-  assert.match(unsupported.cases[0].migrationGap, /Missing final exact checkpoint/);
-  assert.doesNotMatch(unsupported.cases[0].migrationGap, /Unreachable/);
+  assert.match(unsupported.cases[0].migrationGap, /Unsupported property/);
+  assert.doesNotMatch(unsupported.cases[0].migrationGap, /Missing final/);
   assert.doesNotMatch(JSON.stringify(unsupported), /PRIVATE/);
 });
 
@@ -203,11 +203,15 @@ for (const backend of ['uia3', 'uia2'])
           'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{' +
           'const {op,requestId,name,value}=JSON.parse(line); console.log(JSON.stringify({op,requestId,ok:true,backend:"' +
           backend +
-          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
+          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:(op==="exactButtonText" && name==="@id:apply" && value==="Apply now") || (op==="exactTabSelection" && name==="@id:views" && value==="History") || op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
         { mode: 0o700 },
       );
       const session = await openSession({ kind: 'windows', backend, agent, path: 'demo' });
       try {
+        await session.step('exact-button-text @id:apply = Apply now');
+        await assert.rejects(session.step('exact-button-text @id:apply = Apply'), /did not match/);
+        await session.step('exact-tab-selection @id:views = History');
+        await assert.rejects(session.step('exact-tab-selection @id:views = Overview'), /did not match/);
         await session.step('exact-name @id:result = QA-123');
         await assert.rejects(session.step('exact-name @id:result = QA-12'), /did not match/);
         await session.step('exact-name @id:result = QA-123');
@@ -485,4 +489,111 @@ test('recorded action calls preserve quoted apostrophes and require bound inputs
       assert.match(cases[0].migrationGap, /Script.mts:2 .*Parameter/);
     }
   }
+});
+
+test('WinForms property assertions retain typed steps and source lines through export', async () => {
+  const file = action('Action0', [
+    'With SwfWindow("Workbench")',
+    '.SwfButton("automationid:=apply").CheckProperty "Text", DataTable("Caption")',
+    '.SwfTab("automationid:=views").CheckProperty "Selection", DataTable("Page", dtGlobalSheet)',
+    'End With',
+  ].join('\n'));
+  const data = new File(['Caption,Page\nApply now,History\nApply,Overview'], 'sample.csv');
+  const { cases } = await readUft([file], data);
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+  classify(restored);
+  const [first, second] = planManifest('', restored).plans[0].sourceCases;
+  assert.equal(first.scenario, 'exact-button-text @id:apply = Apply now | exact-tab-selection @id:views = History');
+  assert.equal(second.scenario, 'exact-button-text @id:apply = Apply | exact-tab-selection @id:views = Overview');
+  assert.match(first.sourceMap[0], /Script.mts:2 exact-button-text/);
+  assert.match(first.sourceMap[1], /Script.mts:3 exact-tab-selection/);
+  assert.equal(cases[0].expected, first.scenario.replace(' | ', '\n'));
+});
+
+test('literal checkpoint bindings require a reviewed line and never evaluate expressions', async () => {
+  const prefix = 'SwfWindow("Workbench").SwfButton("automationid:=apply").CheckProperty ';
+  const file = action('Action0', prefix + '"text", "withheld-sample"');
+  const binding = 'Action0/Script.mts:1 = State';
+  const bound = await readUft([file], states, {}, binding);
+  assert.equal(bound.cases[0].script, 'exact-button-text @id:apply = Ready');
+  assert.doesNotMatch(JSON.stringify(bound), /withheld-sample/);
+  for (const result of [
+    await readUft([file], states),
+    await readUft([file], states, {}, 'Action0/Script.mts:2 = State'),
+    await readUft([action('Action0', prefix + '"text", DataTable("Other")')], states),
+    await readUft([action('Action0', prefix + '"text", "withheld-sample" & Fn()')], states, {}, binding),
+  ]) {
+    assert.equal(result.cases[0].script, '');
+    assert.match(result.cases[0].migrationGap, /Unbound checkpoint data/);
+    assert.doesNotMatch(JSON.stringify(result), /withheld-sample|Missing final/);
+  }
+});
+
+test('standalone WinForms checks reject swapped properties and sensitive selectors', async () => {
+  for (const [kind, property, operation, other] of [
+    ['SwfButton', 'text', 'exact-button-text', 'selection'],
+    ['SwfTab', 'selection', 'exact-tab-selection', 'text'],
+  ]) {
+    const source = (prop, id) => action('Action0',
+      `SwfWindow("Workbench").${kind}("automationid:=${id}").CheckProperty "${prop}", DataTable("State")`);
+    const { cases } = await readUft([source(property, 'target')], states);
+    classify(cases);
+    assert.deepEqual(planManifest('', cases).plans[0].sourceCases.map((item) => item.scenario),
+      [operation + ' @id:target = Ready', operation + ' @id:target = Idle']);
+    const swapped = await readUft([source(other, 'target')], states);
+    assert.match(swapped.cases[0].migrationGap, /Unsupported property/);
+    assert.doesNotMatch(swapped.cases[0].migrationGap, /Missing final/);
+    for (const id of ['passwordField', 'ApiKey', 'OTP', 'credentialField', 'verification_code']) {
+      const sensitive = await readUft([source(property, id)], states);
+      for (const item of sensitive.cases) {
+        assert.match(item.migrationGap, /sensitive control/);
+        assert.doesNotMatch(item.migrationGap, /Missing final/);
+        assert.equal(item.script, '');
+        assert.ok(!JSON.stringify(item).includes(id));
+      }
+    }
+  }
+});
+
+test('direct and literal-bound checkpoints reject sensitive CSV headers before creating traces', async () => {
+  for (const column of [
+    'verification_code', 'Recovery_Code', 'one_time_code', 'authenticatorCode',
+    'security_code', 'user_2fa_code', 'mfaCode', 'OTP', 'apiKey', 'credential',
+  ]) {
+    const csv = new File([`Label,${column}\nSample,Example`], 'sample.csv');
+    for (const control of [
+      'SwfButton("automationid:=apply").CheckProperty "text"',
+      'SwfTab("automationid:=views").CheckProperty "selection"',
+    ]) {
+      for (const [expression, binding] of [
+        [`DataTable("${column}")`, ''],
+        ['"withheld-sample"', `Action0/Script.mts:1 = ${column}`],
+      ]) {
+        const file = action('Action0', `SwfWindow("Workbench").${control}, ${expression}`);
+        await assert.rejects(readUft([file], csv, {}, binding), {
+          message: 'Use 1–100 synthetic rows with unique, non-secret column names.',
+        });
+      }
+    }
+  }
+});
+
+test('only checkpoint calls outside quoted text count toward the final assertion', async () => {
+  const click = 'SwfWindow("Workbench").SwfButton("automationid:=apply").Click\n';
+  for (const line of [
+    'MsgBox "sample.CheckProperty"',
+    'Log "sample ""quoted"" .CheckProperty ""text"", ""value"""',
+    'Log "unterminated .CheckProperty',
+    'SwfWindow("sample.CheckProperty").Unknown("label").Click',
+    'Log "sample" \' target.CheckProperty "text", "value"',
+  ]) {
+    const { cases } = await readUft([action('Action0', click + line)]);
+    assert.match(cases[0].migrationGap, /Missing final exact checkpoint/);
+    assert.doesNotMatch(cases[0].migrationGap, /Unreachable/);
+    assert.equal(cases[0].script, '');
+  }
+  const { cases } = await readUft([action('Action0',
+    click + 'SwfWindow("sample").Unknown("label").CheckProperty "text", "value"')]);
+  assert.match(cases[0].migrationGap, /Unreachable final exact checkpoint/);
+  assert.doesNotMatch(cases[0].migrationGap, /Missing final/);
 });

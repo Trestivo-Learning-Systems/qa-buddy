@@ -69,3 +69,73 @@ internal sealed class ConfirmationBudget(long commandStart, long sent)
     public bool CanStart(long now, bool confirming) => WithinLimit(now) && (now - sent < 5000 || confirming);
     public void Record(long ms) { Scans++; ScanMs += ms; }
 }
+
+// Blocked subtrees still participate in AutomationId uniqueness. Only inspect
+// identity and eligibility metadata, never captions, values or patterns.
+internal static class ControlIdentity
+{
+    // UIA wrappers can be recreated between scans. Compare the HWND captured
+    // before the read with a fresh lookup, never a cached element property.
+    public static bool? ReadStable<T>(Func<T?> resolve, Func<T, nint> handle,
+        Func<T, nint, bool> read) where T : class
+    {
+        var target = resolve();
+        if (target == null) return null;
+        var original = handle(target);
+        if (original == 0) return null;
+        var matched = read(target, original);
+        var current = resolve();
+        if (current == null || handle(current) != original) return null;
+        return matched;
+    }
+
+    public static T? Unique<T>(T root, string id, Func<T, IEnumerable<T>> children,
+        Func<T, (string Id, string Role, bool Password)> describe) where T : class
+    {
+        T? target = null;
+        bool Visit(T parent, int depth, bool blocked)
+        {
+            if (depth > 40) return false;
+            foreach (var child in children(parent))
+            {
+                var info = describe(child);
+                var inaccessible = blocked || info.Password ||
+                    info.Role is "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
+                if (info.Id == id)
+                {
+                    if (inaccessible || target != null) return false;
+                    target = child;
+                }
+                if (!Visit(child, depth + 1, inaccessible)) return false;
+            }
+            return true;
+        }
+        return Visit(root, 1, false) ? target : null;
+    }
+}
+
+// IsWow64Process2 reports UNKNOWN for native clients. A nonzero machine
+// identifies the emulated client, which can itself be 64-bit on ARM64.
+internal static class TabItemLayout
+{
+    public static int PointerSize(ushort machine, ushort native, int readerSize)
+    {
+        const ushort Unknown = 0, I386 = 0x014c, ArmNt = 0x01c4, Amd64 = 0x8664, Arm64 = 0xaa64;
+        return (machine, native) switch
+        {
+            (Unknown, I386 or ArmNt) or (I386, Amd64 or Arm64) or (ArmNt, Arm64) => 4,
+            (Unknown, Amd64 or Arm64) or (Amd64, Arm64) when readerSize == 8 => 8,
+            _ => 0
+        };
+    }
+
+    // TCITEMW has three DWORDs before the aligned pszText, then cchTextMax.
+    public static void WriteHeader(byte[] buffer, int pointerSize, ulong text, int capacity)
+    {
+        buffer[0] = 1; // TCIF_TEXT
+        if (pointerSize == 8) BitConverter.GetBytes(text).CopyTo(buffer, 16);
+        else if (pointerSize == 4) BitConverter.GetBytes(checked((uint)text)).CopyTo(buffer, 12);
+        else throw new ArgumentOutOfRangeException(nameof(pointerSize));
+        BitConverter.GetBytes(capacity).CopyTo(buffer, pointerSize == 8 ? 24 : 16);
+    }
+}

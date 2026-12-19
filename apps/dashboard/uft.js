@@ -1,6 +1,8 @@
 import { delimitedRows } from './documents.js';
 import { validStep } from '../runner/step-syntax.mjs';
 
+const sensitiveIdentifier = /pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code/i;
+
 async function decode(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const encoding =
@@ -65,6 +67,12 @@ function statement(raw) {
 
 const windowPrefix = /^(?:Window|WpfWindow|SwfWindow)\("(?:[^"]|"")+"\)/i;
 
+function checkpointCall(line) {
+  // Ignore literal content, including doubled quotes and unterminated strings.
+  const shape = line.replace(/"(?:[^"]|"")*(?:"|$)/g, '""');
+  return /^(?:Call\s+)?\.?\w+(?:\([^()]*\))?(?:\.\w+(?:\([^()]*\))?)*\.CheckProperty\b/i.test(shape);
+}
+
 function unsupported(line) {
   // Only report known syntax. Never include arbitrary identifiers or arguments.
   const flow = /^(If|ElseIf|Else|End\s+If|While|Wend|Wait|RunAction)\b/i.exec(line);
@@ -77,7 +85,7 @@ function unsupported(line) {
     return 'Unsupported ' + flow[1] + condition + '. Map each path to a separate linear workflow.';
   }
   const shape = line.replace(/\("(?:[^"]|"")*"\)/g, '').replace(/^\./, '');
-  const control = /^(Dialog\.WinButton\.Click|(?:SwfCheckBox|SwfRadioButton|SwfComboBox|SwfObject|SwfEdit|SwfButton)\.(?:Set|Select|Type|CheckProperty|Click))\b/i.exec(shape);
+  const control = /^(Dialog\.WinButton\.Click|(?:SwfCheckBox|SwfRadioButton|SwfComboBox|SwfObject|SwfEdit|SwfButton|SwfTab)\.(?:Set|Select|Type|CheckProperty|Click))\b/i.exec(shape);
   if (control)
     return 'Unsupported statement ' + control[1] + '. Map to a reviewed Windows operation and AutomationId.';
   return 'Unsupported statement or dynamic dependency. Map a static control call or action.';
@@ -203,7 +211,15 @@ function qualified(name) {
   return typeof name === 'string' && /\S\s*\[[^\[\]]+\]$/.test(name);
 }
 
-export async function readUft(files, approvedCsv, reviewedAliases = {}) {
+export async function readUft(files, approvedCsv, reviewedAliases = {}, literalBindings = '') {
+  const bindings = new Map();
+  for (const line of literalBindings.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^(.+\/Script\.mts:[1-9]\d*)\s*=\s*([a-z]\w*)$/i.exec(line.trim());
+    if (!match || bindings.has(match[1]))
+      throw Error('Use one unique Script.mts path and line = synthetic column per binding.');
+    bindings.set(match[1], match[2]);
+  }
   if (files.length > 3000 || files.reduce((s, f) => s + f.size, 0) > 100 * 1024 * 1024)
     throw Error('Choose a UFT project up to 100 MB and 3,000 files.');
   const assets = new Map(),
@@ -369,7 +385,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
       !data.length ||
       data.length > 100 ||
       new Set(header).size !== header.length ||
-      header.some((h) => !/^[a-z]\w*$/i.test(h) || /pass|token|secret|credential|otp|key/i.test(h))
+      header.some((h) => !/^[a-z]\w*$/i.test(h) || sensitiveIdentifier.test(h))
     )
       throw Error('Use 1–100 synthetic rows with unique, non-secret column names.');
     rows = data.map((values) => Object.fromEntries(header.map((h, i) => [h, values[i]])));
@@ -557,24 +573,37 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           // Window names are not runner selectors. Both forms use the same control resolver.
           const control = line.replace(windowPrefix, '');
           const op =
-            /^\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"(?:name|acc_name)",\s*.+)$/i.exec(
+            /^\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject|SwfTab)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"([^"]+)"\s*,\s*(.+))$/i.exec(
               control,
             );
           if (line.startsWith('.') && !withAt) {
-            if (op && /^CheckProperty\b/i.test(op[3])) blockedCheckpoint = true;
+            if (checkpointCall(line)) blockedCheckpoint = true;
             gap('Relative call outside With. Qualify the window or add a With block.' +
               (op ? '' : ' ' + unsupported(line)));
             continue;
           }
           if (!op) {
             if (/^RunAction\b/i.test(line)) dependencyBlocked = true;
-            if (/\.CheckProperty\s+"(?:name|acc_name)"\s*,/i.test(line)) blockedCheckpoint = true;
+            if (checkpointCall(line)) blockedCheckpoint = true;
             gap(unsupported(control));
             continue;
           }
-          const [, kind, obj, method] = op;
+          const [, kind, obj, method, property, expression] = op;
           const checkpoint = /^CheckProperty\b/i.test(method);
           blockedCheckpoint = checkpoint;
+          const tab = /^SwfTab$/i.test(kind);
+          let operation = 'exact-name';
+          if (checkpoint) {
+            if (/^SwfButton$/i.test(kind) && /^text$/i.test(property)) operation = 'exact-button-text';
+            else if (tab && /^selection$/i.test(property)) operation = 'exact-tab-selection';
+            else if (tab || !/^(name|acc_name)$/i.test(property)) {
+              gap('Unsupported property. ' + unsupported(control));
+              continue;
+            }
+          } else if (tab) {
+            gap(unsupported(control));
+            continue;
+          }
           const direct = /^automation ?id:=(\w[\w.-]*)$/i.exec(obj);
           const matches = [...loaded]
             .filter(visible)
@@ -584,7 +613,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           if (
             typeof id !== 'string' ||
             !/^[\w.-]{1,80}$/.test(id) ||
-            /password|secret|token|passcode/i.test(id)
+            /password|secret|token|passcode/i.test(id) ||
+            (operation !== 'exact-name' && sensitiveIdentifier.test(id))
           ) {
             gap('Missing, ambiguous or sensitive control. Map a unique non-sensitive AutomationId.');
             continue;
@@ -593,16 +623,23 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
           if (/^click$/i.test(method)) step = 'click @id:' + id;
           else {
             const fill = /^set\s/i.test(method);
-            const value = data(method.replace(/^(?:set\s+|CheckProperty\s+"(?:name|acc_name)",\s*)/i, ''));
+            const literal = checkpoint && operation !== 'exact-name' && /^"(?:[^"]|"")*"$/.test(expression);
+            const column = bindings.get(at);
+            const value = literal
+              ? column && Object.hasOwn(row, column) && row[column]
+              : data(fill ? method.replace(/^set\s+/i, '') : expression);
             if (fill && !/Edit$/i.test(kind)) {
               gap(unsupported(control));
               continue;
             }
-            if (!value || !/^[\w.-][\w .-]{0,98}$/.test(value)) {
-              gap('Bind approved synthetic data via DataTable or Parameter using reviewed RunAction input names in declaration order. Literal or unsupported value withheld.');
+            if (typeof value !== 'string' || !/^[\w.-][\w .-]{0,98}$/.test(value)) {
+              gap((checkpoint ? 'Unbound checkpoint data. ' : '') +
+                (literal ? 'Bind this source line to a synthetic CSV column. ' :
+                  'Bind approved synthetic data via DataTable or Parameter using reviewed RunAction input names in declaration order. ') +
+                'Literal or unsupported value withheld.');
               continue;
             }
-            step = (fill ? 'fill ' : 'exact-name ') + '@id:' + id + ' = ' + value;
+            step = (fill ? 'fill ' : operation + ' ') + '@id:' + id + ' = ' + value;
           }
           if (!validStep(step, { kind: 'windows' })) gap('Invalid Windows step');
           else {
@@ -621,13 +658,13 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}) {
       if (blockedCheckpoint) gaps.push(root.path + ' — Unreachable final exact checkpoint');
       else if (dependencyBlocked)
         gaps.push(root.path + ' — Final checkpoint unknown until action dependencies are resolved');
-      else if (!steps.at(-1)?.startsWith('exact-name '))
+      else if (!steps.at(-1)?.startsWith('exact-'))
         gaps.push(root.path + ' — Missing final exact checkpoint');
       const item = {
         source: root.path + ' · row ' + (index + 1),
         title: 'UFT Windows workflow',
         steps: trace.join('\n'),
-        expected: steps.filter((s) => s.startsWith('exact-name ')).join('\n'),
+        expected: steps.filter((s) => s.startsWith('exact-')).join('\n'),
         script: gaps.length ? '' : steps.join(' | '),
         migrationGap: gaps.join('\n'),
         sourceMap: trace.join('\n'),

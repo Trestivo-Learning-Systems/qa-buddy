@@ -192,6 +192,8 @@ export function mountMigration({ esc, apply, existing }) {
     const files = [...event.target.files];
     event.target.value = '';
     if (!files.length) return;
+    const bindings = folder ? $('uftBindings').value : '';
+    if (folder) $('uftBindings').value = '';
     const aliases = folder ? $('uftAliases').value : '';
     if (folder) $('uftAliases').value = '';
     tools ??= await import('./migration-cases.js');
@@ -207,7 +209,7 @@ export function mountMigration({ esc, apply, existing }) {
         notice.textContent = 'Reading ' + file.name + '…';
         try {
           const result = folder
-            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0], parseAliases(aliases))
+            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0], parseAliases(aliases), bindings)
             : /\.json$/i.test(file.name)
             ? { cases: await tools.restoreQueue(file), warnings: [] }
             : await tools.readCases(file);
@@ -296,6 +298,7 @@ export function mountMigration({ esc, apply, existing }) {
   $('clearMigration').onclick = () => {
     if (!confirm('Remove all cases from this queue? Existing campaign drafts will stay unchanged.')) return;
     $('uftData').value = '';
+    $('uftBindings').value = '';
     cases.length = 0;
     search.value = filter.value = notice.textContent = '';
     render();

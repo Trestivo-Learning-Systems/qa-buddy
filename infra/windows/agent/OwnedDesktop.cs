@@ -125,6 +125,121 @@ sealed class OwnedDesktop : IDisposable
             SetForegroundWindow(candidate.Handle);
     }
 
+    private void VerifyFormsControl(Candidate owner, IntPtr handle, string kind)
+    {
+        Verify(owner);
+        var name = new StringBuilder(256);
+        if (handle == IntPtr.Zero || GetWindowThreadProcessId(handle, out var pid) == 0 ||
+            pid != Pid || !IsChild(owner.Handle, handle) || !IsWindowVisible(handle) ||
+            !IsWindowEnabled(handle) || GetClassName(handle, name, name.Capacity) == 0 ||
+            !name.ToString().StartsWith("WindowsForms10." + kind + ".", StringComparison.OrdinalIgnoreCase))
+            throw new Refusal("Cannot verify an owned, visible Windows Forms control.");
+    }
+
+    // TCM_GETITEMW is above WM_USER. Windows does not marshal its pointers.
+    // Use only a fixed, non-executable scratch buffer in the launched client.
+    // Never follow pointers returned by the control or reopen a process by PID.
+    private bool tabReadPending;
+    public bool TabCaption(Candidate owner, IntPtr handle, int index, int count, string expected)
+    {
+        void VerifySelection()
+        {
+            VerifyFormsControl(owner, handle, "SysTabControl32");
+            const int OwnerDrawFixed = 0x2000;
+            var style = GetWindowLong(handle, -16);
+            if (style == 0 || (style & OwnerDrawFixed) != 0)
+                throw new Refusal("Cannot verify native tab header rendering.");
+            if (index < 0 || index >= count ||
+                SendMessageTimeout(handle, 0x1304 /* TCM_GETITEMCOUNT */, 0, 0, 3, 800, out var items) == 0 ||
+                items != (nuint)count ||
+                SendMessageTimeout(handle, 0x130B /* TCM_GETCURSEL */, 0, 0, 3, 800, out var current) == 0 ||
+                current != (nuint)index)
+                throw new Refusal("Cannot verify native tab selection and rendering.");
+        }
+
+        VerifySelection();
+        var client = process.Handle;
+        int pointerSize;
+        try
+        {
+            if (tabReadPending || !IsWow64Process2(client, out var machine, out var native))
+                throw new Refusal("Cannot verify the tab caption reader.");
+            pointerSize = TabItemLayout.PointerSize(machine, native, IntPtr.Size);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            throw new Refusal("Cannot query the tab control architecture.");
+        }
+        if (pointerSize == 0)
+            throw new Refusal("Unsupported tab control architecture.");
+        const int capacity = 512, textOffset = 40;
+        var buffer = new byte[textOffset + capacity * 2];
+        var remote = VirtualAllocEx(client, 0, (nuint)buffer.Length, 0x3000, 0x04);
+        if (remote == 0) throw new Refusal("Cannot prepare the tab caption reader.");
+        try
+        {
+            TabItemLayout.WriteHeader(buffer, pointerSize, (nuint)(remote + textOffset), capacity);
+            Array.Fill(buffer, (byte)0xff, textOffset, capacity * 2);
+            var size = (nuint)buffer.Length;
+            if (!WriteProcessMemory(client, remote, buffer, size, out var written) || written != size)
+                throw new Refusal("Cannot prepare the tab caption request.");
+            VerifySelection();
+            tabReadPending = true;
+            if (SendMessageTimeout(handle, 0x133C /* TCM_GETITEMW */, index, remote, 3, 800, out var ok) == 0)
+                throw new Refusal("Tab caption request did not complete.");
+            tabReadPending = false;
+            if (ok == 0 || !ReadProcessMemory(client, remote, buffer, size, out var read) || read != size)
+                throw new Refusal("Cannot read the tab caption.");
+            VerifySelection();
+            var caption = Encoding.Unicode.GetString(buffer, textOffset, capacity * 2);
+            var end = caption.IndexOf('\0');
+            if (end <= 0 || end >= capacity - 1 || string.IsNullOrWhiteSpace(caption[..end]))
+                throw new Refusal("Cannot verify the complete tab caption.");
+            return caption[..end] == expected;
+        }
+        finally
+        {
+            // A timed-out receiver can still be using the buffer. Leave it to job
+            // cleanup and block further allocations for this client in that case.
+            if (!tabReadPending && !VirtualFreeEx(client, remote, 0, 0x8000))
+                throw new Refusal("Cannot release the tab caption buffer.");
+        }
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool IsWow64Process2(nint process, out ushort processMachine, out ushort nativeMachine);
+    [DllImport("kernel32.dll")] private static extern nint VirtualAllocEx(nint process, nint address, nuint size, uint type, uint protection);
+    [DllImport("kernel32.dll")] private static extern bool VirtualFreeEx(nint process, nint address, nuint size, uint type);
+    [DllImport("kernel32.dll")] private static extern bool WriteProcessMemory(nint process, nint address, byte[] data, nuint size, out nuint written);
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(nint process, nint address, [Out] byte[] data, nuint size, out nuint read);
+
+    // WM_GETTEXT is marshalled by Windows. A full buffer may be truncated.
+    public bool ButtonCaption(Candidate owner, IntPtr handle, string expected)
+    {
+        void VerifyRendering()
+        {
+            VerifyFormsControl(owner, handle, "BUTTON");
+            // Only BS_PUSHBUTTON and BS_DEFPUSHBUTTON with BS_TEXT use the
+            // native text renderer. BS_OWNERDRAW can paint unrelated content.
+            const int TypeMask = 0x000F, Icon = 0x0040, Bitmap = 0x0080;
+            var style = GetWindowLong(handle, -16);
+            if (style == 0 || (style & TypeMask) > 1 || (style & (Icon | Bitmap)) != 0)
+                throw new Refusal("Cannot verify native button caption rendering.");
+        }
+
+        VerifyRendering();
+        var caption = new StringBuilder(512);
+        if (ReadCaption(handle, 0x000D, caption.Capacity, caption, 3, 800, out var length) == IntPtr.Zero ||
+            length == 0 || length >= (nuint)(caption.Capacity - 1) || length != (nuint)caption.Length)
+            throw new Refusal("Cannot read the complete button caption.");
+        VerifyRendering();
+        return caption.ToString() == expected;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr ReadCaption(IntPtr handle, uint message, nint size,
+        [Out] StringBuilder text, uint flags, uint timeout, out nuint length);
+
     // A WinForms Invoke provider can block until ShowDialog returns. Bound
     // the synchronous call on real button HWNDs. Never replay a sent click.
     public bool TryInvokeButton(Candidate owner, IntPtr button)
