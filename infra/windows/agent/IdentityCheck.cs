@@ -74,6 +74,10 @@ internal sealed class ConfirmationBudget(long commandStart, long sent)
 // identity and eligibility metadata, never captions, values or patterns.
 internal static class ControlIdentity
 {
+    // Reserve the path prefix even when a visible label is an exact match.
+    public static bool IsScopedSelector(string? name) =>
+        name?.TrimStart().StartsWith("@scope:", StringComparison.Ordinal) == true;
+
     // UIA wrappers can be recreated between scans. Compare the HWND captured
     // before the read with a fresh lookup, never a cached element property.
     public static bool? ReadStable<T>(Func<T?> resolve, Func<T, nint> handle,
@@ -89,8 +93,26 @@ internal static class ControlIdentity
         return matched;
     }
 
+    public static bool ExactName(string? actual, string expected) =>
+        string.Equals(actual, expected, StringComparison.Ordinal);
+
+    public static T? Scoped<T>(T root, string[] path, Func<T, IEnumerable<T>> children,
+        Func<T, (string? Id, string? Role, bool? Password)> describe, Action<T> verify) where T : class
+    {
+        if (path.Length is < 2 or > 9 || describe(root).Id != path[0]) return null;
+        for (int i = 1; i < path.Length; i++)
+        {
+            var next = Unique(root, path[i], children, describe, scoped: true, window: i < path.Length - 1);
+            if (next == null) return null;
+            verify(next);
+            root = next;
+        }
+        return root;
+    }
+
     public static T? Unique<T>(T root, string id, Func<T, IEnumerable<T>> children,
-        Func<T, (string? Id, string? Role, bool? Password)> describe) where T : class
+        Func<T, (string? Id, string? Role, bool? Password)> describe,
+        bool scoped = false, bool window = false) where T : class
     {
         T? target = null;
         bool Visit(T parent, int depth, bool blocked)
@@ -104,9 +126,14 @@ internal static class ControlIdentity
                     info.Role is null or "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
                 if (info.Id == id)
                 {
-                    if (inaccessible || target != null) return false;
+                    if (target != null) return false;
+                    if (window ? blocked || info.Password != false || info.Role != "Window" : inaccessible)
+                        return false;
                     target = child;
                 }
+                // Count the window itself here. Only an explicit path segment
+                // enters it. Legacy unqualified IDs still require tree-wide uniqueness.
+                if (scoped && info.Role == "Window") continue;
                 if (!Visit(child, depth + 1, inaccessible)) return false;
             }
             return true;

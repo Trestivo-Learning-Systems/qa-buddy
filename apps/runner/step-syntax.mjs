@@ -11,19 +11,29 @@ export function windowsAction(step) {
     if (!validStep('fill ' + rest)) return;
     const index = rest.indexOf(' = ');
     const name = rest.slice(0, index);
-    if (!name.trim() || name.trim() !== name || name === '@id:' || name.includes('=')) return;
+    if (!name.trim() || name.trim() !== name || name === '@id:' || name.startsWith('@scope:') || name.includes('=')) return;
     return { op, name, value: rest.slice(index + 3) };
   }
   if (op !== 'shortcut' && op !== 'submit') return;
   const targets = rest.split(' -> ');
-  if (targets.length !== 2 || targets.some((s) => !s.trim() || s.trim() !== s || s === '@id:')) return;
+  if (targets.length !== 2 || targets.some((s) => !s.trim() || s.trim() !== s || s === '@id:' || s.startsWith('@scope:'))) return;
   const [name, expected] = targets;
   if (op === 'shortcut' && !/^F(?:[1-9]|1[0-2])$/.test(name)) return;
   return { op, name, expected };
 }
 export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path, status 200 or json /field = true. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome, status or json.';
+export const sensitiveIdentifier = /pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code/i;
+
 export function validStep(step, app) {
+  // Migration validates Windows paths before a target is selected.
+  const windowsSyntax = !app || app.kind === 'windows';
+  if (windowsSyntax && typeof step === 'string' && /^available\s+@scope:/.test(step)) return false;
+  if (windowsSyntax && typeof step === 'string' && /^(?:click|fill|exact-[\w-]+)\s+@scope:/.test(step)) {
+    if (step.length > 250 || step.trim() !== step) return false;
+    const match = /^(click|fill|exact-name|exact-button-text|exact-tab-selection) @scope:([\w.-]{1,80}(?:\/[\w.-]{1,80}){1,8})(?: = ([\w.-][\w .-]*))?$/.exec(step);
+    return !!match && !sensitiveIdentifier.test(match[2]) && (match[1] === 'click' ? !match[3] : !!match[3]);
+  }
   if (typeof step === 'string' && /^exact-(?:name|button-text|tab-selection) /.test(step))
     return (!app || app.kind === 'windows') && step.length <= 250 &&
       /^exact-(?:name|button-text|tab-selection) @id:[\w.-]+ = [\w.-][\w .-]*$/.test(step) && step.trim() === step;
@@ -45,7 +55,8 @@ export function validStep(step, app) {
       choices.length <= 6 &&
       new Set(choices).size === choices.length &&
       choices.every(
-        (label) => !label.includes('{{') && label && label === label.trim() && !/[|\r\n\0]/.test(label),
+        (label) => (!windowsSyntax || !label.startsWith('@scope:')) &&
+          !label.includes('{{') && label && label === label.trim() && !/[|\r\n\0]/.test(label),
       )
     );
   }

@@ -80,10 +80,12 @@ export class JsonLineAgent {
             return this.fail('Mismatched response. Check the Windows runner and agent versions');
           if (
             response.ok &&
-            (!validWindowsResponse(next.op, response, this.selectedWindow) ||
-              ((response.controls || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+            (!validWindowsResponse(next.op, response, this.selectedWindow, this.inspectedWindow) ||
+              ((response.controls || next.op.startsWith('scope.') || ['identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
           )
             return this.fail('Incomplete Windows response');
+          this.inspectedWindow = next.op === 'inspect' && response.ok
+            ? { token: response.windowToken, count: response.candidates } : undefined;
           if (next.op === 'windows' || next.op === 'selectWindow')
             this.selectedWindow = next.op === 'selectWindow' && response.ok ? response.windowToken : undefined;
           if (next.op === 'discover' && response.controls && response.candidates > 1)
@@ -152,6 +154,19 @@ export class JsonLineAgent {
   }
   call(message) {
     if (this.failure) return Promise.reject(this.failure);
+    // Older agents can interpret a scoped path as a literal visible label.
+    if (this.windows && (
+      (['lookup', 'navigate', 'taskClick', 'taskFill', 'click', 'fill', 'activate-fill', 'submit'].includes(message.op) &&
+        message.name?.trimStart().startsWith('@scope:')) ||
+      (['submit', 'shortcut', 'exploreShortcut'].includes(message.op) &&
+        message.expected?.trimStart().startsWith('@scope:'))
+    )) return Promise.reject(Error('Unsupported scoped Windows target.'));
+    if (this.windows && message.op?.startsWith('scope.')) {
+      const { token, count } = this.inspectedWindow ?? {};
+      if (this.pending.length || !token || !Number.isInteger(count) || count < 1 || count > 12 ||
+          ((count > 1 || this.selectedWindow) && token !== this.selectedWindow))
+        return Promise.reject(Error('Incomplete Windows response. Inspect the approved window before a scoped action.'));
+    }
     if (!this.child.stdin.writable) return Promise.reject(Error('Native agent is not running'));
     const id = ++this.sequence;
     const line = JSON.stringify(this.windows ? { ...message, requestId: id } : message);
@@ -173,10 +188,18 @@ export class JsonLineAgent {
   }
 }
 
-function validWindowsResponse(op, response, selectedWindow) {
+function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
   const approved = response.candidates === 1 || (selectedWindow && response.selected === true &&
     response.windowToken === selectedWindow && Number.isInteger(response.candidates) &&
     response.candidates > 1 && response.candidates <= 12);
+  if (op.startsWith('scope.')) {
+    if (!approved || !inspectedWindow || response.candidates !== inspectedWindow.count ||
+        response.windowToken !== inspectedWindow.token || response.pending === true ||
+        (response.candidates === 1 && response.selected !== undefined && response.selected !== false)) return false;
+    return op === 'scope.click' || op === 'scope.fill' ||
+      (['scope.exactName', 'scope.exactButtonText', 'scope.exactTabSelection'].includes(op) &&
+        typeof response.matched === 'boolean');
+  }
   if (op === 'windows') return Array.isArray(response.choices) && response.choices.length > 0 &&
     response.choices.length <= 12 && response.choices.length === response.candidates &&
     response.choices.every(c => Number.isSafeInteger(c?.number) && c.number > 0 && typeof c.active === 'boolean') &&
@@ -879,6 +902,8 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
       }
       if (app.kind === 'windows' && /^(shortcut|submit|activate-fill) /.test(raw)) {
         const command = windowsAction(raw);
+        if (!command && raw.includes('@scope:'))
+          throw Error('Unsupported scoped Windows target. Scoped paths require click, fill or an exact checkpoint.');
         if (!command) throw Error('Use activate-fill Label = value, shortcut F8 -> Panel or submit Button -> Results.');
         const response = await agent.call(command);
         if (Number.isSafeInteger(response.scans) && Number.isSafeInteger(response.scanMs))
@@ -886,6 +911,19 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
         return;
       }
       const { action, value } = parseStep(raw);
+      if (app.kind === 'windows' && action === 'available' && value.startsWith('@scope:'))
+        throw Error('Unsupported scoped Windows target.');
+      const scoped = app.kind === 'windows' && value?.startsWith('@scope:') &&
+        (action === 'click' || action === 'fill' || action.startsWith('exact-'));
+      if (scoped) {
+        if (!validStep(raw, app)) throw Error('Invalid scoped Windows target.');
+        if (action === 'click' || action === 'fill') {
+          const [name, input, extra] = value.split(' = ');
+          if (extra !== undefined) throw Error('Invalid scoped Windows target.');
+          await this.snapshot(true);
+          return agent.call({ op: 'scope.' + action, name, value: input });
+        }
+      }
       if (action === 'reload') throw new Error('reload is only supported for web and Electron sessions');
       if (action === 'click' || action === 'available') {
         const state = await this.snapshot(action === 'click');
@@ -924,7 +962,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
         const [name, expected] = value.split(' = ');
         if (app.kind !== 'windows' || !validStep(raw, app)) throw Error('Invalid Windows checkpoint.');
         await this.snapshot(true);
-        if (!(await agent.call({ op, name, value: expected })).matched)
+        if (!(await agent.call({ op: scoped ? 'scope.' + op : op, name, value: expected })).matched)
           throw Error(action === 'exact-name' ? 'Exact Windows control name did not match.' : 'Exact Windows property did not match.');
         return;
       }

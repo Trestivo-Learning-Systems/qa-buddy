@@ -203,11 +203,28 @@ for (const backend of ['uia3', 'uia2'])
           'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{' +
           'const {op,requestId,name,value}=JSON.parse(line); console.log(JSON.stringify({op,requestId,ok:true,backend:"' +
           backend +
-          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:(op==="exactButtonText" && name==="@id:apply" && value==="Apply now") || (op==="exactTabSelection" && name==="@id:views" && value==="History") || op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
+          '",pending:false,windowIdentity:"a".repeat(64),windowToken:"1",controls:[],text:"",candidates:1,cleanup:"closed",matched:(op==="scope.exactName" && name==="@scope:desk/ledger/balance" && value==="Paid") || (op==="exactButtonText" && name==="@id:apply" && value==="Apply now") || (op==="exactTabSelection" && name==="@id:views" && value==="History") || op==="exactName" && name==="@id:result" && value==="QA-123"}))})',
         { mode: 0o700 },
       );
       const session = await openSession({ kind: 'windows', backend, agent, path: 'demo' });
       try {
+        for (const step of [
+          'activate-fill @scope:desk/ledger/amount = 15',
+          'submit @scope:desk/ledger/save -> Done',
+          'submit Save -> @scope:desk/ledger/result',
+          'shortcut F5 -> @scope:desk/ledger/result',
+        ]) await assert.rejects(session.step(step), /Unsupported scoped/);
+        await assert.rejects(session.step('available @scope:desk/ledger/save'), /Unsupported scoped/);
+        for (const separator of [' ', '  ', ' \t']) {
+          await assert.rejects(
+            session.step('fill' + separator + '@scope:desk/ledger/amount = 15 = 20'),
+            /Invalid scoped Windows target/,
+          );
+        }
+        await session.step('fill @scope:desk/ledger/amount = 15');
+        await session.step('click @scope:desk/ledger/save');
+        await session.step('exact-name @scope:desk/ledger/balance = Paid');
+        await assert.rejects(session.step('exact-name @scope:desk/ledger/balance = Pa'), /did not match/);
         await session.step('exact-button-text @id:apply = Apply now');
         await assert.rejects(session.step('exact-button-text @id:apply = Apply'), /did not match/);
         await session.step('exact-tab-selection @id:views = History');
@@ -434,7 +451,7 @@ test('recorded blocks stay local to each action and workflow', async () => {
   for (const [body, reason] of [
     [start + '\n' + check, /:1 .*Missing End With/],
     ['End With', /:1 .*Unmatched End With/],
-    [start + '\n' + start, /:2 .*nested With/],
+    [start + '\n' + start, /:2 .*Missing End With/],
     ['With dynamicTarget', /:1 .*With target/],
     [start + '\nRunAction "Child"\nEnd With', /Child\/Script.mts:1 .*outside With/],
   ]) {
@@ -479,14 +496,16 @@ test('recorded action calls preserve quoted apostrophes and require bound inputs
     '.SwfEdit("automationid:=town").Set Parameter("Input")',
     'End With',
   ].join('\n'));
-  for (const bound of [true, false]) {
+  for (const [bound, sameRoot] of [[true, true], [false, true], [true, false], [false, false]]) {
     const call = 'RunAction "Pilot\'s Panel", oneIteration' + (bound ? ', DataTable("State")' : '');
-    const root = action('Action0', [call + " ' note", panelCheck].join('\n'));
+    const checkpoint = sameRoot ? panelCheck.replace('"Panel"', '"Board"') : panelCheck;
+    const root = action('Action0', [call + " ' note", checkpoint].join('\n'));
     const { cases } = await readUft([root, child], states);
-    if (bound) assert.equal(cases[0].script, 'fill @id:town = Ready | exact-name @id:lamp = Ready');
+    if (bound && sameRoot) assert.equal(cases[0].script, 'fill @id:town = Ready | exact-name @id:lamp = Ready');
     else {
       assert.equal(cases[0].script, '');
-      assert.match(cases[0].migrationGap, /Script.mts:2 .*Parameter/);
+      if (!bound) assert.match(cases[0].migrationGap, /Script.mts:2 .*Parameter/);
+      if (!sameRoot) assert.match(cases[0].migrationGap, /Action0\/Script.mts:2 .*Different window root/);
     }
   }
 });
@@ -596,4 +615,166 @@ test('only checkpoint calls outside quoted text count toward the final assertion
     click + 'SwfWindow("sample").Unknown("label").CheckProperty "text", "value"')]);
   assert.match(cases[0].migrationGap, /Unreachable final exact checkpoint/);
   assert.doesNotMatch(cases[0].migrationGap, /Missing final/);
+});
+
+test('mapped child windows preserve scoped operations and restore the pinned window', async () => {
+  const root = 'SwfWindow("automationid:=desk")';
+  const child = '.SwfWindow("automationid:=ledger")';
+  const calls = [
+    '.SwfEdit("automationid:=amount").Set DataTable("State")',
+    '.SwfButton("automationid:=save").Click',
+    '.SwfTab("automationid:=pages").CheckProperty "selection", DataTable("State")',
+  ];
+  const check = '.SwfButton("automationid:=balance").CheckProperty "name", DataTable("State")';
+  for (const [lines, first, last] of [
+    [['With ' + root, 'With ' + child, ...calls, 'End With', check, 'End With'], 3, 7],
+    [['With ' + root, ...calls.map(c => child + c), check, 'End With'], 2, 5],
+    [[...calls.map(c => root + child + c), root + check], 1, 4],
+  ]) {
+    const { cases } = await readUft([action('Action0', lines.join('\n'))], states);
+    const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+    classify(restored);
+    const [planned] = planManifest('', restored).plans[0].sourceCases;
+    assert.equal(planned.scenario, 'fill @scope:desk/ledger/amount = Ready | click @scope:desk/ledger/save | exact-tab-selection @scope:desk/ledger/pages = Ready | exact-name @scope:desk/balance = Ready');
+    assert.ok(planned.sourceMap[0].includes('Script.mts:' + first + ' fill'));
+    assert.ok(planned.sourceMap.at(-1).includes('Script.mts:' + last + ' exact-name'));
+  }
+});
+
+test('the same control ID retains its window path before and after End With', async () => {
+  const lines = [
+    'With Window("automationid:=desk")',
+    'With .Window("automationid:=ledger")',
+    '.WinButton("automationid:=action").Click',
+    'End With',
+    '.WinButton("automationid:=action").CheckProperty "name", DataTable("State")',
+    'End With',
+  ];
+  const { cases: [item] } = await readUft([action('Action0', lines.join('\n'))], states);
+  assert.equal(item.script, 'click @scope:desk/ledger/action | exact-name @scope:desk/action = Ready');
+  assert.equal(item.expected, 'exact-name @scope:desk/action = Ready');
+  assert.ok(item.sourceMap.includes('Script.mts:3 click'));
+  assert.ok(item.sourceMap.includes('Script.mts:5 exact-name'));
+});
+
+test('an unmapped nested edit preserves the exact checkpoint on the pinned outer window', async () => {
+  const root = 'SwfWindow("Workspace")';
+  const child = '.SwfWindow("Drawer")';
+  const edit = '.SwfEdit("automationid:=amount").Set DataTable("State")';
+  const check = '.SwfButton("automationid:=balance").CheckProperty "name", DataTable("State")';
+  for (const [lines, blocked, restored] of [
+    [['With ' + root, 'With ' + child, edit, 'End With', check, 'End With'], 3, 5],
+    [['With ' + root, child + edit, check, 'End With'], 2, 3],
+    [[root + child + edit, root + check], 1, 2],
+  ]) {
+    const { cases: [item] } = await readUft([action('Action0', lines.join('\n'))], states);
+    assert.equal(item.script, '');
+    assert.equal(item.expected, 'exact-name @id:balance = Ready');
+    assert.match(item.migrationGap, new RegExp('Script.mts:' + blocked + ' .*Map each window and control'));
+    assert.doesNotMatch(item.migrationGap, /outside With|Unmatched|Missing End With|fully qualified/i);
+    assert.ok(item.sourceMap.includes('Script.mts:' + restored + ' ' + item.expected));
+    assert.doesNotMatch(item.sourceMap, /fill|amount/);
+  }
+});
+
+test('invalid or unmapped scopes block affected lines without consuming outer blocks', async () => {
+  const root = 'Window("automationid:=desk")';
+  const child = '.Window("automationid:=ledger")';
+  const check = '.WinButton("automationid:=finish").CheckProperty "name", DataTable("State")';
+  for (const [inner, reason] of [
+    [['With Window("elsewhere")', check, 'End With'], /Different window root/],
+    [[root + child + '.WinButton("automationid:=save").Click', 'Window("elsewhere")' + check], /Different window root/],
+    [['With dynamic', 'With ' + child, check, 'End With', 'End With'], /Unresolved With scope/],
+    [['With .Window("broken"', check, 'End With'], /Unsupported With target/],
+    [['With .Window("unmapped")', check, 'End With'], /:3 .*Map each window/],
+    [[root + '.Window("unmapped")' + check], /:2 .*Map each window/],
+    [[root + child.repeat(8) + check], /exceeds 8/],
+    [[...Array(10).fill('With ' + child), check, ...Array(10).fill('End With')], /nesting exceeds/],
+  ]) {
+    const lines = ['With ' + root, ...inner, check, 'End With'];
+    const { cases: [item] } = await readUft([action('Action0', lines.join('\n'))], states);
+    assert.equal(item.script, '');
+    assert.match(item.migrationGap, reason);
+    assert.doesNotMatch(item.migrationGap, /outside With|Unmatched|Missing End With|unmapped|broken/);
+    assert.equal(item.expected, 'exact-name @scope:desk/finish = Ready');
+    assert.ok(item.sourceMap.includes('Script.mts:' + (lines.length - 1) + ' exact-name'));
+  }
+});
+
+test('equivalent literal window descriptions share a root while IDs retain exact case', async () => {
+  for (const id of ['desk', 'Desk']) {
+    const lines = [
+      'With Window("automationid:=desk")',
+      '.WinButton("automationid:=save").Click',
+      'Window("Automation Id:=' + id + '").WinObject("automationid:=status").CheckProperty "name", DataTable("State")',
+      'End With',
+    ];
+    const { cases: [item] } = await readUft([action('Action0', lines.join('\n'))], states);
+    if (id === 'desk')
+      assert.equal(item.script, 'click @scope:desk/save | exact-name @scope:desk/status = Ready');
+    else {
+      assert.equal(item.script, '');
+      assert.match(item.migrationGap, /Script.mts:3 .*Different window root/);
+    }
+  }
+});
+
+test('a mapped window root stays consistent across blocks and action calls', async () => {
+  const desk = 'Window("automationid:=desk")';
+  const other = 'Window("automationid:=archive")';
+  const click = '.Window("automationid:=ledger").WinButton("automationid:=save").Click';
+  const check = '.WinObject("automationid:=notice").CheckProperty "name", DataTable("State")';
+  for (const lines of [
+    ['With Window("Station")', '.WinButton("automationid:=save").Click', 'End With', 'Window("Annex")' + check],
+    [desk + click, other + check],
+    ['With ' + desk, click, 'End With', other + check],
+    [desk + click, 'With ' + other, check, 'End With'],
+    [other + '.WinButton("automationid:=save").Click', desk + click, desk + check],
+    ['RunAction "Write"', other + check],
+    [desk + click, 'Window("unresolved")' + check],
+  ]) {
+    const { cases: [item] } = await readUft([
+      action('Action0', lines.join('\n')), action('Write', desk + click),
+    ], states);
+    assert.equal(item.script, '');
+    assert.match(item.migrationGap, /Different window root/);
+    assert.equal(item.expected, '');
+    assert.doesNotMatch(item.migrationGap, /archive|desk/);
+  }
+});
+
+test('outer mutations verify the root before the first child checkpoint', async () => {
+  const root = 'Window("automationid:=desk")';
+  const body = [
+    'With ' + root,
+    '.WinEdit("automationid:=amount").Set DataTable("State")',
+    '.WinButton("automationid:=save").Click',
+    '.Window("automationid:=ledger").WinObject("automationid:=status").CheckProperty "name", DataTable("State")',
+    'End With',
+  ].join('\n');
+  const { cases: [item] } = await readUft([action('Action0', body)], states);
+  assert.equal(item.script, 'fill @scope:desk/amount = Ready | click @scope:desk/save | exact-name @scope:desk/ledger/status = Ready');
+  for (const invalid of ['automationid:=bad id', 'automationid:=otp', 'name:=.*']) {
+    const { cases: [blocked] } = await readUft([action('Action0', body.replace('automationid:=desk', invalid))], states);
+    assert.equal(blocked.script, '');
+    assert.match(blocked.migrationGap, /:2 .*Map each window/);
+    assert.doesNotMatch(blocked.sourceMap, /@id:/);
+  }
+});
+
+test('RunAction cannot switch unmapped windows during a pinned workflow', async () => {
+  const click = '.WinButton("automationid:=submit").Click';
+  const check = '.WinObject("automationid:=receipt").CheckProperty "name", DataTable("State")';
+  const caller = ['With Window("Studio")', click, 'RunAction "Inspect"', check, 'End With'];
+  for (const operation of [click, check]) {
+    const { cases: [item] } = await readUft([
+      action('Action0', caller.join('\n')),
+      action('Inspect', 'Window("Workshop")' + operation),
+    ], states);
+    assert.equal(item.script, '');
+    assert.match(item.migrationGap, /Inspect\/Script.mts:1 .*Different window root/);
+    assert.doesNotMatch(item.sourceMap, /Inspect\/Script.mts/);
+    assert.match(item.sourceMap, /Action0\/Script.mts:4 exact-name @id:receipt = Ready/);
+    assert.equal(item.expected, 'exact-name @id:receipt = Ready');
+  }
 });

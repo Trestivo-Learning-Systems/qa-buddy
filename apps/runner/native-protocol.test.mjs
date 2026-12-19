@@ -111,6 +111,34 @@ test('Windows shortcut and submit need a target and a distinct result argument',
   });
 });
 
+test('scoped paths cannot fall back to matching visible labels on ordinary Windows commands', async (t) => {
+  const label = '@scope:desk/ledger/action';
+  for (const step of [
+    'activate-fill ' + label + ' = 12',
+    'submit ' + label + ' -> Done',
+    'submit Apply -> ' + label,
+    'shortcut F4 -> ' + label,
+    'available ' + label,
+    'choose Apply / ' + label,
+  ]) {
+    assert.equal(windowsAction(step), undefined, step);
+    assert.equal(validStep(step), false, step);
+    assert.equal(validStep(step, { kind: 'windows' }), false, step);
+  }
+  assert.equal(windowsAction('activate-fill Note = ' + label).value, label);
+
+  // A legacy agent would accept the identical label on an unrelated control.
+  const agent = helper(t, `
+    const {name, expected} = JSON.parse(line);
+    const visible = '${label}';
+    send({...message, backend:'uia2', candidates:1, matched:name === visible || expected === visible});
+  `);
+  for (const op of ['activate-fill', 'submit', 'click', 'fill', 'lookup', 'taskClick', 'taskFill', 'navigate'])
+    await assert.rejects(agent.call({ op, name: label, value: '12', expected: 'Done' }), /Unsupported scoped/);
+  for (const op of ['submit', 'shortcut', 'exploreShortcut'])
+    await assert.rejects(agent.call({ op, name: 'F4', expected: label }), /Unsupported scoped/);
+});
+
 test('Windows activation failures expose a fixed owner diagnostic and discard provider details', async (t) => {
   const agent = helper(
     t,
@@ -294,3 +322,73 @@ for (const backend of ['uia2', 'uia3']) {
     await agent.close();
   });
 }
+
+test('scoped Windows commands require complete ID paths and verified responses', async (t) => {
+  const windows = { kind: 'windows' };
+  const good = 'exact-name @scope:desk/ledger/state = Paid';
+  assert.ok(validStep(good, windows));
+  assert.ok(!validStep(good, { kind: 'web' }));
+  assert.ok(validStep('click @scope:desk/state', windows));
+  assert.ok(validStep('fill @scope:desk/amount = 15', windows));
+  for (const malformed of [
+    'fill  @scope:desk/amount = 15',
+    'fill @scope:desk/amount = 15 = 20',
+    'fill  @scope:desk/amount = 15 = 20',
+    'fill \t@scope:desk//amount = 15',
+    'fill  @scope:desk/amount = ',
+  ]) {
+    assert.equal(validStep(malformed, windows), false);
+    assert.equal(validStep(malformed), false);
+  }
+  for (const bad of ['state', 'desk/', '/state', 'desk//state', 'desk/ledger/otp', 'desk/ledger/state|click',
+    'desk/' + 'pane/'.repeat(8) + 'state']) {
+    assert.ok(!validStep('click @scope:' + bad, windows));
+    assert.ok(!validStep('fill @scope:' + bad + ' = Paid', windows));
+  }
+  for (const op of ['scope.exactName', 'scope.exactButtonText', 'scope.exactTabSelection']) {
+    const agent = helper(t, `send({...message, backend:'uia2', candidates:1, windowToken:'41',
+      pending:false, text:'', controls:[], windowIdentity:'a'.repeat(64)})`);
+    await agent.call({ op: 'inspect' });
+    await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
+  }
+});
+
+test('scoped results must identify the inspected window and retain its approved candidate count', async (t) => {
+  for (const op of ['scope.click', 'scope.fill', 'scope.exactName', 'scope.exactButtonText', 'scope.exactTabSelection']) {
+    for (const [count, choose, change] of [
+      [1, false, { candidates: null }],
+      [1, false, { candidates: 0 }],
+      [1, false, { candidates: 2 }],
+      [1, false, { selected: true }],
+      [1, false, { windowToken: null }],
+      [1, false, { windowToken: '42' }],
+      [2, false, { selected: true }],
+      [2, true, { selected: false }],
+      [2, true, { windowToken: '42' }],
+      [2, true, { candidates: 3 }],
+      [2, true, { candidates: 1, selected: false }],
+      [1, false, null],
+      [2, true, null],
+    ]) {
+      const agent = helper(t, `
+        const target = { ...message, backend: 'uia2', candidates: ${count}, windowToken: '41' };
+        if (op === 'selectWindow') return send(target);
+        if (op === 'inspect') return send({ ...target, pending: false, text: '', controls: [], windowIdentity: 'a'.repeat(64) });
+        send({ ...target, selected: ${choose}, matched: true, ...${JSON.stringify(change)} });
+      `);
+      if (choose) await agent.call({ op: 'selectWindow', choice: 1 });
+      await agent.call({ op: 'inspect' });
+      if (change) {
+        await assert.rejects(agent.call({ op }), /Incomplete Windows response/);
+        if (count > 1 && !choose) {
+          assert.equal(agent.sequence, 1, 'An ambiguous inspection must stop dispatch');
+          await agent.close();
+        }
+      }
+      else {
+        assert.equal((await agent.call({ op })).windowToken, '41');
+        await agent.close();
+      }
+    }
+  }
+});

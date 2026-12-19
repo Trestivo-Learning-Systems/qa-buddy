@@ -1,7 +1,5 @@
 import { delimitedRows } from './documents.js';
-import { validStep } from '../runner/step-syntax.mjs';
-
-const sensitiveIdentifier = /pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code/i;
+import { sensitiveIdentifier, validStep } from '../runner/step-syntax.mjs';
 
 async function decode(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -19,26 +17,114 @@ function repository(xml) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error();
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.querySelector('parsererror')) throw Error();
-  const ids = new Map();
+  const entries = new Map();
+  const ancestors = new WeakMap();
+  const objects = [];
+  let hierarchical = false;
   for (const obj of doc.getElementsByTagNameNS('*', 'Object')) {
-    const props = [...obj.getElementsByTagNameNS('*', 'Property')].filter(
-      (p) => p.parentElement?.parentElement === obj && /^automation ?id$/i.test(p.getAttribute('Name')),
-    );
     const key = obj.getAttribute('Name')?.toLowerCase();
-    const value = props[0]?.firstElementChild;
-    if (key && props.length)
-      ids.set(
-        key,
-        ids.has(key) ||
-          props.length !== 1 ||
-          value?.localName !== 'Value' ||
-          value.getAttribute('RegularExpression') === 'true'
-          ? null
-          : value.textContent,
-      );
+    // XML wrappers such as ChildObjects do not add a scope. Keep even
+    // unnamed ancestors so an unknown level cannot disappear from the path.
+    let owner = obj.parentElement;
+    while (owner && !ancestors.has(owner)) owner = owner.parentElement;
+    const parent = ancestors.get(owner);
+    if (parent) hierarchical = true;
+    const entry = { key, parent, id: undefined };
+    objects.push(entry);
+    ancestors.set(obj, entry);
+    if (!key) continue;
+    entries.set(key, entries.has(key) ? null : entry);
   }
-  if (!ids.size) throw Error();
-  return ids;
+  // A misplaced ID is an invalid mapping, never permission to use the pin
+  // alone. Attribute each property to its nearest object, even in a tree.
+  for (const prop of doc.getElementsByTagNameNS('*', 'Property')) {
+    if (!/^automation ?id$/i.test(prop.getAttribute('Name')?.trim())) continue;
+    let owner = prop.parentElement;
+    while (owner && !ancestors.has(owner)) owner = owner.parentElement;
+    const entry = ancestors.get(owner);
+    if (!entry) throw Error();
+    const value = prop.firstElementChild;
+    if (
+      entry.id !== undefined ||
+      prop.parentElement.localName !== 'Description' ||
+      prop.parentElement.parentElement !== owner ||
+      !/^automation ?id$/i.test(prop.getAttribute('Name')) ||
+      value?.localName !== 'Value' ||
+      value.nextElementSibling ||
+      // Element navigation skips text and CDATA beside the literal.
+      Array.prototype.some.call(prop.childNodes, node =>
+        (node.nodeType === 3 || node.nodeType === 4) && /[^\t\n\r ]/.test(node.nodeValue)) ||
+      value.childNodes.length !== 1 ||
+      ![3, 4].includes(value.firstChild.nodeType) || // Text or CDATA only.
+      (value.hasAttribute('RegularExpression') &&
+        !/^(false|0)$/i.test(value.getAttribute('RegularExpression')))
+    ) entry.id = null;
+    else entry.id = value.firstChild.nodeValue;
+  }
+  // Sensitivity depends on the operation and selector. Check it when the
+  // mapping is used, independently of unrelated entries in the export.
+  if (![...entries.values()].some(entry =>
+    typeof entry?.id === 'string' && /^[\w.-]{1,80}$/.test(entry.id)
+  )) throw Error();
+  // Index physical paths independently of names, including unnamed and
+  // duplicate objects. An ID only identifies a sibling within its parent.
+  const pathNames = new Map();
+  if (hierarchical) {
+    for (const entry of objects) {
+      // A pin-only selector searches the entire pinned subtree. Count
+      // collisions even below unnamed or unmapped intermediate objects.
+      if (!entry.parent && entry.id === undefined) entry.pinIds = new Map();
+      else if (entry.parent?.pinIds) {
+        const ids = entry.parent.pinIds;
+        entry.pinIds = ids;
+        if (typeof entry.id === 'string') ids.set(entry.id, ids.has(entry.id) ? null : entry);
+      }
+      if (typeof entry.id !== 'string' || !/^[\w.-]{1,80}$/.test(entry.id)) continue;
+      if (entry.parent && !entry.parent.path) continue;
+      const path = (entry.parent?.path ?? '') + '/' + entry.id;
+      // Allow a final control below the deepest supported window.
+      if (path.split('/').length > maxWindows + 2) continue;
+      entry.path = path;
+      pathNames.set(path, pathNames.has(path) ? null : entry.key || null);
+    }
+  }
+  return {
+    pathNames,
+    has: (key) => entries.has(key),
+    pinName(key, id) {
+      const root = entries.get(key);
+      const match = root?.pinIds?.get(id);
+      if (match === undefined) return undefined;
+      return match?.parent === root ? match.key || null : null;
+    },
+    resolve(key, windows, windowNames) {
+      const entry = entries.get(key);
+      if (!entry) return null;
+      // Flat exports supply independent IDs. A tree must match all the
+      // way to its root, including when a script mixes names and literal IDs.
+      if (hierarchical) {
+        let parent = entry.parent;
+        if (windows.length === 1 && windows[0].id === undefined) {
+          const root = entries.get(windows[0].label.toLowerCase());
+          return root && !root.parent && root === parent && root.pinIds?.get(entry.id) === entry
+            ? entry.id : null;
+        }
+        for (let i = windows.length - 1; i >= 0; i--) {
+          const { label, id } = windows[i];
+          if (!parent?.path || entries.get(parent.key) !== parent || parent.id !== id)
+            return null;
+          if (!literalId.test(label) && parent.key !== label.toLowerCase()) return null;
+          if (windowNames.has(parent.path) && windowNames.get(parent.path) !== parent.key) return null;
+          parent = parent.parent;
+        }
+        if (parent) return null;
+        // Only a complete match can establish names for later actions.
+        for (parent = entry.parent; parent; parent = parent.parent)
+          windowNames.set(parent.path, parent.key);
+      }
+      return entry.id;
+    },
+  };
 }
 
 function actionNames(text) {
@@ -65,7 +151,38 @@ function statement(raw) {
   return raw;
 }
 
-const windowPrefix = /^(?:Window|WpfWindow|SwfWindow)\("(?:[^"]|"")+"\)/i;
+const maxWindows = 8;
+const literalId = /^automation ?id:=(\w[\w.-]*)$/i;
+const windowPrefix = /^(?:Window|WpfWindow|SwfWindow)\("((?:[^"]|"")+)"\)/i;
+const mapWindows = 'Map each window and control to a unique non-sensitive AutomationId using literal descriptions or repository XML, starting at the pinned window.';
+
+function sameRoot(a, b) {
+  // A literal can confirm an exact ID, but an ID cannot establish that
+  // two different repository names refer to the same pinned window.
+  return a.id === b.id && (a.label.toLowerCase() === b.label.toLowerCase() ||
+    (typeof a.id === 'string' && (literalId.test(a.label) || literalId.test(b.label))));
+}
+
+function windowPath(text, parent, mappedId) {
+  const relative = text.startsWith('.');
+  const windows = relative ? parent?.slice() : [];
+  if (!windows) return {};
+  let rest = relative ? text.slice(1) : text;
+  for (;;) {
+    const match = windowPrefix.exec(rest);
+    if (!match) break;
+    if (windows.length >= maxWindows) return { excessive: true };
+    // Bind once, including missing and ambiguous mappings. A later repository
+    // load can supply new controls but cannot change an open With target.
+    const label = match[1].replaceAll('""', '"');
+    windows.push({ label, id: mappedId(label, windows) });
+    rest = rest.slice(match[0].length);
+    if (!rest) return { windows, control: '' };
+    if (!rest.startsWith('.')) return {};
+    rest = rest.slice(1);
+  }
+  return windows.length ? { windows, control: '.' + rest } : {};
+}
 
 function checkpointCall(line) {
   // Ignore literal content, including doubled quotes and unterminated strings.
@@ -411,6 +528,27 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
       };
       let blockedCheckpoint = false,
         dependencyBlocked = false;
+      // RunAction shares the runner pin, but each action owns its With stack.
+      // Even without a repository mapping, distinct labels cannot share one pin.
+      let workflowRoot, firstUnscoped;
+      // A unique runtime match cannot distinguish two logical windows that
+      // collapse to the same path. Keep names across End With and RunAction.
+      const windowNames = new Map();
+      const controlNames = new Map();
+      function conflictingChild(windows) {
+        let path = '';
+        for (const [index, { label, id }] of windows.entries()) {
+          if (!id || !/^[\w.-]{1,80}$/.test(id)) break;
+          path += '/' + id;
+          // Literal references neither establish nor erase a logical name.
+          if (!index || literalId.test(label)) continue;
+          const name = label.toLowerCase();
+          if (windowNames.has(path) && windowNames.get(path) !== name) return true;
+          windowNames.set(path, name);
+        }
+        return false;
+      }
+      const childConflict = 'Conflicting child window names. ' + mapWindows;
       async function visit(key, param, caller) {
         const action = actions.get(key);
         // A shared action has no access to its caller's private action or repository namespace.
@@ -427,7 +565,93 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
           return;
         }
         active.add(key);
-        let withAt;
+        const blocks = [];
+        // A late mapping can verify the pin for a single window. Keep the
+        // original path intact: it cannot prove previously bound ancestry.
+        function effectiveRoot(root) {
+          if (root.id !== undefined) return root;
+          const id = mappedId(root.label, []);
+          return id === undefined ? root : { ...root, id };
+        }
+        function reconcileMappings() {
+          // Add and RunAction can both expand the visible repositories. Recheck
+          // bound names against their original ancestry without rebinding them
+          // or mutating a root shared with an earlier operation.
+          for (const { windows } of blocks) {
+            if (!windows) continue;
+            for (const [index, { label, id }] of windows.entries()) {
+              if (typeof id === 'string' && !literalId.test(label) &&
+                  mappedId(label, windows.slice(0, index)) !== id) {
+                windows[index] = { label, id: null };
+              }
+            }
+          }
+          if (!workflowRoot || workflowRoot.id !== undefined) return;
+          workflowRoot = effectiveRoot(workflowRoot);
+          if (workflowRoot.id !== undefined && firstUnscoped) {
+            record(gaps, firstUnscoped + ' — Window mapping loaded after this step. Load a unique root AutomationId before the first control operation.');
+          }
+        }
+        // Check every enclosing root so an intervening literal With cannot
+        // hide a conflicting logical name.
+        const conflictsWithBlock = root => blocks.some(block =>
+          block.windows && !sameRoot(effectiveRoot(root), effectiveRoot(block.windows[0])));
+        let overflow = 0;
+        const visibleRepositories = () => [...loaded].filter(visible).map(path => repos.get(path));
+        // Check every prefix through the control, even for literal IDs
+        // and repositories loaded after the With target was bound.
+        function ambiguousPath(parts) {
+          const repositories = visibleRepositories();
+          const resolved = [];
+          let path = '';
+          for (const [index, { label, id }] of parts.entries()) {
+            path += '/' + id;
+            // A literal still refers to the name bound before a later
+            // repository load, even when every segment is an ID.
+            const control = index === parts.length - 1;
+            const names = control ? controlNames : windowNames;
+            const key = control ? '@scope:' + path.slice(1) : path;
+            const literal = literalId.test(label);
+            let name = literal ? names.get(key) : label.toLowerCase();
+            for (const repo of repositories) {
+              const mapped = repo?.pathNames.get(path);
+              if (mapped === undefined) continue;
+              if (!mapped || (name && name !== mapped)) return true;
+              name = mapped;
+            }
+            if (literal && name) resolved.push([names, key, name]);
+          }
+          // A shared action may not see the caller's repository. Retain
+          // its evidence only after every prefix agrees.
+          for (const [names, key, name] of resolved) names.set(key, name);
+          return false;
+        }
+        function ambiguousPin(root, obj, id) {
+          // A flat export can supply the ID while a tree identifies its
+          // owner under the pin. Both must describe the same control.
+          let name = literalId.test(obj) ? controlNames.get('@id:' + id) : obj.toLowerCase();
+          for (const repo of visibleRepositories()) {
+            const mapped = repo?.pinName(root.label.toLowerCase(), id);
+            if (mapped === undefined) continue;
+            if (!mapped || (name && name !== mapped)) return true;
+            name = mapped;
+          }
+          if (literalId.test(obj) && name) controlNames.set('@id:' + id, name);
+          return false;
+        }
+        function mappedId(obj, windows) {
+          const direct = literalId.exec(obj);
+          if (direct) return direct[1];
+          const key = obj.toLowerCase();
+          const repositories = visibleRepositories();
+          // A rejected export cannot establish that a logical root is unmapped.
+          if (repositories.includes(null)) return null;
+          const matches = repositories.filter((repo) => repo.has(key));
+          if (matches.length > 1) return null;
+          const id = matches[0]?.resolve(key, windows, windowNames);
+          return id === undefined && obj.includes(':=') ? null : id;
+        }
+        reconcileMappings();
         for (const [i, line] of lines.entries()) {
           const at = path + ':' + (i + 1);
           if (--budget < 0 || output > outputShare) {
@@ -441,21 +665,33 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
           }
           if (!line || /^('|Rem(?:\s|$)|Option Explicit$)/i.test(line)) continue;
           const gap = (reason) => record(gaps, at + ' — ' + reason);
+          const parent = overflow ? null : blocks.at(-1)?.windows;
+          if (/^With\b/i.test(line)) {
+            if (blocks.length >= maxWindows) {
+              if (!overflow) gap('With nesting exceeds ' + maxWindows + ' levels.');
+              overflow++;
+              continue;
+            }
+            const target = line.length <= 4096 ? line.replace(/^With\s+/i, '') : '';
+            const parsed = windowPath(target, parent, mappedId);
+            // An absolute With starts over at the root. It cannot switch the runner's pin.
+            const differentRoot = parsed.windows && conflictsWithBlock(parsed.windows[0]);
+            const conflict = parsed.control === '' && !differentRoot && conflictingChild(parsed.windows);
+            const windows = parsed.control === '' && !differentRoot && !conflict ? parsed.windows : null;
+            blocks.push({ at, windows });
+            if (parsed.excessive) gap('Window path exceeds ' + maxWindows + ' levels.');
+            else if (differentRoot) gap('Different window root. Map a separate workflow to that pinned window.');
+            else if (conflict) gap(childConflict);
+            else if (!windows) gap('Unsupported With target. ' + mapWindows);
+            continue;
+          }
           if (line.length > 4096) {
             gap('Statement too long');
             continue;
           }
-          if (/^With\b/i.test(line)) {
-            const target = line.replace(/^With\s+/i, '');
-            if (withAt) gap('Unsupported nested With. Use fully qualified window calls.');
-            else if (windowPrefix.exec(target)?.[0] !== target)
-              gap('Unsupported With target. Map a single literal window.');
-            else withAt = at;
-            continue;
-          }
           if (/^End\s+With$/i.test(line)) {
-            if (!withAt) gap('Unmatched End With. Add a matching With window.');
-            withAt = undefined;
+            if (overflow) overflow--;
+            else if (!blocks.pop()) gap('Unmatched End With. Add a matching With window.');
             continue;
           }
           const data = (expr) => {
@@ -537,6 +773,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
               } else await visit(target, inputs, at);
             }
             if (budget < 0) return;
+            reconcileMappings();
             continue;
           }
           const add = /^RepositoriesCollection\.Add\s+"([^"]+)"$/i.exec(line);
@@ -566,17 +803,24 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
                 record(trace, at + ' Repository');
               } catch {
                 repos.set(paths[0], null);
+                loaded.add(paths[0]);
                 gap('Unsupported repository. Export XML with AutomationId.');
               }
+            reconcileMappings();
             continue;
           }
-          // Window names are not runner selectors. Both forms use the same control resolver.
-          const control = line.replace(windowPrefix, '');
+          const { windows, control = line, excessive } = windowPath(line, parent, mappedId);
+          if (excessive || (line.startsWith('.') && blocks.length && !parent)) {
+            if (checkpointCall(line)) blockedCheckpoint = true;
+            gap(excessive ? 'Window path exceeds ' + maxWindows + ' levels.' :
+              'Unresolved With scope. ' + mapWindows);
+            continue;
+          }
           const op =
             /^\.(WinButton|WinEdit|WinObject|WinStatic|WpfButton|WpfEdit|WpfObject|SwfButton|SwfEdit|SwfObject|SwfTab)\("([^"]+)"\)\.(Click|Set\s+.+|CheckProperty\s+"([^"]+)"\s*,\s*(.+))$/i.exec(
               control,
             );
-          if (line.startsWith('.') && !withAt) {
+          if (line.startsWith('.') && !blocks.length) {
             if (checkpointCall(line)) blockedCheckpoint = true;
             gap('Relative call outside With. Qualify the window or add a With block.' +
               (op ? '' : ' ' + unsupported(line)));
@@ -588,6 +832,38 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             gap(unsupported(control));
             continue;
           }
+          const root = effectiveRoot(windows[0]);
+          const rootId = root.id;
+          // A pin-only operation did not verify the ancestor ID. A later
+          // mapping can describe that window, but cannot prove a child path
+          // shares the root used by the earlier operation.
+          if (firstUnscoped && windows.length > 1 && typeof windows[0].id === 'string') {
+            if (checkpointCall(line)) blockedCheckpoint = true;
+            gap('Different window root cannot be ruled out. ' + mapWindows +
+              ' Load the repository before the first control operation.');
+            continue;
+          }
+          // A qualified literal inside a named With still has to agree
+          // with the logical root established by earlier operations.
+          const operationRoot = effectiveRoot(blocks.find(block => block.windows && !literalId.test(block.windows[0].label))
+            ?.windows[0] ?? root);
+          const namedRoot = typeof rootId === 'string' && !literalId.test(operationRoot.label);
+          const rootPath = '/' + rootId;
+          if (conflictsWithBlock(windows[0]) ||
+              (namedRoot && windowNames.has(rootPath) &&
+                windowNames.get(rootPath) !== operationRoot.label.toLowerCase()) ||
+              (workflowRoot && !sameRoot(operationRoot, workflowRoot))) {
+            if (checkpointCall(line)) blockedCheckpoint = true;
+            gap('Different window root. Map a separate workflow to that pinned window.');
+            continue;
+          }
+          if (conflictingChild(windows)) {
+            if (checkpointCall(line)) blockedCheckpoint = true;
+            gap(childConflict);
+            continue;
+          }
+          if (namedRoot) windowNames.set(rootPath, operationRoot.label.toLowerCase());
+          if (!workflowRoot || literalId.test(workflowRoot.label)) workflowRoot = operationRoot;
           const [, kind, obj, method, property, expression] = op;
           const checkpoint = /^CheckProperty\b/i.test(method);
           blockedCheckpoint = checkpoint;
@@ -604,14 +880,23 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             gap(unsupported(control));
             continue;
           }
-          const direct = /^automation ?id:=(\w[\w.-]*)$/i.exec(obj);
-          const matches = [...loaded]
-            .filter(visible)
-            .map((path) => repos.get(path))
-            .filter((r) => r.has(obj.toLowerCase()));
-          const id = direct?.[1] ?? (matches.length === 1 && matches[0].get(obj.toLowerCase()));
+          const selectorWindows = windows.length === 1 ? [root] : windows;
+          const scoped = selectorWindows.length > 1 || selectorWindows[0].id !== undefined;
+          const id = mappedId(obj, selectorWindows);
+          let selector = '@id:' + id;
+          if (scoped) {
+            const parts = [...selectorWindows, { label: obj, id }];
+            const pathIds = parts.map(part => part.id);
+            if (pathIds.some((part) => !part || !/^[\w.-]{1,80}$/.test(part) || sensitiveIdentifier.test(part)) ||
+                ambiguousPath(parts)) {
+              gap('Missing, sensitive or ambiguous ' + (windows.length > 1 ? 'nested ' : '') + 'mapping. ' + mapWindows);
+              continue;
+            }
+            selector = '@scope:' + pathIds.join('/');
+          }
           if (
             typeof id !== 'string' ||
+            (!scoped && ambiguousPin(root, obj, id)) ||
             !/^[\w.-]{1,80}$/.test(id) ||
             /password|secret|token|passcode/i.test(id) ||
             (operation !== 'exact-name' && sensitiveIdentifier.test(id))
@@ -619,8 +904,18 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             gap('Missing, ambiguous or sensitive control. Map a unique non-sensitive AutomationId.');
             continue;
           }
+          // Flat exports have no parent links. Compare the full selectors
+          // established by the script, including across action boundaries.
+          if (!literalId.test(obj)) {
+            const name = obj.toLowerCase();
+            if (controlNames.has(selector) && controlNames.get(selector) !== name) {
+              gap('Conflicting control names. ' + mapWindows);
+              continue;
+            }
+            controlNames.set(selector, name);
+          }
           let step;
-          if (/^click$/i.test(method)) step = 'click @id:' + id;
+          if (/^click$/i.test(method)) step = 'click ' + selector;
           else {
             const fill = /^set\s/i.test(method);
             const literal = checkpoint && operation !== 'exact-name' && /^"(?:[^"]|"")*"$/.test(expression);
@@ -639,16 +934,18 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
                 'Literal or unsupported value withheld.');
               continue;
             }
-            step = (fill ? 'fill ' : operation + ' ') + '@id:' + id + ' = ' + value;
+            step = (fill ? 'fill ' : operation + ' ') + selector + ' = ' + value;
           }
-          if (!validStep(step, { kind: 'windows' })) gap('Invalid Windows step');
+          if (!validStep(step, { kind: 'windows' }))
+            gap(selector.startsWith('@scope:') ? 'Use shorter mapped IDs and values to fit 250 characters.' : 'Invalid Windows step');
           else {
             blockedCheckpoint = checkpoint && gaps.length > 0;
+            if (!scoped) firstUnscoped ??= at;
             steps.push(step);
             record(trace, at + ' ' + step);
           }
         }
-        if (withAt) record(gaps, withAt + ' — Missing End With. Close the block in this action.');
+        for (const block of blocks) record(gaps, block.at + ' — Missing End With. Close the block in this action.');
         active.delete(key);
       }
       if (descriptorErrors.has(root)) {

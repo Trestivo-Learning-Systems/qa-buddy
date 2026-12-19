@@ -34,7 +34,8 @@ while ((line = Console.ReadLine()) is not null)
     protocol.WriteLine(JsonSerializer.Serialize(response with
     {
         RequestId = command?.RequestId, Op = command?.Op, Backend = agent.Backend,
-        Candidates = agent.Count, ElapsedMs = agent.Elapsed, Cleanup = agent.Cleanup
+        Candidates = response.Candidates > 0 ? response.Candidates : agent.Count,
+        ElapsedMs = agent.Elapsed, Cleanup = agent.Cleanup
     }, options));
     protocol.Flush();
 }
@@ -68,6 +69,26 @@ sealed class DesktopAgent : IDisposable
     public string Cleanup { get; private set; } = "none";
 
     public async Task<Response> Handle(Command command)
+    {
+        // Distinct operations make older agents refuse scoped requests.
+        bool scoped = command.Op is "scope.click" or "scope.fill" or "scope.exactName"
+            or "scope.exactButtonText" or "scope.exactTabSelection";
+        if (scoped)
+        {
+            if (command.Name == null || command.Name.Length > 250 ||
+                !Regex.IsMatch(command.Name, @"\A@scope:[a-zA-Z0-9_.-]{1,80}(/[a-zA-Z0-9_.-]{1,80}){1,8}\z") ||
+                SensitiveIdentifier.IsMatch(command.Name))
+                throw new Refusal("Expected a mapped window path and control AutomationId.");
+            // A click may open or close a dialog. Report the verified target at dispatch.
+            var owner = CheckPin();
+            var count = Count;
+            var result = await Dispatch(command with { Op = command.Op![6..] }, true);
+            return result with { Candidates = count, Selected = count > 1, WindowToken = owner.Cookie.ToString() };
+        }
+        return await Dispatch(command, false);
+    }
+
+    private async Task<Response> Dispatch(Command command, bool scoped)
     {
         switch (command.Op)
         {
@@ -119,11 +140,13 @@ sealed class DesktopAgent : IDisposable
             case "lookup": return Lookup(command.Name);
             case "exactButtonText":
             case "exactTabSelection":
-                return FormsCheckpoint(command);
+                return FormsCheckpoint(command, scoped);
             case "exactName":
-                if (command.Name?.StartsWith("@id:", StringComparison.Ordinal) != true || string.IsNullOrWhiteSpace(command.Value))
+                if (!scoped && command.Name?.StartsWith("@id:", StringComparison.Ordinal) != true || string.IsNullOrWhiteSpace(command.Value))
                     throw new Refusal("Expected an AutomationId and visible name.");
-                var equal = Unique(command.Name).Name == command.Value;
+                var equal = scoped
+                    ? ControlIdentity.ExactName(ScopedTarget(Resolve(CheckPin()), command.Name!).Name, command.Value)
+                    : Unique(command.Name).Name == command.Value;
                 CheckPin();
                 return new(true, Matched: equal);
             case "contains":
@@ -135,12 +158,13 @@ sealed class DesktopAgent : IDisposable
             case "shortcut":
             case "submit": return await Transition(command);
             case "taskClick": return Activate(TaskTarget(command, "button"));
-            case "click": return Activate(FindNamed(command.Name));
+            case "click": return Activate(scoped ? ScopedTarget(Resolve(CheckPin()), command.Name!) : FindNamed(command.Name));
             case "taskFill":
             case "activate-fill":
             case "fill":
                 if (command.Value == null) throw new Refusal("Fill requires a value.");
-                var field = command.Op == "taskFill" ? TaskTarget(command, "input") : FindNamed(command.Name);
+                var field = command.Op == "taskFill" ? TaskTarget(command, "input") :
+                    scoped ? ScopedTarget(Resolve(CheckPin()), command.Name!) : FindNamed(command.Name);
                 if (!field.Patterns.Value.IsSupported || field.Properties.IsPassword.ValueOrDefault)
                     throw new Refusal("No safe value operation is available.");
                 if (command.Op == "activate-fill")
@@ -191,7 +215,7 @@ sealed class DesktopAgent : IDisposable
     public Response Failure(string? op, Exception error)
     {
         var reason = error is Refusal ? error.Message : "Windows automation failed. Check the interactive session and refresh.";
-        if (op is "exactButtonText" or "exactTabSelection")
+        if (op is "exactButtonText" or "exactTabSelection" or "scope.exactButtonText" or "scope.exactTabSelection")
         {
             if (error is FlaUI.Core.Exceptions.PropertyNotSupportedException)
                 reason = "A required automation property is unavailable.";
@@ -489,7 +513,9 @@ sealed class DesktopAgent : IDisposable
         Control Describe(Item c)
         {
             var uniqueId = c.Id.Length > 0 && ids[c.Id] == 1;
-            var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 && !c.Name.StartsWith("@id:");
+            var uniqueName = c.Name.Length > 0 && names[c.Name] == 1 &&
+                !c.Name.StartsWith("@id:", StringComparison.Ordinal) &&
+                !ControlIdentity.IsScopedSelector(c.Name);
             var selector = uniqueId ? "@id:" + c.Id : uniqueName ? c.Name : null;
             string? receipt = null;
             if (c.Type == ControlType.Edit && selector != null && fills.TryGetValue((candidate, selector), out var prior))
@@ -697,6 +723,8 @@ sealed class DesktopAgent : IDisposable
     private Item[] Matches(string? name, Window window)
     {
         if (string.IsNullOrWhiteSpace(name)) throw new Refusal("A visible control name is required.");
+        if (ControlIdentity.IsScopedSelector(name))
+            throw new Refusal("Scoped paths require a scoped Windows operation.");
         var key = name.Trim();
         return Visible(window)
             .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
@@ -716,30 +744,34 @@ sealed class DesktopAgent : IDisposable
     }
 
     // Count IDs before visibility and role filtering. Never read unrelated names or values.
-    private AutomationElement FormsTarget(Window window, string id)
+    private (string? Id, string? Role, bool? Password) DescribeTarget(AutomationElement child)
     {
-        return ControlIdentity.Unique<AutomationElement>(window, id,
-            parent => parent.FindAllChildren(),
-            child =>
-            {
-                if (child.Properties.ProcessId.ValueOrDefault != App.Pid)
-                    throw new Refusal("Cannot verify control ownership.");
-                // UIA can omit the ID on chrome and structural nodes. An absent
-                // ID cannot match, but descendants still participate in uniqueness.
-                return (child.Properties.AutomationId.ValueOrDefault,
-                    child.Properties.ControlType.TryGetValue(out var type) ? type.ToString() : null,
-                    child.Properties.IsPassword.TryGetValue(out var password) ? password : null);
-            }) ?? throw new Refusal("Missing, inaccessible or ambiguous AutomationId.");
+        if (child.Properties.ProcessId.ValueOrDefault != App.Pid)
+            throw new Refusal("Cannot verify control ownership.");
+        // UIA can omit the ID on chrome and structural nodes. An absent
+        // ID cannot match, but descendants still participate in uniqueness.
+        return (child.Properties.AutomationId.ValueOrDefault,
+            child.Properties.ControlType.TryGetValue(out var type) ? type.ToString() : null,
+            child.Properties.IsPassword.TryGetValue(out var password) ? password : null);
     }
+
+    private AutomationElement FormsTarget(Window window, string id) =>
+        ControlIdentity.Unique<AutomationElement>(window, id, parent => parent.FindAllChildren(), DescribeTarget)
+            ?? throw new Refusal("Missing, inaccessible or ambiguous AutomationId.");
+
+    private AutomationElement ScopedTarget(Window window, string name) =>
+        ControlIdentity.Scoped<AutomationElement>(window, name[7..].Split('/'),
+            parent => parent.FindAllChildren(), DescribeTarget, VerifyReadable)
+            ?? throw new Refusal("Map each window and control to a unique accessible AutomationId.");
 
     private static readonly Regex SensitiveIdentifier = new(
         @"pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private Response FormsCheckpoint(Command command)
+    private Response FormsCheckpoint(Command command, bool scoped)
     {
         formsStage = FormsStage.Input;
-        if (command.Name == null || !Regex.IsMatch(command.Name, @"\A@id:[\w.-]{1,80}\z") ||
+        if (command.Name == null || !scoped && !Regex.IsMatch(command.Name, @"\A@id:[\w.-]{1,80}\z") ||
             SensitiveIdentifier.IsMatch(command.Name) ||
             string.IsNullOrWhiteSpace(command.Value))
             throw new Refusal("Expected a non-sensitive AutomationId and an exact value.");
@@ -750,10 +782,10 @@ sealed class DesktopAgent : IDisposable
         AutomationElement ResolveTarget()
         {
             formsStage = rechecking ? FormsStage.Recheck : FormsStage.Tree;
-            var element = FormsTarget(Resolve(owner), command.Name[4..]);
+            var element = scoped ? ScopedTarget(Resolve(owner), command.Name) : FormsTarget(Resolve(owner), command.Name[4..]);
             formsStage = FormsStage.Target;
             if (element.ControlType != (button ? ControlType.Button : ControlType.Tab) ||
-                element.Properties.AutomationId.ValueOrDefault != command.Name[4..])
+                element.Properties.AutomationId.ValueOrDefault != (scoped ? command.Name.Split('/')[^1] : command.Name[4..]))
                 throw new Refusal("Cannot verify a unique Windows Forms control of the requested type.");
             VerifyReadable(element);
             return element;

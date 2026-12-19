@@ -65,6 +65,49 @@ var eligible = new TestControl("Action", "Button", false);
 TestControl? Resolve(params TestControl[] children) =>
     ControlIdentity.Unique(new TestControl("Root", "Window", false, children), "Action",
         node => node.Children, node => (node.Id, node.Role, node.Password));
+TestControl? Scoped(params TestControl[] children) =>
+    ControlIdentity.Scoped(new TestControl("Desk", "Window", false, children), ["Desk", "Ledger", "Action"],
+        node => node.Children, node => (node.Id, node.Role, node.Password), _ => { });
+TestControl? Outer(string rootId, params TestControl[] children) =>
+    ControlIdentity.Scoped(new TestControl(rootId, "Window", false, children), ["Desk", "Action"],
+        node => node.Children, node => (node.Id, node.Role, node.Password), _ => { });
+Check(Outer("Desk", eligible) == eligible);
+Check(Outer("Wrong", eligible) == null);
+// A late repository mapping must reject even a unique matching control on another pin.
+var wrongPin = new TestControl("annexId", "Window", false, eligible with { Id = "indicatorId" });
+Check(ControlIdentity.Scoped(wrongPin, ["stationId", "indicatorId"],
+    node => node.Children, node => (node.Id, node.Role, node.Password),
+    _ => throw new Exception("Unexpected control verification on a mismatched pin")) == null);
+Check(Outer("Desk", eligible, eligible) == null);
+Check(ControlIdentity.IsScopedSelector("@scope:desk/ledger/action"));
+Check(ControlIdentity.IsScopedSelector("  @scope:desk/ledger/action"));
+Check(!ControlIdentity.IsScopedSelector("@id:action"));
+Check(!ControlIdentity.IsScopedSelector("Ledger action"));
+Check(ControlIdentity.ExactName("Settled", "Settled"));
+Check(!ControlIdentity.ExactName(" Settled", "Settled"));
+Check(!ControlIdentity.ExactName("Settled ", "Settled"));
+Check(!ControlIdentity.ExactName("settled", "Settled"));
+var ledger = new TestControl("Ledger", "Window", false, eligible);
+var outside = eligible with { Handle = 42 };
+var other = ledger with { Id = "Other", Children = [outside] };
+Check(Outer("Desk", ledger) == null);
+foreach (var tree in new[] { new[] { ledger, outside }, new[] { outside, ledger } })
+{
+    Check(ReferenceEquals(Scoped(tree), eligible));
+    Check(ReferenceEquals(Outer("Desk", tree), outside));
+    Check(Resolve(tree) == null);
+}
+Check(Outer("Desk", ledger, outside, new TestControl("Group", "Pane", false, eligible)) == null);
+Check(ReferenceEquals(Scoped(other with { Children = [ledger] }, ledger), eligible));
+Check(ReferenceEquals(Scoped(other, ledger, outside), eligible));
+Check(ControlIdentity.Scoped(new TestControl("Wrong", "Window", false, ledger), ["Desk", "Ledger", "Action"],
+    node => node.Children, node => (node.Id, node.Role, node.Password), _ => { }) == null);
+Check(Scoped(other, eligible) == null);
+Check(Scoped(ledger, ledger with { Children = [] }) == null);
+Check(Scoped(ledger with { Children = [eligible, eligible] }) == null);
+Check(Scoped(ledger with { Role = "Pane" }) == null);
+Check(Scoped(other with { Children = [ledger] }) == null);
+Check(Scoped(ledger with { Password = true }) == null);
 var unnamed = new TestControl("", "Pane", false, eligible);
 var unknown = new TestControl(null, null, null);
 Check(Resolve(unknown, eligible) == eligible);
