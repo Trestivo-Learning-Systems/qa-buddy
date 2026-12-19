@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exploreGoal } from './navigation.mjs';
+import { exploreGoal, sessionMap, combineMaps, windowsDecision } from './navigation.mjs';
 
 const target = {
   name: 'Reports',
@@ -25,6 +25,72 @@ function view(count, partial = false) {
     ...(count > 200 || partial ? { navigation: [target], navigationStamp: 'b'.repeat(64) } : {}),
   };
 }
+
+test('exact Windows clicks never offer a substitute when button navigation cannot resolve them', async () => {
+  for (const key of ['@id:item', '@scope:shell/item', '@scope:shell/pane/item']) {
+    for (const [controlType, role] of [['Button', 'button'], ['Edit', 'input'], ['Text', 'text']]) {
+      const item = { ...target, name: 'Item', automationId: 'item', selector: '@id:item', controlType, role };
+      for (const matches of [[item], [], [item, item], [{ ...item, enabled: false }]]) {
+        const driver = { snapshot: async () => ({ ...view(1), controls: [...matches, target] }) };
+        assert.equal(await windowsDecision(driver, 'click ' + key), null);
+        assert.deepEqual((await windowsDecision(driver, 'click Missing')).choices.includes(target.selector), true);
+      }
+      const controls = [{ ...item, sensitive: true }, target];
+      await assert.rejects(windowsDecision({ snapshot: async () => ({ controls }) }, 'click ' + key), /unavailable/);
+    }
+  }
+});
+
+test('sensitive Windows clicks are blocked only in the owning window for scoped IDs', async () => {
+  const item = { ...target, sensitive: true };
+  const snapshot = { ...view(1), windowPath: ['shell'], controls: [item] };
+  const driver = { snapshot: async () => snapshot };
+  for (const truncated of [false, true]) {
+    snapshot.truncated = truncated;
+    for (const key of ['@id:reports', '@scope:shell/reports'])
+      await assert.rejects(windowsDecision(driver, 'click ' + key), /unavailable/);
+    for (const path of ['pane', 'pane/dialog'])
+      assert.equal(await windowsDecision(driver, 'click @scope:shell/' + path + '/reports'), null);
+  }
+  item.selector = '@scope:shell/pane/reports';
+  await assert.rejects(windowsDecision(driver, 'click ' + item.selector), /unavailable/);
+  assert.equal(await windowsDecision(driver, 'click @scope:shell/other/reports'), null);
+});
+
+test('blocked Windows clicks cannot become corrections or fall through to native execution', async () => {
+  const other = { ...target, name: 'Catalog', automationId: 'catalog', selector: '@id:catalog' };
+  for (const blocked of [
+    { ...target, sensitive: true },
+    { ...target, isPassword: true, selector: target.name },
+    { ...target, name: 'Recovery Code' },
+    { ...target, name: 'OTPEntry', sensitive: false },
+    { ...target, automationId: 'tokenBox', selector: '@id:tokenBox' },
+  ]) {
+    const snapshot = { ...view(1), controls: [blocked, other] };
+    const driver = { snapshot: async () => snapshot };
+    const correction = await windowsDecision(driver, 'click Missing');
+    assert.deepEqual(correction.choices, [other.selector]);
+    assert.equal(correction.reusable, true);
+    assert.equal(await windowsDecision(driver, 'click Catalog'), null);
+    for (const truncated of [false, true]) {
+      snapshot.truncated = truncated;
+      for (const key of [blocked.name, '@id:' + blocked.automationId]) {
+        await assert.rejects(windowsDecision(driver, 'click ' + key), /unavailable/);
+        await assert.rejects(windowsDecision(driver, 'choose ' + key + ' \/ Catalog'), /unavailable/);
+      }
+    }
+  }
+});
+
+test('a pending correction stops if the requested name becomes sensitive on the pinned window', async () => {
+  const state = { ...view(1), controls: [target, { ...target, name: 'Archive', automationId: 'box', selector: '@id:box' }] };
+  const clicks = [];
+  const driver = { snapshot: async () => state, step: async step => clicks.push(step) };
+  const correction = await windowsDecision(driver, 'click Catalog');
+  state.controls[1] = { ...state.controls[1], name: 'Catalog', sensitive: true };
+  await assert.rejects(correction.perform(0), /changed/);
+  assert.deepEqual(clicks, []);
+});
 
 async function explore(initial, live = initial) {
   const clicks = [];
@@ -306,5 +372,230 @@ test('blank editor launch needs an explicit goal and a verified, unambiguous ell
     s.options.interpret = async () => ({ answer: 'open', selector: entry.selector });
     await s.run();
     assert.equal(s.calls.length, expected);
+  }
+});
+
+test('Windows discovery retains sensitivity across repeated observations without storing edit labels', () => {
+  const snapshot = properties => ({
+    backend: 'uia3',
+    controls: [{
+      automationId: 'entryBox', controlType: 'Edit', role: 'input', enabled: true,
+      name: 'Sample label', sensitive: false, ...properties,
+    }],
+  });
+  for (const flag of [{ name: 'Verification Code' }, { name: 'One\u2011time code' }, { name: 'One\u058atime code' }, { sensitive: true }, { isPassword: true }]) {
+    const first = sessionMap('windows');
+    first.observe(snapshot({}));
+    assert.equal(first.result.screens[0].controls[0].sensitive, false);
+    first.observe(snapshot(flag));
+    const second = sessionMap('windows');
+    second.observe(snapshot({}));
+    const scan = combineMaps([first.result, second.result]);
+    assert.equal(scan.screens.length, 1);
+    assert.equal(scan.screens[0].controls[0].sensitive, true);
+    assert.doesNotMatch(JSON.stringify(scan), /Verification Code|Sample label|entryBox/);
+  }
+});
+
+test('legacy sensitivity stays unknown in either inventory order unless a warning takes precedence', () => {
+  const inventory = flag => {
+    const map = sessionMap('windows');
+    map.observe({ ...view(1), controls: [{ ...target, sensitive: flag }] });
+    if (flag === undefined) delete map.result.screens[0].controls[0].sensitive;
+    return map.result;
+  };
+  for (const flags of [[undefined, false], [false, undefined], [false, undefined, false],
+    [undefined, true], [true, undefined], [false, false]]) {
+    const scan = combineMaps(flags.map(inventory));
+    assert.equal(scan.screens.length, 1);
+    const expected = flags.includes(true) ? true : flags.includes(undefined) ? undefined : false;
+    assert.equal(scan.screens[0].controls[0].sensitive, expected);
+  }
+});
+
+test('Windows discovery redacts dotted credential labels and selectors before persistence', async () => {
+  for (const term of ['verification.code', 'One.Time.Code', 'security.code', 'mfa.code', 'recovery.code', 'securityPin', 'PinDialog', 'pin_entry', 'pincode', 'customerPIN', 'cardCVV2']) {
+    for (const properties of [{ name: term, selector: term }, { automationId: term, selector: '@id:' + term }]) {
+      const action = { ...target, sensitive: false, treeUnique: true, ...properties };
+      const snapshot = { ...view(1), controls: [action] };
+      const map = sessionMap('windows');
+      map.observe(snapshot);
+      const legacy = structuredClone(map.result);
+      legacy.screens[0].controls = [action];
+      legacy.edges.push({ from: legacy.screens[0].path, to: 'Other', label: action.selector });
+      for (const scan of [map.result, combineMaps([legacy])]) {
+        assert.equal(JSON.stringify(scan).includes(term), false);
+        const [control] = scan.screens[0].controls;
+        assert.equal(control.sensitive, true);
+        assert.deepEqual([control.name, control.selector, control.automationId], ['', '', '']);
+      }
+      await assert.rejects(windowsDecision({ snapshot: async () => snapshot }, 'click ' + action.selector), /unavailable/);
+    }
+  }
+});
+
+test('a sensitive button stays redacted and unavailable across observations and combined inventories', () => {
+  const plain = view(1);
+  const flagged = { ...plain, controls: [{ ...target, name: 'Recovery Code' }] };
+  for (const observations of [[plain, flagged], [flagged, plain], [plain, flagged, plain]]) {
+    const repeated = sessionMap('windows');
+    for (const snapshot of observations) repeated.observe(snapshot);
+    const separate = observations.map(snapshot => {
+      const map = sessionMap('windows');
+      map.observe(snapshot);
+      return map.result;
+    });
+    for (const scan of [combineMaps([repeated.result]), combineMaps(separate)]) {
+      const [control] = scan.screens[0].controls;
+      assert.equal(control.sensitive, true);
+      assert.equal(control.automationId, '');
+      assert.equal(control.name, '');
+      assert.equal(control.selector, '');
+      assert.deepEqual(scan.known, []);
+      assert.doesNotMatch(JSON.stringify(scan), /Reports|Recovery Code|@id:reports/);
+    }
+    repeated.observe({ ...plain, controls: [] }, 'click @id:reports');
+    assert.deepEqual(repeated.result.edges, []);
+  }
+});
+
+test('later sensitivity invalidates previously recorded Windows navigation routes', () => {
+  for (const separate of [false, true]) {
+    const first = sessionMap('windows');
+    first.observe(view(1));
+    first.observe({ ...view(2), controls: [{ role: 'text' }, { ...target, automationId: 'next', selector: '@id:next' }] }, 'click @id:reports');
+    assert.deepEqual(first.result.screens[1].journey, ['@id:reports']);
+    const last = separate ? sessionMap('windows') : first;
+    last.observe({ ...view(1), controls: [{ ...target, sensitive: true }] });
+    const scan = separate ? combineMaps([first.result, last.result]) : first.result;
+    assert.deepEqual(scan.edges, []);
+    assert.doesNotMatch(JSON.stringify(scan), /@id:reports/);
+    assert.equal(scan.screens.find(screen => screen.controls.length === 2).journey, null);
+  }
+});
+
+test('a missing sensitivity flag never clears a control and duplicate IDs are redacted across screens', () => {
+  const map = sessionMap('windows');
+  map.observe(view(1));
+  assert.equal(map.result.screens[0].controls[0].sensitive, undefined);
+  const action = { ...target, sensitive: false, automationId: 'hiddenAction', selector: '@id:hiddenAction' };
+  const duplicate = { ...action, role: 'input', controlType: 'Edit', isPassword: true };
+  const flagged = sessionMap('windows');
+  flagged.observe({ ...view(1), controls: [duplicate, action] });
+  assert.doesNotMatch(JSON.stringify(flagged.result), /hiddenAction/);
+  map.observe({ ...view(1), controls: [action] });
+  const combined = combineMaps([map.result, flagged.result]);
+  assert.doesNotMatch(JSON.stringify(combined), /hiddenAction/);
+  assert.ok(combined.screens.slice(1).every(screen =>
+    screen.controls.every(control => control.sensitive && !control.automationId && !control.selector)));
+});
+
+test('hidden duplicates or older snapshots veto review across repeated and combined Windows scans', () => {
+  function inventory(flags) {
+    const map = sessionMap('windows');
+    for (const treeUnique of flags)
+      map.observe({ ...view(1), controls: [{ ...target, sensitive: false, treeUnique }] });
+    return map.result;
+  }
+  for (const flags of [[true, true], [false, true], [true, false], [true, undefined, true], ['true']]) {
+    const combined = combineMaps(flags.map(flag => inventory([flag])));
+    for (const scan of [combined, inventory(flags)]) {
+      assert.equal(scan.screens.length, 1);
+      const [control] = scan.screens[0].controls;
+      assert.equal(control.treeUnique === true, flags.every(flag => flag === true));
+      assert.equal(control.selector, target.selector);
+    }
+  }
+});
+
+test('ordinary Windows labels containing credential substrings remain clickable', async () => {
+  const withheld = ['Keyboard', 'Compass', 'Monkey', 'Hotpot'];
+  for (const name of [...withheld, 'Ping', 'Pinboard', 'SpinBox', 'Pinwheel', 'PING', 'PINBOARD']) {
+    const automationId = name.toLowerCase();
+    const action = { ...target, name, automationId, selector: '@id:' + automationId, sensitive: false };
+    const snapshot = { ...view(1), controls: [action] };
+    const driver = { snapshot: async () => snapshot };
+    assert.equal(await windowsDecision(driver, 'click ' + name), null);
+    assert.equal(await windowsDecision(driver, 'click ' + action.selector), null);
+    assert.deepEqual((await windowsDecision(driver, 'click Missing')).choices, [action.selector]);
+    for (const selector of [name, action.selector]) {
+      const map = sessionMap('windows');
+      map.observe({ ...snapshot, controls: [{ ...action, selector, treeUnique: true }] });
+      map.observe(view(1), 'click ' + selector);
+      const scan = combineMaps([JSON.parse(JSON.stringify(map.result))]);
+      const [start, end] = scan.screens;
+      assert.equal(start.controls[0].selector, selector);
+      assert.equal(start.controls[0].treeUnique, true);
+      assert.equal(start.controls[0].sensitive, withheld.includes(name) ? undefined : false);
+      assert.deepEqual(scan.edges, [{ from: start.path, to: end.path, label: selector }]);
+      assert.deepEqual(end.journey, [selector]);
+      assert.equal(scan.reached, 1);
+    }
+  }
+});
+
+test('withheld Migration uniqueness on a mixed form preserves approved tasks and reusable routes', async () => {
+  const { advanceTask, beginTask } = await import('./goal-task.mjs');
+  // The agent omits the password subtree and cannot certify any ID for review.
+  const button = { ...target, controlType: 'Button', sensitive: false, treeUnique: false };
+  for (const backend of ['uia2', 'uia3']) {
+    const map = sessionMap('windows');
+    const steps = [];
+    const snapshot = { ...view(1), backend, taskStamp: 'c'.repeat(64), controls: [button] };
+    const args = {
+      kind: 'windows', steps, observe: map.observe,
+      task: beginTask({ sandbox: true, goal: 'Open reports', data: 'City = Testville',
+        destination: 'Reports', expected: 'Testville' }),
+      driver: {
+        snapshot: async () => snapshot,
+        screenshot: async () => Buffer.from('sample'),
+        step: async (step, proof) => {
+          assert.equal(step, 'click @id:reports');
+          assert.equal(proof.taskStamp, snapshot.taskStamp);
+          snapshot.controls = [{ ...button, enabled: false }];
+        },
+      },
+      interpret: async () => ({ action: 'click', selector: button.selector, answer: 'Open reports' }),
+    };
+    const proposal = await advanceTask(args);
+    assert.equal(proposal.status, 'approval');
+    assert.deepEqual(steps, []);
+    assert.equal((await advanceTask({ ...args, approval: proposal.approval })).status, 'running');
+    assert.deepEqual(steps, ['click @id:reports']);
+    assert.deepEqual(map.result.screens.at(-1).journey, [button.selector]);
+    assert(map.result.screens.every(screen => screen.controls.every(c => !c.treeUnique)));
+  }
+});
+
+test('credential edits are redacted even when the provider reports a plain field', () => {
+  for (const name of ['Payment PIN', 'Card CVV', 'CVC2', 'Enter PIN here', 'txtPinEntry']) {
+    const edit = { name, automationId: 'entryField', role: 'textbox', controlType: 'Edit',
+      enabled: true, sensitive: false, isPassword: false, treeUnique: true };
+    const map = sessionMap('windows');
+    map.observe({ ...view(1), controls: [edit, { ...edit, name: 'Shipping address', automationId: 'shippingAddress' }] });
+    const [blocked, allowed] = map.result.screens[0].controls;
+    assert.equal(blocked.sensitive, true);
+    assert.equal(allowed.sensitive, false);
+    assert.equal(JSON.stringify(map.result).includes(name), false);
+    assert.doesNotMatch(JSON.stringify(map.result), /entryField/);
+  }
+});
+
+test('a sensitive control ID cannot survive as a discovery window path', () => {
+  const root = { ...view(1), windowPath: ['sharedRoot'] };
+  const sensitive = { ...view(1), controls: [{ ...target, sensitive: true, automationId: 'sharedRoot' }] };
+  const scan = (...snapshots) => {
+    const map = sessionMap('windows');
+    for (const snapshot of snapshots) map.observe(snapshot);
+    return map.result;
+  };
+  for (const result of [
+    scan({ ...sensitive, windowPath: root.windowPath }),
+    scan(root, sensitive), scan(sensitive, root),
+    combineMaps([scan(root), scan(sensitive)]),
+    combineMaps([scan(sensitive), scan(root)]),
+  ]) {
+    assert.doesNotMatch(JSON.stringify(result), /sharedRoot/);
+    assert.ok(result.screens.some(screen => screen.sensitiveRoot === true));
   }
 });

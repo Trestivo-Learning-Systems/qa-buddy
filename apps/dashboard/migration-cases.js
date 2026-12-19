@@ -1,4 +1,4 @@
-import { assertion, requirementLines, splitScenario, validStep, tabPlanIssue } from '../runner/step-syntax.mjs';
+import { assertion, requirementLines, sensitiveIdentifier, splitScenario, validStep, tabPlanIssue } from '../runner/step-syntax.mjs';
 
 const columns = {
   id: ['id', 'case id', 'test id', 'test case id', 'tc id', 'key'],
@@ -192,14 +192,17 @@ const scenarioKey = (script) =>
     .map((step) => step.trim())
     .join('|');
 
-export function classify(cases, app) {
+export function classify(cases, app, verifiedControls) {
   const seen = new Map(),
     outcomes = new Map();
   for (const item of cases) {
     if (item.staged) seen.set(scenarioKey(item.script), item.source);
   }
   for (const item of cases) {
-    item.issue = item.migrationGap || (
+    const wrongTarget = item.uftTarget && (app?.kind !== 'windows' || app.target !== item.uftTarget);
+    item.issue = item.migrationGap || (wrongTarget && 'Select the Windows target used for control review.') ||
+      (item.uftImportId && !verifiedControls?.has(item) &&
+        'Unable to verify reviewed controls. Check approved Windows discovery and reopen Migration.') || (
       item.draft != null
         ? problem(item.draft, app) || 'Confirm your changes before adding this case.'
         : problem(item.script, app) || (item.reviewed ? '' : item.note));
@@ -293,7 +296,7 @@ export function planManifest(existing, cases) {
 }
 
 const savedKeys = [
-  'sourceMap', 'migrationGap',
+  'sourceMap', 'migrationGap', 'uftImportId', 'uftTarget', 'uftWindow', 'uftRequirements', 'uftProof',
   'source',
   'id',
   'title',
@@ -306,21 +309,197 @@ const savedKeys = [
   'reviewed',
   'staged',
 ];
+export const reviewSuffix = ' · reviewed controls';
+export const controlReviewTitle = 'UFT Windows workflow with control review';
+
 export function saveQueue(cases) {
-  return JSON.stringify({ format: 'qa-buddy-migration-1', cases }, ['format', 'cases', ...savedKeys], 2);
+  // Keep selection membership outside the editable case records. Older readers
+  // must not silently open reviewed queues without validating their provenance.
+  const queue = cases.some(item => item?.uftImportId !== undefined)
+    ? { format: 'qa-buddy-migration-2', selections: cases.map(item => item?.uftImportId ?? null),
+        cases: cases.map(encodeReview) }
+    : { format: 'qa-buddy-migration-1', cases };
+  return JSON.stringify(queue, ['format', 'selections', 'cases', ...savedKeys], 2);
 }
 
-export async function restoreQueue(file) {
+// Keep each executable source location distinct from the legacy grammar on
+// disk, even when a single line is copied out of a multi-step review.
+function encodeReview(item) {
+  if (!item?.uftImportId || typeof item.sourceMap !== 'string' || item.steps !== item.sourceMap) return item;
+  const trace = item.sourceMap.replace(/^(.+?\/Script\.mts):([1-9]\d*) (?=\S+ @)/gim, '$1#review:L$2 ');
+  return { ...item, steps: trace, sourceMap: trace };
+}
+
+function decodeReview(item) {
+  if (typeof item.sourceMap !== 'string' || item.steps !== item.sourceMap) return false;
+  const saved = item.sourceMap;
+  item.steps = item.sourceMap = saved.replace(/^(.+?\/Script\.mts)#review:L([1-9]\d*) (?=\S+ @)/gim, '$1:$2 ');
+  return encodeReview(item).sourceMap === saved;
+}
+
+// Only operations emitted by the UFT importer for each discovery type.
+const reviewedOperations = new Map([
+  ['Button', ['click', 'exact-name', 'exact-button-text']],
+  ['Edit', ['click', 'exact-name', 'fill']],
+  ['Text', ['click', 'exact-name']],
+  ['Tab', ['exact-tab-selection']],
+  ['CheckBox', ['set-check']],
+  ['RadioButton', ['set-radio']],
+  ['ComboBox', ['select-item']],
+]);
+
+export function supportsRequirement(type, requirement) {
+  return reviewedOperations.get(type)?.some(operation =>
+    (checkpointProperties.get(operation) ?? operation) === requirement);
+}
+
+export function compatibleReviewedSteps(steps, types) {
+  return steps.every(step => {
+    const [operation, selector] = step.split(' ');
+    const type = types.get(selector);
+    return !type || reviewedOperations.get(type)?.includes(operation);
+  });
+}
+
+// Keep the trust anchor outside the queue. IndexedDB structured-clones a
+// non-extractable CryptoKey, and the upgrade transaction serializes first use.
+let reviewKey;
+async function openReviewKey() {
+  const fresh = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  if (typeof window === 'undefined') return fresh;
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('qa-buddy-uft-reviews', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('keys').add(fresh, 'uft');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction('keys').objectStore('keys').get('uft');
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    };
+  });
+}
+
+// Each folder selection has a fresh random import ID. Bind every reviewed
+// row to its ordinal and total within that selection, even in mixed queues.
+function reviewData(item, index, count) {
+  return new TextEncoder().encode(JSON.stringify([item.uftImportId, item.uftTarget, item.uftWindow, index, count, item.source, item.sourceMap,
+    item.script, item.expected, item.migrationGap, item.uftRequirements, item.staged === true]));
+}
+
+// Seal importer output and authenticated changes to reviewed rows.
+export async function sealReview(item, index = 0, count = 1) {
+  const key = await (reviewKey ??= openReviewKey());
+  const signature = await crypto.subtle.sign('HMAC', key, reviewData(item, index, count));
+  return btoa(String.fromCharCode(...new Uint8Array(signature)));
+}
+
+async function authenticReview(item, index, count) {
+  if (!globalThis.crypto?.subtle) return false;
+  if (typeof item.uftProof !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(item.uftProof)) return false;
+  const key = await (reviewKey ??= openReviewKey());
+  return crypto.subtle.verify('HMAC', key, Uint8Array.from(atob(item.uftProof), c => c.charCodeAt(0)), reviewData(item, index, count));
+}
+
+// Partial reviews have no executable requirements to revalidate. Keep the
+// signed location and diagnostics, but discard the entire partial scenario
+// before it enters the UI queue. Never sign an edited or reordered row.
+export async function redactBlockedReviews(cases) {
+  for (const item of cases) {
+    if (!item.uftImportId || !item.migrationGap || (!item.sourceMap && !item.expected)) continue;
+    const rows = cases.filter(row => row.uftImportId === item.uftImportId);
+    const index = rows.indexOf(item);
+    const snapshot = { ...item };
+    if (snapshot.script || snapshot.staged || snapshot.uftRequirements != null ||
+        snapshot.steps !== snapshot.sourceMap || !await authenticReview(snapshot, index, rows.length))
+      throw Error('Could not verify the blocked workflow. Import the folder again.');
+    snapshot.steps = snapshot.sourceMap = snapshot.expected = '';
+    snapshot.uftProof = await sealReview(snapshot, index, rows.length);
+    Object.assign(item, snapshot);
+  }
+}
+
+// Prepare the new proofs before applying a batch so failure leaves the queue intact.
+export async function prepareStaging(cases, batch, staged) {
+  const changes = await Promise.all(batch.map(async item => {
+    if (!item.uftImportId) return { staged };
+    const rows = cases.filter(row => row.uftImportId === item.uftImportId);
+    const index = rows.indexOf(item);
+    const snapshot = { ...item };
+    if (index < 0 || !await authenticReview(snapshot, index, rows.length))
+      throw Error('Could not verify the reviewed workflow. Import the folder again.');
+    return { staged, uftProof: await sealReview({ ...snapshot, staged }, index, rows.length) };
+  }));
+  return () => batch.forEach((item, index) => Object.assign(item, changes[index]));
+}
+
+const workflowSource = /^((.*\/)?Action0\/Script\.mts) · row [1-9]\d*$/i;
+// These records are reserved for signed reviews, even if the source label
+// and map are removed. Ordinary document steps can still cite script lines.
+const reviewTrace = /\/Script\.mts(?:#review:L\d+\b|:\d+\s+Reviewed control\b)/i;
+const checkpointProperties = new Map([
+  ['exact-name', 'name'],
+  ['exact-button-text', 'text'],
+  ['exact-tab-selection', 'selection'],
+]);
+
+// Match the importer's nearest project root. Top-level Shared actions cannot
+// receive private approvals, even when the selected folder is itself a project.
+function ownsReview(path, project, projects) {
+  if (path.length > 512 || /(^|\/)\.\.?(\/|$)|[\\\x00-\x1f]|^\/|\/\//.test(path)) return false;
+  let parent = path.toLowerCase().slice(0, path.lastIndexOf('/'));
+  while (parent.includes('/')) {
+    parent = parent.slice(0, parent.lastIndexOf('/'));
+    if (projects.has(parent + '/')) return parent + '/' === project;
+  }
+  return project === '' && !/^shared\//i.test(path);
+}
+
+export async function restoreQueue(file, confirmLegacy) {
   if (file.size > 16 * 1024 * 1024) throw Error('The saved queue exceeds 16 MB.');
   const data = JSON.parse(await file.text());
+  const versioned = data?.format === 'qa-buddy-migration-2';
   if (
-    data?.format !== 'qa-buddy-migration-1' ||
+    (!versioned && data?.format !== 'qa-buddy-migration-1') ||
     !Array.isArray(data.cases) ||
     !data.cases.length ||
     data.cases.length > 1000
   )
     throw Error('Choose a QA Buddy migration JSON file.');
-  return data.cases.map((item) => {
+  const mismatch = 'Could not verify the saved UFT source map and checkpoints in this browser. Import the folder again.';
+  if (versioned && (!Array.isArray(data.selections) || data.selections.length !== data.cases.length ||
+      !data.selections.some(Boolean)))
+    throw Error(mismatch);
+  // Reconstruct each selection separately, even when rows are interleaved.
+  // Workflows without control reviews have no import ID.
+  const imports = new Map();
+  for (const [index, item] of data.cases.entries()) {
+    if (typeof item?.source !== 'string') continue;
+    const id = item.uftImportId;
+    const workflow = item.source.endsWith(reviewSuffix)
+      ? workflowSource.exec(item.source.slice(0, -reviewSuffix.length)) : null;
+    const selection = versioned ? data.selections[index] : null;
+    if (selection !== (id ?? null)) throw Error(mismatch);
+    if (id === undefined) {
+      if (item.source.endsWith(reviewSuffix) || item.title === controlReviewTitle ||
+          Object.hasOwn(item, 'uftTarget') || Object.hasOwn(item, 'uftWindow') || Object.hasOwn(item, 'uftRequirements') || Object.hasOwn(item, 'uftProof') ||
+          [item.steps, item.sourceMap].some(value => typeof value === 'string' && reviewTrace.test(value)))
+        throw Error(mismatch);
+      continue;
+    }
+    if (!versioned || !workflow || typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) ||
+        !decodeReview(item)) throw Error(mismatch);
+    if (!imports.has(id)) imports.set(id, { rows: [], projects: new Set(), approvals: new Map(), workflows: new Map() });
+    imports.get(id).rows.push(item);
+    imports.get(id).projects.add((workflow[2] ?? '').toLowerCase());
+    imports.get(id).workflows.set(item.source, workflow);
+  }
+  for (const { rows } of imports.values()) {
+    for (const [index, item] of rows.entries()) {
+      if (!(await authenticReview(item, index, rows.length))) throw Error(mismatch);
+    }
+  }
+  const restored = data.cases.map((item) => {
     if (!item?.source || typeof item.script !== 'string') throw Error('Invalid saved case.');
     const result = {};
     for (const key of savedKeys) {
@@ -329,6 +508,105 @@ export async function restoreQueue(file) {
       if (typeof item[key] !== type) throw Error('Invalid saved field.');
       result[key] = item[key];
     }
+    // Document steps are free text, even when they start with a script location.
+    // A UFT workflow must keep its map even if the review fields disappear.
+    if (result.sourceMap != null || result.uftImportId != null ||
+        (workflowSource.test(result.source) && (result.title === 'UFT Windows workflow' || (!result.draft && result.script) ||
+          /\/Script\.mts(?::|#review)/i.test(result.steps)))) {
+      if (result.sourceMap == null || result.steps !== result.sourceMap || result.draft != null)
+        throw Error(mismatch);
+      if (result.migrationGap) {
+        if (result.script || result.staged || result.uftRequirements != null) throw Error(mismatch);
+        return result;
+      }
+      const { projects, approvals, workflows } = imports.get(result.uftImportId) ?? { approvals: new Map() };
+      const traced = [];
+      const requirements = [];
+      // The signed optional sixth field preserves explicit source classes
+      // that cannot be inferred from a click or name assertion.
+      let signed;
+      if (result.uftImportId) {
+        try { signed = JSON.parse(result.uftRequirements); } catch { throw Error(mismatch); }
+        if (!Array.isArray(signed)) throw Error(mismatch);
+      }
+      const reviewedTypes = new Map();
+      const pendingLoads = new Map();
+      const [, root, prefix = ''] = workflows?.get(result.source) ?? workflowSource.exec(result.source) ?? [];
+      const project = prefix.toLowerCase();
+      let review, firstPath;
+      for (const line of result.sourceMap.split('\n')) {
+        const match = /^(.+?\/Script\.mts:[1-9]\d*) (.+)$/i.exec(line);
+        if (!match) throw Error(mismatch);
+        const [, at, record] = match;
+        const path = at.slice(0, at.lastIndexOf(':'));
+        firstPath ??= path;
+        if (/^(click|fill|set-check|set-radio|select-item|exact-name|exact-button-text|exact-tab-selection) /.test(record)) {
+          if (!validStep(record, { kind: 'windows' })) throw Error(mismatch);
+          const [operation, selector] = record.split(' ');
+          // Older signed workflows may include explicit IDs absent from discovery.
+          if ((result.uftImportId || review) && sensitiveIdentifier.test(selector)) throw Error(mismatch);
+          const key = at.toLowerCase();
+          const previous = approvals.get(key);
+          // A missing review marker on another visit must not bypass the binding.
+          if (review ? previous === null : previous) throw Error(mismatch);
+          if (review) {
+            if (review.at !== at || !reviewedOperations.get(review.type)?.includes(operation) ||
+                (reviewedTypes.has(selector) && reviewedTypes.get(selector) !== review.type) ||
+                !/^@(?:id:|scope:(?:[\w.-]{1,80}\/)+)\w[\w.-]{0,79}$/.test(selector)) throw Error(mismatch);
+            if (previous && (previous.selector !== selector || previous.type !== review.type ||
+                previous.operation !== operation || previous.load !== review.load)) throw Error(mismatch);
+            approvals.set(key, { selector, type: review.type, operation, load: review.load });
+            reviewedTypes.set(selector, review.type);
+          } else approvals.set(key, null);
+          if (result.uftImportId) {
+            const requirement = [at, review?.type ?? null, checkpointProperties.get(operation) ?? operation,
+              record.slice(operation.length + 1), review?.load ?? null];
+            const explicitType = signed[requirements.length]?.[5];
+            if (explicitType !== undefined) {
+              if (review || !reviewedOperations.get(explicitType)?.includes(operation)) throw Error(mismatch);
+              requirement.push(explicitType);
+            }
+            requirements.push(requirement);
+          }
+          traced.push(record);
+          review = undefined;
+          continue;
+        }
+        // A control review must immediately precede its step at the same site.
+        if (review) throw Error(mismatch);
+        if (record === 'Offline repository') {
+          if (!result.uftImportId || pendingLoads.has(path)) throw Error(mismatch);
+          pendingLoads.set(path, at);
+          continue;
+        }
+        const binding = /^Reviewed control (\w+)(?: for load (.+\/Script\.mts:[1-9]\d*))?$/i.exec(record);
+        if (binding) {
+          const [, type, load] = binding;
+          if (!result.uftImportId || firstPath !== root || !ownsReview(path, project, projects) ||
+              load !== pendingLoads.get(path) ||
+              (load && Number(load.split(':').at(-1)) >= Number(at.split(':').at(-1)))) throw Error(mismatch);
+          pendingLoads.delete(path);
+          review = { at, type, load };
+        } else if (!/^(RunAction|Repository|mapped via (reviewed alias|ActionInfo metadata|.+\.usr:[1-9]\d*( automatic alias)?))$/i.test(record))
+          throw Error(mismatch);
+      }
+      // Explicit selectors can occur before or after a review of the same target.
+      if (firstPath !== root || !compatibleReviewedSteps(traced, reviewedTypes)) throw Error(mismatch);
+      // Explicit imports have neither a review ID nor source requirements.
+      if (result.uftRequirements !== (result.uftImportId ? JSON.stringify(requirements) : undefined))
+        throw Error(mismatch);
+      if (review || pendingLoads.size || !traced.at(-1)?.startsWith('exact-') || traced.join(' | ') !== result.script ||
+          traced.filter(step => step.startsWith('exact-')).join('\n') !== result.expected)
+        throw Error(mismatch);
+    }
     return result;
   });
+  // A stripped review can look identical to an explicit import. Verify every
+  // unsigned executable trace after validating the entire queue.
+  for (const item of restored) {
+    if (item.sourceMap != null && item.script && !item.uftImportId &&
+        (typeof confirmLegacy !== 'function' || await confirmLegacy(item.source, item.sourceMap) !== true))
+      throw Error(mismatch);
+  }
+  return restored;
 }

@@ -709,6 +709,14 @@ upload Evidence = sample.pdf | see Ready</pre
         <p>Select a synthetic CSV first, then choose a folder containing one or more UFT tests.
         QA Buddy reads [Actions] from each project’s .usr files automatically. Each Action0 starts a separate workflow for each row. Use non-sensitive paths and control IDs only.
         Saved plans include scenarios and source links. Unsupported statements block the workflow.</p>
+        <label><input id="uftReviewControls" type="checkbox" />
+          Review missing logical controls for the next folder</label>
+        <small>Select a Windows campaign target with a reviewed inventory. Check the project,
+          source line and pinned window before confirming a listed AutomationId. Only unique,
+          enabled controls of the expected type from complete discovery are offered.
+          Refresh inventories created before sensitivity checks. Skip uncertain matches. Confirmation applies to all synthetic rows in this import only.
+          Reopen reviewed queues in this browser profile at the same dashboard address.
+          Verify unsigned UFT queues against the original project before confirming.</small>
         <label>Optional synthetic CSV bindings for literal button text and tab selection
           <textarea id="uftBindings" rows="2" maxlength="16000" autocomplete="off" spellcheck="false"
             placeholder="Action1/Script.mts:4 = Caption"></textarea>

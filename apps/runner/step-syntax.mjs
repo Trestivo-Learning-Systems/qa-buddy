@@ -23,7 +23,22 @@ export function windowsAction(step) {
 }
 export const syntax =
   'One scenario per line. Prefix adversarial-only scenarios with edge:. Separate steps with |. Use available Button name, click Button name, fill Label = value, upload Label = fixture.txt, reload, see Visible text, absent Text, ocr Text, image Template, click-image Template, api GET /path, status 200 or json /field = true. Use outcome CheckName TestReference for an approved integration. End with available, see, absent, ocr, image, outcome, status or json.';
-export const sensitiveIdentifier = /pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code/i;
+// Recognize PIN as an identifier component, including camel case and
+// common flattened field names. Keep in sync with IdentityCheck.cs.
+const pinComponent = /(?:^|[^a-zA-Z]|(?<=[a-z])(?=P))[Pp][Ii][Nn](?=$|[^a-zA-Z]|[A-Z][a-z])/;
+// Discovery providers preserve Unicode dash punctuation in AutomationIds and
+// labels. Treat every dash spelling as a separator before credential checks so
+// an MFA label cannot become a reviewed selector through typography alone.
+const separator = '[_.\\p{Pd}\\u2212]';
+const codeField = new RegExp(
+  'cvv|cvc|(?:^|[^a-z]|security|card|payment|enter|confirm|txt|user|atm)pin(?:$|[^a-z]|code|number|entry|input|field|box|edit|value|text)|(?:one' + separator + '?time|verification|authenticator|recovery|security|2fa|mfa)' + separator + '?code',
+  'iu',
+);
+export const credentialCode = { test: value => pinComponent.test(value) || codeField.test(value) };
+export const sensitiveIdentifier = {
+  test: value => /pass|token|secret|credential|otp|key/i.test(value) || credentialCode.test(value),
+};
+export const sensitiveLabel = label => sensitiveIdentifier.test(label) || sensitiveIdentifier.test(String(label ?? '').replace(/\s/g, ''));
 
 // Migration readiness and local planning must recognize the same requirements.
 export function normalizeRequirementLine(line) {

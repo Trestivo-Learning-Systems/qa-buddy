@@ -28,7 +28,8 @@ const csv = new File(['Query,Record\nSample,QA-123\nOther,QA-12'], 'synthetic.cs
 
 test('UFT keeps action order, separate rows and checkpoint links through queue export', async () => {
   const { cases } = await readUft([search, entry, login], csv);
-  const restored = await restoreQueue(new File([saveQueue(cases)], 'saved.json'));
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'saved.json'),
+    (source, trace) => cases.some(item => item.source === source && item.sourceMap === trace));
   classify(restored);
   const [a, b] = planManifest('', restored).plans[0].sourceCases;
   assert.equal(
@@ -442,7 +443,8 @@ test('recorded window blocks match qualified calls through queue planning', asyn
   );
   assert.equal(cases[0].script, qualified.cases[0].script);
   assert.doesNotMatch(JSON.stringify(cases), /omitted-marker/);
-  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'),
+    (source, trace) => cases.some(item => item.source === source && item.sourceMap === trace));
   classify(restored);
   const [planned] = planManifest('', restored).plans[0].sourceCases;
   assert.equal(planned.scenario, 'fill @id:city = Oslo | click @id:apply | exact-name @id:summary = North-42');
@@ -526,7 +528,8 @@ test('WinForms property assertions retain typed steps and source lines through e
   ].join('\n'));
   const data = new File(['Caption,Page\nApply now,History\nApply,Overview'], 'sample.csv');
   const { cases } = await readUft([file], data);
-  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'),
+    (source, trace) => cases.some(item => item.source === source && item.sourceMap === trace));
   classify(restored);
   const [first, second] = planManifest('', restored).plans[0].sourceCases;
   assert.equal(first.scenario, 'exact-button-text @id:apply = Apply now | exact-tab-selection @id:views = History');
@@ -654,7 +657,8 @@ test('mapped child windows preserve scoped operations and restore the pinned win
     [[...calls.map(c => root + child + c), root + check], 1, 4],
   ]) {
     const { cases } = await readUft([action('Action0', lines.join('\n'))], states);
-    const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+    const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'),
+      (source, trace) => cases.some(item => item.source === source && item.sourceMap === trace));
     classify(restored);
     const [planned] = planManifest('', restored).plans[0].sourceCases;
     assert.equal(planned.scenario, 'fill @scope:desk/ledger/amount = Ready | click @scope:desk/ledger/save | exact-tab-selection @scope:desk/ledger/pages = Ready | exact-name @scope:desk/balance = Ready');

@@ -526,7 +526,8 @@ sealed partial class DesktopAgent : IDisposable
     {
         var window = Resolve(candidate);
         partial = depthLimit = foreignTree = opaqueRegion = false;
-        var visible = Visible(window).ToArray();
+        var discoveryIds = new ControlIdentity.DiscoveryIds();
+        var visible = Visible(window, discoveryIds: discoveryIds).ToArray();
         var names = visible.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.Count());
         var ids = visible.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Count());
         Control Describe(Item c)
@@ -555,13 +556,16 @@ sealed partial class DesktopAgent : IDisposable
             }
             return new Control(c.Name, Role(c.Type), c.Id, c.Type.ToString(),
                 c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth,
-                uniqueId && !c.Opaque && !c.Chrome, receipt);
+                uniqueId && !c.Opaque && !c.Chrome, receipt, c.Password,
+                !partial && uniqueId && discoveryIds.Verified(c.Id));
         }
         var described = visible.Select(item => (Item: item, Control: Describe(item))).ToArray();
         var controls = described.Select(t => t.Control).OrderBy(c => c.Role == "text").Take(200).ToArray();
         // WinForms and WPF append process-specific hashes to registered class names.
         var cls = Regex.Replace(window.Properties.ClassName.ValueOrDefault ?? "", @"(\.app\.0\..*|;[0-9a-fA-F-]{36}\]$)", "");
-        var identity = Hash(appIdentity, cls, window.Properties.AutomationId.ValueOrDefault,
+        var rootId = window.Properties.AutomationId.ValueOrDefault;
+        var root = IdentityCheck.DiscoveryRoot(rootId);
+        var identity = Hash(appIdentity, cls, rootId,
             JsonSerializer.Serialize(controls.Select(c => new { c.ControlType, c.AutomationId, c.Depth, c.Enabled })));
         var truncated = visible.Length > controls.Length;
         var reasons = new List<string>();
@@ -703,22 +707,37 @@ sealed partial class DesktopAgent : IDisposable
             NavigationExcluded: excluded, ShortcutStamp: shortcutStamp, Bindings: bindings,
             Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
             Truncated: truncated, Partial: partial, WindowIdentity: identity,
+            // Visible skips child windows. Only the pinned root owns these controls.
+            SensitiveRoot: root.Sensitive,
+            WindowPath: root.Path,
             TaskStamp: Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
                 JsonSerializer.Serialize(reasons), truncated.ToString(), partial.ToString()),
             WindowToken: candidate.Cookie.ToString());
     }
 
-    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null);
-    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false, bool inMenu = false, Item? menuParent = null)
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null, bool? Password = null);
+    private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false, bool inMenu = false, Item? menuParent = null,
+        ControlIdentity.DiscoveryIds? discoveryIds = null, bool blocked = false)
     {
         if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
         {
             // Refuse foreign subtrees before reading names, IDs or values.
             if (e.Properties.ProcessId.ValueOrDefault != App.Pid) { partial = foreignTree = true; continue; }
-            if (e.Properties.IsPassword.ValueOrDefault) continue;
+            // Omitted subtrees can hide duplicate IDs. Never read their names or IDs.
+            bool? password = e.Properties.IsPassword.TryGetValue(out var value) ? value : null;
+            if (password == true) { discoveryIds?.SkipPassword(); continue; }
             var type = e.ControlType;
-            if (type is ControlType.TitleBar or ControlType.Window) continue;
+            var rawId = discoveryIds == null ? null : e.Properties.AutomationId.ValueOrDefault;
+            var inaccessible = blocked || ControlIdentity.Inaccessible(type.ToString(), password);
+            discoveryIds?.Observe(rawId, !inaccessible);
+            // Navigation trims IDs, but checkpoint lookup uses ordinal equality.
+            if (rawId != null && rawId != rawId.Trim()) discoveryIds?.Observe(rawId.Trim(), false);
+            if (type is ControlType.TitleBar or ControlType.Window)
+            {
+                discoveryIds?.Excluded(e, depth + 1, parent => parent.FindAllChildren(), DescribeTarget);
+                continue;
+            }
             var data = dataRegion || type is ControlType.DataGrid or ControlType.Document;
             var uncertain = opaque || data || type == ControlType.Custom;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
@@ -726,13 +745,13 @@ sealed partial class DesktopAgent : IDisposable
             if (!e.Properties.IsOffscreen.ValueOrDefault && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
                 if (uncertain) partial = opaqueRegion = true;
-                current = new Item(e, e.Name?.Trim() ?? "", e.Properties.AutomationId.ValueOrDefault?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent);
+                current = new Item(e, e.Name?.Trim() ?? "", (discoveryIds == null ? e.Properties.AutomationId.ValueOrDefault : rawId)?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent, password);
                 yield return current;
             }
             // Hidden ancestors are omitted from the inventory. Keep the actual direct
             // parent so a label cannot attach to a previous visible sibling.
             var nested = inMenu || (sandboxMenus && current?.Id.EndsWith("Menu", StringComparison.Ordinal) == true);
-            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null))
+            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null, discoveryIds, inaccessible))
                 yield return child;
         }
     }
@@ -1129,7 +1148,7 @@ sealed record Command(string? Op, string? Path, string? Name, string? Value, int
     string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null);
 sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns);
 sealed record Choice(int Number, bool Active);
-sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null);
+sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null, bool? Sensitive = null, bool TreeUnique = false);
 sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
@@ -1138,4 +1157,4 @@ sealed record Response(bool Ok, string? Error = null, string? Text = null, Contr
     bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null,
     Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null,
     Dictionary<string, int>? NavigationExcluded = null, string? TaskStamp = null, string? ShortcutStamp = null,
-    Dictionary<string, string>? Bindings = null);
+    Dictionary<string, string>? Bindings = null, string[]? WindowPath = null, bool SensitiveRoot = false);

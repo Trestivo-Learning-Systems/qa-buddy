@@ -720,6 +720,41 @@ export async function waitForWindowsIdentity(snapshot, verify, timeoutMs) {
   throw new AuthenticationRequired('Windows sign-in timed out. Return to the launched app and verify the profile marker.');
 }
 
+export function windowsSnapshot(response) {
+  const controls = (response.controls || []).slice(0, 200).map((c) => ({
+    name: String(c.name || '').trim(),
+    role: c.role || 'text',
+    controlType: c.controlType,
+    automationId: c.automationId,
+    treeUnique: c.treeUnique === true,
+    sensitive: c.sensitive || c.isPassword ? true : c.sensitive === false ? false : undefined,
+    directTarget: c.directTarget === true,
+    fillReceipt: c.fillReceipt,
+    enabled: c.enabled,
+    selector: c.selector,
+  }));
+  return {
+    text: nameOf(response.text).slice(0, 16000),
+    controls,
+    backend: response.backend,
+    truncated: response.truncated || response.controls?.length > 200,
+    windowIdentity: response.windowIdentity,
+    windowPath: response.windowPath,
+    sensitiveRoot: !!response.sensitiveRoot,
+    windowToken: response.windowToken,
+    partial: response.partial,
+    coverageReasons: response.coverageReasons,
+    navigation: response.navigation,
+    taskStamp: response.taskStamp,
+    navigationStamp: response.navigationStamp,
+    navigationExcluded: response.navigationExcluded,
+    bindings: response.bindings,
+    shortcutStamp: response.shortcutStamp,
+    candidates: response.candidates,
+    elapsedMs: response.elapsedMs,
+  };
+}
+
 async function nativeSession(app, { mobile, profile, discovery, execution }) {
   const agentInfo = nativeCommand(app);
   const agent = new JsonLineAgent(agentInfo.command, agentInfo.args, app);
@@ -827,34 +862,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
     async snapshot(pinned = false) {
       const response = await agent.call({ op: pinned && app.kind === 'windows' ? 'inspect' : 'snapshot' });
       if (app.kind === 'windows') {
-        const controls = (response.controls || []).slice(0, 200).map((c) => ({
-          name: String(c.name || '').trim(),
-          role: c.role || 'text',
-          controlType: c.controlType,
-          automationId: c.automationId,
-          directTarget: c.directTarget === true,
-          fillReceipt: c.fillReceipt,
-          enabled: c.enabled,
-          selector: c.selector,
-        }));
-        return {
-          text: nameOf(response.text).slice(0, 16000),
-          controls,
-          backend: response.backend,
-          truncated: response.truncated,
-          windowIdentity: response.windowIdentity,
-          windowToken: response.windowToken,
-          partial: response.partial,
-          coverageReasons: response.coverageReasons,
-          navigation: response.navigation,
-          taskStamp: response.taskStamp,
-          navigationStamp: response.navigationStamp,
-          navigationExcluded: response.navigationExcluded,
-          bindings: response.bindings,
-          shortcutStamp: response.shortcutStamp,
-          candidates: response.candidates,
-          elapsedMs: response.elapsedMs,
-        };
+        return windowsSnapshot(response);
       }
       return {
         truncated: response.truncated,
@@ -948,7 +956,8 @@ async function nativeSession(app, { mobile, profile, discovery, execution }) {
           );
           if (matches.length !== 1 || !matches[0].enabled || !matches[0].selector)
             throw Error('Control missing, disabled or ambiguous. Inspect the Windows controls.');
-          if (action === 'click') await agent.call({ op: 'click', name: matches[0].selector });
+          if (action === 'click')
+            await agent.call({ op: 'click', name: value.startsWith('@id:') ? value : matches[0].selector });
           return;
         }
         const current = exact(state.controls, value, ['button', 'text']);

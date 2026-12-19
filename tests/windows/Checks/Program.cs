@@ -3,6 +3,17 @@ static void Check(bool condition)
     if (!condition) throw new InvalidOperationException("Windows confirmation or identity check failed");
 }
 
+foreach (var identifier in new[] { "securityPin", "PinDialog", "pin_entry", "pincode", "customerPIN", "txtPINEntry", "cardCvv2", "CVC" })
+    Check(IdentityCheck.SensitiveIdentifier.IsMatch(identifier));
+foreach (var identifier in new[] { "shippingAddress", "Ping", "Pinboard", "PING", "PINBOARD", "pingStatus", "SpinBox", "pinwheel" })
+    Check(!IdentityCheck.SensitiveIdentifier.IsMatch(identifier));
+
+foreach (var id in new[] { "Recovery Code", "Verification\tCodePanel", "One\u00a0Time Code", "One\u2011time code", "One\u058atime code", "One\u2e40time code", "Panel PIN", "secretPanel" })
+    Check(IdentityCheck.DiscoveryRoot(id) is (true, null));
+Check(IdentityCheck.DiscoveryRoot(null) is (false, null));
+Check(IdentityCheck.DiscoveryRoot("Shipping Panel") is (false, null));
+Check(IdentityCheck.DiscoveryRoot("ShippingPanel") is (false, ["ShippingPanel"]));
+
 // Expansion can fail after the provider has already opened the popup.
 {
     bool open = false;
@@ -217,6 +228,32 @@ Check(!ControlIdentity.ExactName("settled", "Settled"));
 var ledger = new TestControl("Ledger", "Window", false, eligible);
 var outside = eligible with { Handle = 42 };
 var other = ledger with { Id = "Other", Children = [outside] };
+// Only the first button appears in the visible inventory. A hidden sibling,
+// including one with another role, still participates in checkpoint lookup.
+var discoveryIds = new ControlIdentity.DiscoveryIds();
+discoveryIds.Observe(eligible.Id, true);
+discoveryIds.Observe("Unrelated", true);
+Check(discoveryIds.Verified("Action"));
+var hiddenDuplicate = eligible with { Role = "Edit" };
+discoveryIds.Observe(hiddenDuplicate.Id, true);
+Check(!discoveryIds.Verified("Action") && Resolve(eligible, hiddenDuplicate) == null);
+Check(discoveryIds.Verified("Unrelated"));
+foreach (var branch in new[] { ledger, other with { Role = "TitleBar" } })
+{
+    var inventory = new ControlIdentity.DiscoveryIds();
+    inventory.Observe(eligible.Id, true);
+    inventory.Excluded(branch, 2, node => node.Children, node => (node.Id, node.Role, node.Password));
+    Check(!inventory.Verified("Action") && Resolve(eligible, branch) == null);
+}
+var mixedIds = new ControlIdentity.DiscoveryIds();
+mixedIds.Observe("Before", true);
+mixedIds.SkipPassword();
+mixedIds.Observe("After", true);
+Check(!mixedIds.Verified("Before") && !mixedIds.Verified("After"));
+var incompleteIds = new ControlIdentity.DiscoveryIds();
+incompleteIds.Observe(eligible.Id, true);
+incompleteIds.Excluded(ledger, 41, node => node.Children, node => (node.Id, node.Role, node.Password));
+Check(!incompleteIds.Verified("Action"));
 Check(Outer("Desk", ledger) == null);
 foreach (var tree in new[] { new[] { ledger, outside }, new[] { outside, ledger } })
 {

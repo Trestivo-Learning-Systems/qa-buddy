@@ -46,3 +46,14 @@ test('Windows state actions require bounded IDs, exact values and a separate ass
     'set-check @scope:Main//Archive = ON', 'select-item @id:secret = North', 'select-item @id:Region = A | click B'])
     assert.ok(!validStep(step));
 });
+
+test('Windows selectors distinguish ordinary words from PIN fields', () => {
+  for (const id of ['Ping', 'Pinboard', 'PING', 'PINBOARD', 'pingStatus', 'SpinBox', 'pinwheel', 'shippingAddress']) {
+    assert.equal(validStep('click @scope:Panel/' + id), true, id);
+    assert.equal(validStep('select-item @id:' + id + ' = Ready'), true, id);
+  }
+  for (const id of ['PIN', 'pin_entry', 'PinDialog', 'securityPin', 'customerPIN', 'txtPINEntry', 'pincode']) {
+    assert.equal(validStep('fill @scope:Panel/' + id + ' = Sample'), false, id);
+    assert.equal(validStep('select-item @id:' + id + ' = Ready'), false, id);
+  }
+});

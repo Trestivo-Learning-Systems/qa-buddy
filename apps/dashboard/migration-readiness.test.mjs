@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mountMigration } from './migration.js';
-import { saveQueue } from './migration-cases.js';
+import { saveQueue, sealReview } from './migration-cases.js';
 
 const tab = 'exact-tab-selection @scope:Shell/Pages = Inventory';
 const button = 'exact-button-text @id:Print = Print report';
@@ -10,7 +10,7 @@ function dialog(t) {
   const elements = new Map();
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
-      value: '',
+      value: '', remove() {},
       querySelectorAll: () => [],
       querySelector: () => null,
       replaceChildren(...options) { this.options = options; this.value = options[0]?.value ?? ''; },
@@ -37,6 +37,7 @@ function dialog(t) {
   mountMigration({
     esc: String,
     async api(path, { target }) {
+      if (path === 'intelligence' && state.discovery) return state.discovery(target);
       assert.equal(path, 'learn/backend');
       assert.equal(target, 'new');
       state.probes = (state.probes || 0) + 1;
@@ -456,4 +457,196 @@ test('standalone import clears the stale backend label and blocks tab plans', as
   assert.doesNotMatch(label(), /UIA3/);
   assert.match(get('migrationCounts').textContent, /^0 Ready.*1 Review/);
   assert.equal(get('planBatches').disabled, true);
+});
+
+test('saved control reviews require current discovery on restore, plan, export and apply', async t => {
+  const { get, state } = dialog(t);
+  state.target = 'old';
+  const at = 'Sample/Action0/Script.mts:1';
+  const trace = at + ' Reviewed control Button\n' + at + ' ' + button;
+  const item = {
+    source: 'Sample/Action0/Script.mts · row 1 · reviewed controls',
+    title: 'UFT Windows workflow with control review', steps: trace, sourceMap: trace,
+    expected: button, script: button, migrationGap: '', uftTarget: state.target,
+    uftImportId: 'b'.repeat(32), uftWindow: JSON.stringify([[null, 'a'.repeat(64)]]),
+    uftRequirements: JSON.stringify([[at, 'Button', 'text', '@id:Print = Print report', null]]),
+  };
+  item.uftProof = await sealReview(item);
+  const control = { automationId: 'Print', controlType: 'Button', enabled: true, sensitive: false, treeUnique: true };
+  const report = (...controls) => ({
+    target: 'old', kind: 'windows', inventories: [{ id: 'sample' }],
+    scan: { native: true, surface: 'windows', screens: [
+      { provider: 'uia3', digest: 'a'.repeat(64), partial: false, truncated: false, controls },
+    ] },
+  });
+  const replacement = report(control);
+  replacement.scan.screens[0].digest = 'b'.repeat(64);
+  const differentRoot = report(control);
+  differentRoot.scan.screens[0].windowPath = ['Alternate'];
+  const retired = { ...report(control), inventories: [] };
+  const assertHidden = () => {
+    assert.doesNotMatch(get('casePreview').innerHTML, /Print|caseEdit/);
+    assert.match(get('casePreview').innerHTML, /details hidden/);
+    assert.equal(get('saveMigration').disabled, true);
+    assert.deepEqual(state.downloads, []);
+  };
+  state.discovery = () => retired;
+  await get('migrateDocs').onclick();
+  const input = get('migrationFiles');
+  input.files = [new File([saveQueue([item])], 'queue.json')];
+  await input.onchange({ target: input });
+  assert.match(get('migrationCounts').textContent, /^0 Ready · 1 Review/);
+  assertHidden();
+  state.discovery = () => report({ ...control, sensitive: true });
+  await get('migrateDocs').onclick();
+  assertHidden();
+  await get('saveMigration').onclick();
+  assertHidden();
+  const search = get('caseSearch');
+  search.value = '@id:Print';
+  search.oninput();
+  assert.match(get('caseList').innerHTML, /No matching cases/);
+  search.value = '';
+  search.oninput();
+  assertHidden();
+  for (const [action, changed] of [
+    ['saveMigration', report({ ...control, sensitive: true })],
+    ['planBatches', retired],
+    ['saveManifest', replacement],
+    ['applyBatch', differentRoot],
+    ['saveManifest', report({ ...control, sensitive: true })],
+    ['applyBatch', report(control, control)],
+    ['applyBatch', report({ ...control, controlType: 'Text' })],
+    ['applyBatch', report({ ...control, treeUnique: false })],
+    ['applyBatch', { ...report(control), target: 'new' }],
+    ['applyBatch', null],
+  ]) {
+    state.discovery = () => report(control);
+    await get('migrateDocs').onclick();
+    get('nextBatch').onclick();
+    assert.equal(get(action).disabled, false);
+    assert.match(get('casePreview').innerHTML, /@id:Print/);
+    assert.equal(get('caseEdit').value, button);
+    state.discovery = () => {
+      if (!changed) throw Error('Unavailable');
+      return changed;
+    };
+    await get(action).onclick();
+    assert.match(get('migrationCounts').textContent, /^0 Ready · 1 Review/);
+    assert.equal(get('applyBatch').disabled, true);
+    assert.deepEqual(state.applied, []);
+    assert.deepEqual(state.downloads, []);
+    assertHidden();
+  }
+  state.discovery = () => report(control);
+  await get('migrateDocs').onclick();
+  get('nextBatch').onclick();
+  await get('applyBatch').onclick();
+  assert.deepEqual(state.applied.map(args => args[0]), [button]);
+  await get('migrateDocs').onclick();
+  assert.match(get('migrationCounts').textContent, /1 Added/);
+  state.discovery = () => report({ ...control, sensitive: true });
+  await get('saveMigration').onclick();
+  assertHidden();
+  state.discovery = () => report(control);
+  await get('migrateDocs').onclick();
+  await get('saveMigration').onclick();
+  assert.deepEqual(state.downloads, ['qa-migration.json']);
+});
+
+test('confirming then skipping a binding keeps a blocked row alongside a savable reviewed workflow', async t => {
+  const { restoreQueue } = await import('./migration-cases.js');
+  const { get, state } = dialog(t);
+  state.target = 'old';
+  const controls = ['partialChoice', 'finish'].map(automationId => ({
+    automationId, controlType: 'Button', enabled: true, sensitive: false, treeUnique: true,
+  }));
+  state.discovery = () => ({
+    target: 'old', kind: 'windows', inventories: [{ id: 'sample' }],
+    scan: { native: true, surface: 'windows', screens: [
+      { provider: 'uia3', digest: 'a'.repeat(64), partial: false, truncated: false, controls },
+    ] },
+  });
+  const responses = [];
+  globalThis.prompt = message => {
+    const answer = message.includes('Second/') ? 'finish' : message.includes('Script.mts:1 ') ? 'partialChoice' : '';
+    responses.push(answer);
+    return answer;
+  };
+  globalThis.confirm = () => true;
+  t.after(() => { delete globalThis.prompt; delete globalThis.confirm; });
+  let download;
+  t.mock.method(URL, 'createObjectURL', blob => { download = blob; return 'blob:example'; });
+  await get('migrateDocs').onclick();
+  const check = 'SwfWindow("Panel").SwfButton("Continue").CheckProperty "text", DataTable("State")';
+  const script = (project, body) => Object.assign(new File([body], 'Script.mts'), {
+    webkitRelativePath: 'Batch/' + project + '/Action0/Script.mts',
+  });
+  const folder = get('uftFolder');
+  folder.files = [script('First', check + '\n' + check.replace('Continue', 'Later')), script('Second', check)];
+  get('uftData').files = [new File(['State\nReady'], 'rows.csv')];
+  get('uftReviewControls').checked = true;
+  await folder.onchange({ target: folder });
+  assert.deepEqual(responses, ['partialChoice', '', 'finish'], get('migrationNotice').textContent);
+  assert.match(get('migrationCounts').textContent, /^1 Ready · 1 Review/);
+  assert.equal(get('saveMigration').disabled, false);
+  controls[0].sensitive = true;
+  await get('saveMigration').onclick();
+  assert.deepEqual(state.downloads, ['qa-migration.json']);
+  const raw = await download.text();
+  assert.doesNotMatch(raw, /partialChoice/);
+  const restore = text => restoreQueue(new File([text], 'mixed.json'));
+  const [blocked, ready] = await restore(raw);
+  assert.ok(blocked.uftProof && blocked.uftImportId === ready.uftImportId);
+  assert.match(blocked.migrationGap, /Script.mts:2/);
+  assert.equal(blocked.script, '');
+  assert.equal(ready.script, 'exact-button-text @id:finish = Ready');
+  assert.equal(ready.expected, ready.script);
+  await assert.rejects(restore(saveQueue([ready])), /source map/);
+  await assert.rejects(restore(saveQueue([{ ...blocked, migrationGap: '', script: ready.script }, ready])), /source map/);
+  controls[1].sensitive = true;
+  await get('saveMigration').onclick();
+  assert.equal(get('saveMigration').disabled, true);
+  assert.equal(state.downloads.length, 1);
+});
+
+test('a partial click review can be saved with ordinary cases even after discovery goes offline', async t => {
+  const { readUft } = await import('./uft.js');
+  const { restoreQueue, redactBlockedReviews } = await import('./migration-cases.js');
+  const { get, state, load } = dialog(t);
+  state.target = 'old';
+  const click = 'SwfWindow("Panel").SwfButton("Continue").Click';
+  const script = Object.assign(new File([click + '\n' + click.replace('Continue', 'Finish')], 'Script.mts'), {
+    webkitRelativePath: 'Batch/First/Action0/Script.mts',
+  });
+  const control = { automationId: 'partialChoice', controlType: 'Button', enabled: true, sensitive: false, treeUnique: true };
+  let prompts = 0;
+  const { cases } = await readUft([script], undefined, {}, '', site => {
+    if (++prompts === 1) return { site, confirmed: true, controlType: 'Button', automationId: control.automationId };
+  }, {
+    target: 'old', kind: 'windows', inventories: [{ id: 'sample' }],
+    scan: { native: true, surface: 'windows', screens: [
+      { provider: 'uia3', digest: 'a'.repeat(64), partial: false, truncated: false, controls: [control] },
+    ] },
+  });
+  assert.equal(prompts, 2);
+  assert.match(cases[0].sourceMap, /click @id:partialChoice/);
+  await assert.rejects(redactBlockedReviews([{ ...cases[0], migrationGap: 'Changed' }]), /verify/);
+  let download;
+  t.mock.method(URL, 'createObjectURL', blob => { download = blob; return 'blob:example'; });
+  await get('migrateDocs').onclick();
+  await load(button);
+  const input = get('migrationFiles');
+  input.files = [new File([saveQueue(cases)], 'partial.json')];
+  await input.onchange({ target: input });
+  assert.match(get('migrationCounts').textContent, /^1 Ready · 1 Review/);
+  assert.equal(get('saveMigration').disabled, false);
+  await get('saveMigration').onclick();
+  const raw = await download.text();
+  assert.doesNotMatch(raw, /partialChoice/);
+  const [ready, blocked] = await restoreQueue(new File([raw], 'queue.json'));
+  assert.equal(ready.script, button);
+  assert.equal(blocked.script, '');
+  assert.match(blocked.migrationGap, /Script.mts:2/);
+  assert.ok(blocked.uftProof);
 });

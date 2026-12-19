@@ -1,5 +1,32 @@
 const $ = (id) => document.getElementById(id);
 
+function confirmUnsignedWorkflow(source, trace) {
+  return confirm('Unsigned UFT workflow. Compare the full source map with the original project. ' +
+    'Cancel and reimport if any target or checkpoint is missing or changed.\n\n' +
+    source + '\n' + trace + '\n\nHave you verified every target and exact checkpoint?');
+}
+
+function controlReviewer() {
+  let cancelled = false;
+  return (site) => {
+    if (cancelled) return;
+    const context = 'Workflow: ' + site.projectPath + '\nSource: ' + site.location + ' (' + site.kind + ')' +
+      (site.windowPath.length ? '\nWindow path: ' + site.windowPath.join('/') : '') +
+      (site.repositoryLoad ? '\nOffline repository load: ' + site.repositoryLoad : '');
+    const input = prompt(context + '\nWindows target: ' + site.target +
+      '\nEnter one approved ' + site.type + ' AutomationId for this line. Leave blank to skip or cancel to stop reviewing.\n' +
+      site.candidates.join(', '));
+    if (input === null) cancelled = true;
+    const id = input?.trim();
+    if (!site.candidates.includes(id)) return;
+    return {
+      site, controlType: site.type, automationId: id,
+      confirmed: confirm(context + '\nConfirm this unique, non-sensitive ' + site.type +
+        ' in the approved pinned window for all rows?\nAutomationId: ' + id),
+    };
+  };
+}
+
 export function parseAliases(text) {
   const aliases = Object.create(null);
   for (const [index, line] of text.split(/\r?\n/).entries()) {
@@ -69,6 +96,37 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     if (unavailable && app?.kind === 'windows') return { ...app, remote: true, backend: undefined };
     return app;
   };
+  let controlEvidence = new Set();
+  let evidenceRequest = 0;
+  function needsEvidence(app) {
+    return app?.kind === 'windows' && app.target &&
+      cases.some(item => item.uftRequirements && item.uftTarget === app.target);
+  }
+  async function refreshControls() {
+    const attempt = ++evidenceRequest;
+    const app = currentApp();
+    controlEvidence = new Set();
+    if (!needsEvidence(app)) return;
+    try {
+      const { verifiedControls } = await import('./uft.js');
+      const report = await api('intelligence', { action: 'report', target: app.target });
+      if (report?.target !== app.target) return;
+      const valid = await verifiedControls(cases, report);
+      if (attempt === evidenceRequest && currentApp()?.target === app.target) controlEvidence = valid;
+    } catch {
+      // Missing or malformed discovery cannot authorize a saved binding.
+    }
+  }
+  // Keep signed rows intact for re-verification. Their trace, assertions and
+  // scenario can all contain the same revoked selector.
+  function withheld(item) {
+    return !!item.uftImportId && (!controlEvidence.has(item) || currentApp()?.target !== item.uftTarget);
+  }
+  function preventsSave(item) {
+    if (item.migrationGap && !item.script && !item.staged && item.uftRequirements == null &&
+        !item.steps && !item.sourceMap && !item.expected && !item.uftWindow) return false;
+    return withheld(item);
+  }
   function base() {
     const app = currentApp();
     if (app?.kind === 'missing') throw Error(tools.missingTargetIssue);
@@ -79,6 +137,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   }
   target.onchange = async () => {
     verified = undefined;
+    controlEvidence.clear();
     render();
     const app = selectedApp();
     if (app?.remote && app.kind === 'windows') {
@@ -86,6 +145,8 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       populateTargets();
       render();
     } else request++;
+    await refreshControls();
+    render();
   };
   const selected = () => cases.filter((item) => item.selected);
   const title = (item) =>
@@ -139,6 +200,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     populateTargets();
     try {
       tools = await import('./migration-cases.js');
+      await refreshControls();
       render();
     } catch (error) {
       picker.disabled = true;
@@ -155,7 +217,8 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     return cases.filter(
       (item) =>
         (!filter.value || item.status === filter.value) &&
-        [item.source, title(item), item.steps, item.expected, item.prerequisites, item.script]
+        (withheld(item) ? [item.source, item.title] :
+          [item.source, title(item), item.steps, item.expected, item.prerequisites, item.script])
           .join(' ')
           .toLowerCase()
           .includes(query),
@@ -197,6 +260,12 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     for (const button of list.querySelectorAll('button'))
       button.setAttribute('aria-current', cases[button.dataset.index] === item ? 'true' : 'false');
     if (!item) return preview.replaceChildren();
+    if (withheld(item)) {
+      preview.innerHTML = `<strong>${esc(item.title)}</strong><small>${esc(item.source)}</small>
+        <p id="caseIssue" role="status">${esc(item.issue)}</p>
+        <p>Workflow details hidden until reviewed controls can be verified.</p>`;
+      return;
+    }
     const original = [
       item.prerequisites && 'Preconditions: ' + item.prerequisites,
       item.steps && 'Steps: ' + item.steps,
@@ -231,9 +300,16 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     };
     edit.value = item.draft ?? item.script;
     if (!$('reviewCase')) return;
-    $('reviewCase').onclick = () => {
-      if (item.staged) item.staged = false;
-      else {
+    $('reviewCase').onclick = async () => {
+      if (item.staged) {
+        try {
+          const commit = await tools.prepareStaging(cases, [item], false);
+          commit();
+        } catch (error) {
+          notice.textContent = error.message;
+          return;
+        }
+      } else {
         const issue = tools.problem(edit.value, currentApp());
         if (issue) {
           $('caseIssue').textContent = issue;
@@ -254,7 +330,8 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       .join(' · ');
   }
   function render() {
-    tools.classify(cases, currentApp());
+    tools.classify(cases, currentApp(), controlEvidence);
+    $('saveMigration').disabled = busy || cases.some(preventsSave);
     $('migrationReview').hidden = !cases.length;
     updateCounts();
     const visible = filtered();
@@ -292,7 +369,10 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     const files = [...event.target.files];
     event.target.value = '';
     if (!files.length) return;
+    const csv = folder && $('uftData').files[0];
     const bindings = folder ? $('uftBindings').value : '';
+    const review = folder && $('uftReviewControls').checked ? controlReviewer() : undefined;
+    if (folder) $('uftReviewControls').checked = false;
     if (folder) $('uftBindings').value = '';
     const aliases = folder ? $('uftAliases').value : '';
     if (folder) $('uftAliases').value = '';
@@ -308,13 +388,26 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       for (const file of folder ? [{name:'UFT project'}] : files) {
         notice.textContent = 'Reading ' + file.name + '…';
         try {
+          let discovery;
+          if (review) {
+            const app = currentApp();
+            if (app?.kind !== 'windows' || !app.target)
+              throw Error('Select a Windows campaign target before reviewing controls.');
+            discovery = await api('intelligence', { action: 'report', target: app.target });
+            if (discovery?.target !== app.target || currentApp()?.target !== app.target)
+              throw Error('Windows target changed. Select the folder again.');
+          }
           const result = folder
-            ? await (await import('./uft.js')).readUft(files, $('uftData').files[0], parseAliases(aliases), bindings)
+            ? await (await import('./uft.js')).readUft(files, csv, parseAliases(aliases), bindings, review, discovery)
             : /\.json$/i.test(file.name)
-            ? { cases: await tools.restoreQueue(file), warnings: [] }
+            ? { cases: await tools.restoreQueue(file, confirmUnsignedWorkflow), warnings: [] }
             : await tools.readCases(file);
+          const existingReviews = new Set(cases.map(item => item.uftImportId).filter(Boolean));
+          if (result.cases.some(item => existingReviews.has(item.uftImportId)))
+            throw Error('This queue includes a reviewed selection already open. Open it in a separate queue.');
           if (cases.length + result.cases.length > 1000)
             throw Error('Save this queue and start another. The limit is 1,000 cases.');
+          await tools.redactBlockedReviews(result.cases);
           if (tools.saveQueue([...cases, ...result.cases]).length > 4000000)
             throw Error('Split large cases into smaller queues.');
           cases.push(...result.cases);
@@ -326,6 +419,7 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
         }
       }
     } finally {
+      await refreshControls();
       busy = $('uftFolder').disabled = picker.disabled = $('clearMigration').disabled = false;
       notice.textContent = messages.join('\n');
       search.value = filter.value = '';
@@ -357,13 +451,15 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   // Live runner evidence can change while the review dialog is open.
   async function readinessChanged(items = cases) {
     if (checking || busy) return true;
-    if (refreshCatalog && currentApp()?.kind === 'windows') {
+    const hiddenBefore = new Set(cases.filter(withheld));
+    if ((refreshCatalog && currentApp()?.kind === 'windows') || needsEvidence(currentApp())) {
       const before = revision;
       const id = currentApp().target;
       const hasTabs = (!startNew && tools.hasTabCheck(existing(), builderMode?.())) ||
         items.some((item) => item.status === 'Ready' && tools.hasTabCheck(item.script));
       checking = true;
-      await refresh(hasTabs);
+      if (refreshCatalog) await refresh(hasTabs);
+      await refreshControls();
       checking = false;
       if (!dialog.open) return true;
       if (revision !== before || busy) {
@@ -389,9 +485,10 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
       return true;
     }
     const previous = new Map(cases.map((item) => [item, item.status]));
-    tools.classify(cases, currentApp());
+    tools.classify(cases, currentApp(), controlEvidence);
     const changed = (item) => item.status !== previous.get(item);
-    if (!cases.some(changed)) return false;
+    // Added rows retain their status even when discovery revokes access.
+    if (!cases.some(item => changed(item) || hiddenBefore.has(item) !== withheld(item))) return false;
     render();
     // Only changes within the requested batch should interrupt an apply.
     if (!items.some(changed)) return false;
@@ -423,14 +520,31 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
     try {
       if (await readinessChanged(selected())) return;
       const batch = selected();
+      const before = revision;
+      const commit = await tools.prepareStaging(cases, batch, true);
+      if (revision !== before || !dialog.open || busy) return;
       apply(tools.batchText(base(), batch), startNew, currentApp());
-      for (const item of batch) item.staged = true;
+      commit();
       dialog.close();
     } catch (error) {
       notice.textContent = error.message;
     }
   };
-  $('saveMigration').onclick = () => {
+  $('saveMigration').onclick = async () => {
+    if (checking || busy) return;
+    if (cases.some(item => item.uftImportId)) {
+      const before = revision;
+      checking = true;
+      await refreshControls();
+      checking = false;
+      const interrupted = revision !== before || busy || !dialog.open;
+      render();
+      if (interrupted) return;
+      if (cases.some(preventsSave)) {
+        notice.textContent = 'Cannot save until all reviewed controls are verified. Check discovery and reopen Migration.';
+        return;
+      }
+    }
     const data = tools.saveQueue(cases);
     if (data.length > 4000000) {
       notice.textContent = 'Queue too large to reopen. Shorten your edits before saving.';
@@ -445,7 +559,10 @@ export function mountMigration({ api, esc, apply, existing, catalog, refreshCata
   $('clearMigration').onclick = () => {
     if (!confirm('Remove all cases from this queue? Existing campaign drafts will stay unchanged.')) return;
     $('uftData').value = '';
+    $('uftReviewControls').checked = false;
     $('uftBindings').value = '';
+    evidenceRequest++;
+    controlEvidence.clear();
     cases.length = 0;
     search.value = filter.value = notice.textContent = '';
     render();

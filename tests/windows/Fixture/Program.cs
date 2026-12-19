@@ -60,6 +60,17 @@ internal static class Program
         var pidFile = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_PID");
         if (!string.IsNullOrEmpty(pidFile)) File.WriteAllText(pidFile, Environment.ProcessId.ToString());
         using var form = new Form { Text = Title, Name = "Main", Width = 460, Height = 420 };
+        if (Mode == "mixed-task")
+        {
+            var next = new Button { Name = "NextPage", Text = "Next", Dock = DockStyle.Top };
+            var entry = new TextBox { Name = "City", AccessibleName = "City", Dock = DockStyle.Top };
+            var hidden = new TextBox { Name = "PrivateInput", UseSystemPasswordChar = true, Dock = DockStyle.Top };
+            next.Click += (_, _) => next.Enabled = entry.Text != "Testville";
+            form.Controls.AddRange([next, hidden, entry]);
+            form.ActiveControl = entry;
+            Application.Run(form);
+            return;
+        }
         if (Mode == "forms-state")
         {
             var list = new ComboBox { Name = "Region", DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };

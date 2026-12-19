@@ -1,8 +1,29 @@
-import { delimitedRows } from './documents.js';
-import { sensitiveIdentifier, validStep } from '../runner/step-syntax.mjs';
+import { compatibleReviewedSteps, controlReviewTitle, reviewSuffix, sealReview, supportsRequirement } from './migration-cases.js';
+import { sensitiveIdentifier, sensitiveLabel, validStep } from '../runner/step-syntax.mjs';
 
-async function decode(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+// Re-slice native repositories on verification so the entire opaque asset
+// is compared without decoding it. Only classification needs the prefix.
+async function readBytes(file, evidence, native = false) {
+  const bytes = new Uint8Array(await (native ? file.slice() : file).arrayBuffer());
+  evidence?.push({ file, native, bytes });
+  return bytes;
+}
+
+async function verifyEvidence(evidence) {
+  for (const { file, native, bytes } of evidence) {
+    let current;
+    try {
+      current = await readBytes(file, undefined, native);
+    } catch {
+      throw Error('Review evidence is no longer readable. Select the folder again.');
+    }
+    if (current.length !== bytes.length || current.some((byte, i) => byte !== bytes[i]))
+      throw Error('Source evidence changed during control review. Select the folder again.');
+  }
+}
+
+async function decode(file, evidence) {
+  const bytes = await readBytes(file, evidence);
   const encoding =
     bytes[0] === 255 && bytes[1] === 254
       ? 'utf-16le'
@@ -12,12 +33,78 @@ async function decode(file) {
   return new TextDecoder(encoding, { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n');
 }
 
+// A native extension can also contain an XML export. Inspect the opening
+// bytes before decoding, including the BOMs supported by decode.
+async function possibleXml(file, evidence) {
+  const prefix = evidence
+    ? (await readBytes(file, evidence, true)).subarray(0, 512)
+    : await readBytes(file.slice(0, 512));
+  const bom = (prefix[0] === 255 && prefix[1] === 254) ||
+    (prefix[0] === 254 && prefix[1] === 255) ||
+    (prefix[0] === 239 && prefix[1] === 187 && prefix[2] === 191);
+  const first = prefix.find(byte => ![9, 10, 13, 32].includes(byte));
+  return bom || first === undefined || first === 60;
+}
+
+const repositoryByteLimit = 2_000_000;
+
+async function readRepository(path, assets, evidence) {
+  const file = assets.get(path);
+  if (!file.size || file.size > repositoryByteLimit) throw Error();
+  if (/\.(tsr|bdb)$/i.test(path) && !(await possibleXml(file, evidence))) return false;
+  const xml = await decode(file, evidence);
+  // A .bdb could already supply XML before sidecar support. Never let an
+  // implicit sidecar redirect that mapping. Ordinary .tsr loads retain their
+  // established sidecar precedence. Review checks both kinds of companion.
+  if (/\.bdb\.xml$/i.test(path) || (evidence && /\.tsr\.xml$/i.test(path))) {
+    const original = assets.get(path.slice(0, -4));
+    if (original?.size > repositoryByteLimit) {
+      if (evidence) throw Error();
+      return repository(xml);
+    }
+    if (original?.size && await possibleXml(original, evidence)) {
+      const shapes = new Map();
+      const sidecar = repository(xml, shapes);
+      const inline = repository(await decode(original, evidence), shapes);
+      if (inline.mapping !== sidecar.mapping) throw Error();
+      return sidecar;
+    }
+  }
+  return repository(xml);
+}
+
+// Intern subtrees bottom-up across both exports. Sibling order and XML
+// formatting are immaterial, but ancestry, duplicates and invalid properties
+// (including the IDs they reserve) must agree.
+function mappingShape(objects, owners, shapes) {
+  for (const entry of objects) {
+    entry.children = [];
+    entry.reserved = [];
+  }
+  for (const [id, entries] of owners)
+    for (const entry of entries) entry.reserved.push(id);
+  const roots = [];
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const entry = objects[i];
+    const shape = JSON.stringify([entry.key, entry.id === undefined, entry.id,
+      entry.reserved.sort(), entry.children.sort()]);
+    if (!shapes.has(shape)) shapes.set(shape, shapes.size);
+    (entry.parent?.children ?? roots).push(shapes.get(shape));
+  }
+  return JSON.stringify(roots.sort());
+}
+
 // Resolve only the exported description property. Never evaluate a repository expression.
-function repository(xml) {
+function repository(xml, shapes) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error();
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.querySelector('parsererror')) throw Error();
   const entries = new Map();
+  const owners = new Map();
+  function reserve(id, entry) {
+    if (!owners.has(id)) owners.set(id, new Set());
+    owners.get(id).add(entry);
+  }
   const ancestors = new WeakMap();
   const objects = [];
   let hierarchical = false;
@@ -44,6 +131,18 @@ function repository(xml) {
     const entry = ancestors.get(owner);
     if (!entry) throw Error();
     const value = prop.firstElementChild;
+    // Even invalid properties reserve all their literal IDs against review.
+    for (const child of prop.childNodes) {
+      if (child.localName !== 'Value') continue;
+      // XML can split one literal across text and CDATA sections.
+      const fragments = [];
+      for (const node of child.childNodes) {
+        if (![3, 4].includes(node.nodeType)) continue;
+        reserve(node.nodeValue, entry);
+        fragments.push(node.nodeValue);
+      }
+      if (fragments.length > 1) reserve(fragments.join(''), entry);
+    }
     if (
       entry.id !== undefined ||
       prop.parentElement.localName !== 'Description' ||
@@ -89,7 +188,29 @@ function repository(xml) {
     }
   }
   return {
+    mapping: shapes && mappingShape(objects, owners, shapes),
     pathNames,
+    conflictsWithPin(id, key) {
+      // Flat exports also reserve top-level IDs. A child with the same
+      // ID has different ancestry and cannot identify the pinned window.
+      for (const entry of owners.get(id) ?? []) {
+        if (!entry.parent && (entry.key !== key || entry.id !== id)) return true;
+      }
+      return false;
+    },
+    conflictsWithId(id, windows, resolvedName) {
+      // Only a proven divergence in physical ancestry rules out a collision.
+      // Flat, pin-only and incomplete mappings still reserve their literals.
+      for (const entry of owners.get(id) ?? []) {
+        // Only the exact entry validated by resolve may own this ID.
+        if (resolvedName && entry === entries.get(resolvedName)) continue;
+        const path = entry.parent?.path;
+        if (!path || !windows[0].id) return true;
+        const parents = path.slice(1).split('/');
+        if (!windows.some(({ id }, i) => i < parents.length && parents[i] !== id)) return true;
+      }
+      return false;
+    },
     has: (key) => entries.has(key),
     pinName(key, id) {
       const root = entries.get(key);
@@ -163,6 +284,48 @@ function sameRoot(a, b) {
     (typeof a.id === 'string' && (literalId.test(a.label) || literalId.test(b.label))));
 }
 
+// Recheck the original selector after all calls and loads, including windows
+// that have left their With block. Never rebind a reviewed step to a new ID.
+function reviewedConflict({ windows, name, id, pinId, bound }, repositories, windowNames) {
+  if (repositories.some(repo => !repo)) return true;
+  if (name) {
+    const matches = repositories.filter(repo => repo.has(name));
+    // Manual bindings require an absent name. XML mappings must still
+    // resolve uniquely to their original ID under the original windows.
+    if (matches.length !== (bound ? 0 : 1)) return true;
+    if (!bound && matches[0].resolve(name, windows, windowNames) !== id) return true;
+    if (repositories.some(repo => repo.conflictsWithId(id, windows, name))) return true;
+  }
+  if (windows[0].id === undefined) {
+    // Discovery can veto a conflicting root without qualifying the selector
+    // or allowing a later load to rebind the original logical window.
+    const key = windows[0].label.toLowerCase();
+    if (pinId && repositories.some(repo => repo.conflictsWithPin(pinId, key))) return true;
+    const matches = repositories.filter(repo => repo.has(key));
+    return matches.length > 1 || matches[0]?.resolve(key, [], windowNames) !== undefined;
+  }
+  let path = '';
+  for (const [index, window] of windows.entries()) {
+    path += '/' + window.id;
+    const literal = literalId.test(window.label);
+    let key = literal ? windowNames.get(path) : window.label.toLowerCase();
+    for (const repo of repositories) {
+      const mapped = repo.pathNames.get(path);
+      if (mapped === undefined) continue;
+      if (!mapped || (key && key !== mapped)) return true;
+      key = mapped;
+    }
+    // Flat exports reserve root IDs without populating pathNames.
+    if (index === 0 && repositories.some(repo => repo.conflictsWithPin(window.id, key))) return true;
+    if (!key) continue;
+    const matches = repositories.filter(repo => repo.has(key));
+    if (matches.length > 1) return true;
+    if (literal && !matches.length) continue;
+    if (matches[0]?.resolve(key, windows.slice(0, index), windowNames) !== window.id) return true;
+  }
+  return false;
+}
+
 function windowPath(text, parent, mappedId) {
   const relative = text.startsWith('.');
   const windows = relative ? parent?.slice() : [];
@@ -208,11 +371,12 @@ function unsupported(line) {
   return 'Unsupported statement or dynamic dependency. Map a static control call or action.';
 }
 
-async function readScript(action) {
+async function readScript(action, reviewing) {
   if (action.script) return action.script;
   if (action.file.size > 1024 * 1024) return { error: 'Script exceeds 1 MB' };
   try {
     const text = await decode(action.file);
+    if (reviewing) action.snapshot = text;
     action.script = { lines: text.split('\n', workflowLimit + 1).map(statement) };
   } catch {
     action.script = { error: 'Invalid script encoding or unreadable file' };
@@ -221,12 +385,12 @@ async function readScript(action) {
 }
 
 // Descriptors are data. Only look up selected Script.mts files owned by this project.
-async function readDescriptor(file, project, root, actions, owner, addAlias) {
+async function readDescriptor(file, project, root, actions, owner, addAlias, evidence) {
   const source = file.webkitRelativePath.split('/').slice(1).join('/');
   if (file.size > 1024 * 1024) return source + ' — descriptor exceeds 1 MB';
   let text;
   try {
-    text = await decode(file);
+    text = await decode(file, evidence);
   } catch {
     return source + ' — invalid descriptor encoding';
   }
@@ -328,7 +492,136 @@ function qualified(name) {
   return typeof name === 'string' && /\S\s*\[[^\[\]]+\]$/.test(name);
 }
 
-export async function readUft(files, approvedCsv, reviewedAliases = {}, literalBindings = '') {
+const discoveryTypes = new Map(['Button', 'Edit', 'Tab', 'CheckBox', 'RadioButton', 'ComboBox', 'Text']
+  .map(type => [type.toLowerCase(), type]));
+const safeId = id => typeof id === 'string' && /^[a-z0-9_][\w.-]{0,79}$/i.test(id) && !sensitiveIdentifier.test(id);
+
+// Snapshot the approved, non-retired Windows inventory before invoking any
+// reviewer. Count all occurrences before filtering by type or enabled state.
+async function discoveryEvidence(report) {
+  const scan = report?.scan;
+  const choices = new Map();
+  const sensitiveIds = new Set();
+  const blocked = new Set();
+  const checks = new Map();
+  async function restricted(id) {
+    if (!id || !blocked.size) return sensitiveIds.has(id);
+    if (!checks.has(id)) {
+      const bytes = new TextEncoder().encode(JSON.stringify(id));
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      checks.set(id, blocked.has(Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')));
+    }
+    return sensitiveIds.has(id) || checks.get(id);
+  }
+  const windows = new Map();
+  const unique = new Map();
+  let pinned = false;
+  function explicitConflict(id, type, requirement, path) {
+    // Explicit IDs may be absent from discovery. Never ignore contradictory
+    // observations, including those filtered out of the candidate list.
+    if (!unique.has(id)) return false;
+    const match = unique.get(id);
+    if (!match || match.control.treeUnique !== true) return true;
+    if (path.length ? JSON.stringify(path) !== JSON.stringify(match.windowPath) : !pinned) return true;
+    const actual = match.control.controlType;
+    return type ? actual !== type : !supportsRequirement(actual, requirement);
+  }
+  const evidence = { choices, restricted, windows, explicitConflict };
+  if (report?.kind !== 'windows' || typeof report.target !== 'string' || !report.target ||
+      !Array.isArray(report.inventories) || !report.inventories.length ||
+      scan?.native !== true || scan.surface !== 'windows' || !Array.isArray(scan.screens)) return evidence;
+  let complete = true;
+  for (const screen of scan.screens) {
+    if (screen?.sensitiveRoot || !['uia2', 'uia3'].includes(screen?.provider) || screen.partial !== false ||
+        screen.truncated !== false || !Array.isArray(screen.controls)) complete = false;
+    if (!Array.isArray(screen?.controls)) continue;
+    for (const control of screen.controls) {
+      if (control?.blockedId) blocked.add(control.blockedId);
+      const id = control?.automationId;
+      // Retain negative evidence even for duplicate or disabled controls.
+      if (typeof id === 'string' && (control.sensitive !== false || control.isPassword ||
+          sensitiveLabel(String(control.name ?? '')) ||
+          sensitiveIdentifier.test(id))) sensitiveIds.add(id);
+      // XML selectors can start with punctuation. Index every observed ID
+      // for explicit conflicts before applying the narrower review rules.
+      if (typeof id !== 'string' || !id) continue;
+      unique.set(id, unique.has(id) ? null : { control, windowPath: screen.windowPath, digest: screen.digest });
+    }
+  }
+  if (!complete) return evidence;
+  // A single screen may lack a root ID. Across screens, require positive
+  // evidence that every observation belongs to the same pinned root.
+  const rootPath = scan.screens[0]?.windowPath;
+  pinned = scan.screens.length === 1 && rootPath == null ||
+    (Array.isArray(rootPath) && rootPath.length === 1 && safeId(rootPath[0]) &&
+      scan.screens.every(({ windowPath }) => Array.isArray(windowPath) &&
+        windowPath.length === 1 && windowPath[0] === rootPath[0]));
+  if (pinned && await restricted(rootPath?.[0])) return evidence;
+  for (const [id, match] of unique) {
+    if (!match || !safeId(id) || await restricted(id)) continue;
+    const { control, windowPath } = match;
+    if (control.enabled !== true || control.treeUnique !== true) continue;
+    const type = control.controlType;
+    // An unqualified selector keeps the existing pinned-window semantics.
+    // A scoped selector needs evidence for every window, in order.
+    // The screen digest includes the native window identity even when the
+    // root has no AutomationId. Preserve both signals for unqualified IDs.
+    const paths = [];
+    if (pinned && typeof match.digest === 'string' && /^[a-f0-9]{64}$/.test(match.digest)) {
+      windows.set(id, [rootPath?.[0] ?? null, match.digest]);
+      paths.push([]);
+    }
+    if (Array.isArray(windowPath) && windowPath.length && windowPath.length <= maxWindows &&
+        windowPath.every(safeId)) paths.push(windowPath);
+    for (const path of paths) {
+      const key = JSON.stringify([type, ...path]);
+      if (!choices.has(key)) choices.set(key, []);
+      choices.get(key).push(id);
+    }
+  }
+  for (const ids of choices.values()) Object.freeze(ids);
+  return evidence;
+}
+
+// Queue proofs protect source fidelity. Current discovery independently
+// authorizes the exact selector, including its window path and control type.
+export async function verifiedControls(cases, report) {
+  const verified = new Set();
+  const { choices, restricted, explicitConflict, windows: discoveredWindows } = await discoveryEvidence(report);
+  if (!choices.size) return verified;
+  workflow: for (const item of cases) {
+    if (!item.uftImportId || !item.uftRequirements || item.uftTarget !== report.target) continue;
+    const pins = [];
+    let reviewed = false;
+    for (const [, type, requirement, argument, , explicitType] of JSON.parse(item.uftRequirements)) {
+      const selector = argument.split(' ', 1)[0];
+      const path = selector.slice(selector.indexOf(':') + 1).split('/');
+      // Explicit steps and window ancestors can also become sensitive.
+      for (const part of path) if (await restricted(part)) continue workflow;
+      const id = path.pop();
+      if (!type) {
+        if (explicitConflict(id, explicitType, requirement, path)) continue workflow;
+        continue;
+      }
+      if (!choices.get(JSON.stringify([type, ...path]))?.includes(id)) continue workflow;
+      if (!path.length) pins.push(discoveredWindows.get(id));
+      reviewed = true;
+    }
+    if (reviewed && (!pins.length || item.uftWindow === JSON.stringify(pins))) verified.add(item);
+  }
+  return verified;
+}
+
+export async function readUft(files, approvedCsv, reviewedAliases = {}, literalBindings = '', reviewControl, discovery) {
+  const { choices, restricted, explicitConflict, windows: discoveredWindows } = await discoveryEvidence(discovery);
+  const reviewTarget = discovery?.target;
+  // Decisions belong to this selection only. An opaque site identity prevents
+  // replay against a replacement script, even at the same path and line.
+  const decisions = new Map();
+  const reviewing = typeof reviewControl === 'function';
+  const evidence = reviewing ? [] : undefined;
+  // Relative paths can repeat across folder selections in the same queue.
+  let importId;
   const bindings = new Map();
   for (const line of literalBindings.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -360,10 +653,28 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
     actions.set(actionKey, { key: actionKey, path, file });
     selectedActions.set(selectedKey, actionKey);
   }
+  // Local repositories need no Add statement. Keep them as veto evidence
+  // only, so visiting another action cannot change ordinary name resolution.
+  if (reviewing) for (const path of assets.keys()) {
+    const match = /^(.+)\/[^/]*\.bdb(\.xml)?$/.exec(path);
+    if (!match || (!match[2] && assets.has(path + '.xml'))) continue;
+    const action = actions.get(match[1]);
+    if (action) (action.localRepositories ??= []).push(path);
+  }
+  async function cachedRepository(path) {
+    if (!repos.has(path)) {
+      try {
+        repos.set(path, await readRepository(path, assets, evidence));
+      } catch {
+        repos.set(path, null);
+      }
+    }
+    return repos.get(path);
+  }
   const roots = [...actions.values()].filter((action) => /(^|\/)action0$/.test(action.key));
   let recognized = false;
   for (const root of roots) {
-    const { lines, error } = await readScript(root);
+    const { lines, error } = await readScript(root, reviewing);
     if (
       error ||
       lines.length > workflowLimit ||
@@ -425,7 +736,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
     if ((!root && !shared(action.key)) || file.size > 1024 * 1024) continue;
     if (!metadataNames.has(action.key)) metadataNames.set(action.key, new Set());
     const names = metadataNames.get(action.key);
-    const xml = await decode(file).catch(() => '');
+    const xml = await decode(file, evidence).catch(() => '');
     if (xml) {
       try {
         for (const name of actionNames(xml)) {
@@ -447,7 +758,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
     const project = path.split('/').slice(0, -1).join('/');
     const root = projects.get(project);
     if (!root) continue;
-    const error = await readDescriptor(file, project, root, actions, owner, addAlias);
+    const error = await readDescriptor(file, project, root, actions, owner, addAlias, evidence);
     if (error) descriptorErrors.set(root, error);
   }
   const warnings = [];
@@ -497,7 +808,8 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
   let rows = [{}];
   if (approvedCsv) {
     if (approvedCsv.size > 102400) throw Error('Use a synthetic CSV under 100 KB.');
-    const [header, ...data] = delimitedRows(await decode(approvedCsv), ',');
+    const { delimitedRows } = await import('./documents.js');
+    const [header, ...data] = delimitedRows(await decode(approvedCsv, evidence), ',');
     if (
       !data.length ||
       data.length > 100 ||
@@ -513,8 +825,11 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
   const workShare = Math.min(workflowLimit, Math.floor(200000 / count));
   const outputShare = Math.min(1000000, Math.floor(3500000 / count));
   const cases = [];
+  const reviewedScripts = new Set();
   for (const root of roots)
     for (const [index, row] of rows.entries()) {
+      const visited = new Set();
+      const localEvidence = new Set();
       const steps = [],
         trace = [],
         gaps = [],
@@ -535,6 +850,15 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
       // collapse to the same path. Keep names across End With and RunAction.
       const windowNames = new Map();
       const controlNames = new Map();
+      const pins = [];
+      const selectors = [];
+      let hasReview = false;
+      const reviewedTypes = new Map();
+      const requirements = [];
+      let conflictingExplicit = false;
+      const logicalTargets = new Map();
+      const targetTypes = new Map();
+      const projectPath = root.file.webkitRelativePath;
       function conflictingChild(windows) {
         let path = '';
         for (const [index, { label, id }] of windows.entries()) {
@@ -558,14 +882,23 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
         const { path } = action;
         const { lines, error } = action.invalidMetadata
           ? { error: 'Invalid action metadata. Review the action name.' }
-          : await readScript(action);
+          : await readScript(action, reviewing);
         if (error) {
           dependencyBlocked = true;
           record(gaps, (caller ? caller + ' — ' : '') + path + ':1 — ' + error);
           return;
         }
+        if (reviewing && !visited.has(action)) {
+          visited.add(action);
+          for (const local of action.localRepositories ?? []) {
+            // Opaque binaries supply no mapping. Invalid exports fail closed.
+            if (await cachedRepository(local) !== false) localEvidence.add(local);
+          }
+        }
         active.add(key);
         const blocks = [];
+        // A review can account for just one preceding load in this invocation.
+        const pendingOffline = [];
         // A late mapping can verify the pin for a single window. Keep the
         // original path intact: it cannot prove previously bound ancestry.
         function effectiveRoot(root) {
@@ -784,7 +1117,7 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
               ...new Set([actionDir && actionDir + '/' + ref, project && project + '/' + ref, ref]),
             ]
               .filter((path) => path && visible(path))
-              .map((path) => (/\.tsr$/i.test(path) && assets.has(path + '.xml') ? path + '.xml' : path))
+              .map((path) => (/\.(tsr|bdb)$/i.test(path) && assets.has(path + '.xml') ? path + '.xml' : path))
               .filter((path) => assets.has(path));
             const file = paths.length === 1 ? assets.get(paths[0]) : null;
             if (!file)
@@ -795,12 +1128,16 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
               );
             else
               try {
-                if (file.size > 2e6) throw Error();
                 const repositoryKey = paths[0];
-                if (repos.get(repositoryKey) === null) throw Error();
-                if (!repos.has(repositoryKey)) repos.set(repositoryKey, repository(await decode(file)));
-                loaded.add(repositoryKey);
-                record(trace, at + ' Repository');
+                const mapping = await cachedRepository(repositoryKey);
+                if (mapping === null) throw Error();
+                if (mapping === false) {
+                  pendingOffline.push(at);
+                  record(trace, at + ' Offline repository');
+                } else {
+                  loaded.add(repositoryKey);
+                  record(trace, at + ' Repository');
+                }
               } catch {
                 repos.set(paths[0], null);
                 loaded.add(paths[0]);
@@ -895,7 +1232,43 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
           }
           const selectorWindows = windows.length === 1 ? [root] : windows;
           const scoped = selectorWindows.length > 1 || selectorWindows[0].id !== undefined;
-          const id = mappedId(obj, selectorWindows);
+          let id = mappedId(obj, selectorWindows);
+          // Check every selector before recording it, including explicit and
+          // repository IDs encountered before the first review or in a call.
+          if (reviewing && (sensitiveLabel(obj) || sensitiveIdentifier.test(id) || await restricted(id) ||
+              blocks.some(block => block.windows?.some(w => sensitiveLabel(w.label))) ||
+              selectorWindows.some(w => sensitiveLabel(w.label) || sensitiveIdentifier.test(w.id)) ||
+              (await Promise.all(selectorWindows.map(w => restricted(w.id)))).some(Boolean))) {
+            gap('Sensitive control. Review the target mapping.');
+            continue;
+          }
+          const type = discoveryTypes.get(kind.replace(/^(Swf|Win|Wpf)/i, '').toLowerCase().replace(/^static$/, 'text'));
+          const selectorPath = scoped ? selectorWindows.map(w => w.id) : [];
+          let bound = false;
+          if (reviewing && pendingOffline.length <= 1 && id === undefined && type && scope && !gaps.length && obj.trim() &&
+              !visibleRepositories().some(repo => repo?.has(obj.toLowerCase())) &&
+              (!scoped || selectorWindows.every(w => safeId(w.id)))) {
+            const location = action.file.webkitRelativePath + ':' + (i + 1);
+            const decisionKey = JSON.stringify([projectPath, location, type, ...selectorPath]);
+            if (!decisions.has(decisionKey)) {
+              const candidates = choices.get(JSON.stringify([type, ...selectorPath]));
+              if (!candidates) warnings.push('No eligible ' + type +
+                ' in approved discovery. Check the Windows target and review a complete inventory.');
+              // Unscoped choices share a pinned root. Show it for confirmation
+              // without changing the script's selector semantics.
+              const rootId = !scoped && candidates && discoveredWindows.get(candidates[0])?.[0];
+              const site = Object.freeze({
+                projectPath, location, kind, type, target: reviewTarget, candidates,
+                windowPath: Object.freeze(rootId ? [rootId] : selectorPath), repositoryLoad: pendingOffline[0],
+              });
+              const answer = candidates && await reviewControl(site);
+              const selected = answer?.automationId;
+              decisions.set(decisionKey, answer?.site === site && answer.confirmed === true &&
+                answer.controlType === type && candidates.includes(selected) ? selected : null);
+            }
+            id = decisions.get(decisionKey);
+            bound = !!id;
+          }
           if (state && !id) {
             gap(unsupported(control) + ' Map a unique non-sensitive AutomationId.');
             continue;
@@ -930,6 +1303,21 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
               continue;
             }
             controlNames.set(selector, name);
+            if (reviewing) {
+              const logical = JSON.stringify([selectorWindows.map(w => w.id), name]);
+              if (logicalTargets.has(logical) && logicalTargets.get(logical) !== id) {
+                gap('Conflicting control binding.');
+                continue;
+              }
+              logicalTargets.set(logical, id);
+            }
+          }
+          if (reviewing && type) {
+            if (targetTypes.has(selector) && targetTypes.get(selector) !== type) {
+              gap('Conflicting control type.');
+              continue;
+            }
+            targetTypes.set(selector, type);
           }
           let step;
           if (state) step = operation + ' ' + selector + ' = ' + desired;
@@ -960,24 +1348,70 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
             blockedCheckpoint = checkpoint && gaps.length > 0;
             if (!scoped) firstUnscoped ??= at;
             steps.push(step);
+            // Capture the source property before serialization. A Button can
+            // support both name and text without those checks being equivalent.
+            const load = bound ? pendingOffline.pop() : undefined;
+            if (reviewing) {
+              const requirement = checkpoint
+                ? property.toLowerCase().replace(/^acc_name$/, 'name')
+                : step.split(' ', 1)[0];
+              const entry = [at, bound ? type : null, requirement, step.slice(step.indexOf(' ') + 1), load ?? null];
+              if (!bound) {
+                if (type) entry.push(type);
+                conflictingExplicit ||= explicitConflict(id, type, requirement, selectorPath);
+              }
+              requirements.push(entry);
+              const name = literalId.test(obj) ? undefined : obj.toLowerCase();
+              if (name || selectorWindows.some(w => !literalId.test(w.label))) {
+                selectors.push({ at, name, id, windows: selectorWindows.slice(), bound,
+                  pinId: !scoped ? discoveredWindows.get(id)?.[0] : undefined });
+              }
+            }
+            if (bound) {
+              const pin = !scoped ? discoveredWindows.get(id) : undefined;
+              if (pin) pins.push(pin);
+              reviewedTypes.set(selector, type);
+              hasReview = true;
+              record(trace, at + ' Reviewed control ' + type + (load ? ' for load ' + load : ''));
+            }
             record(trace, at + ' ' + step);
           }
         }
         for (const block of blocks) record(gaps, block.at + ' — Missing End With. Close the block in this action.');
+        for (const at of pendingOffline)
+          record(gaps, at + ' — Unsupported repository. Export XML with AutomationId.');
         active.delete(key);
       }
       if (descriptorErrors.has(root)) {
         dependencyBlocked = true;
         record(gaps, descriptorErrors.get(root));
       } else await visit(root.key);
+      // Generic object references may appear on either side of a typed review.
+      if ((hasReview && conflictingExplicit) || !compatibleReviewedSteps(steps, reviewedTypes))
+        gaps.push(root.path + ' — Conflicting control type, uniqueness or window path for reviewed operation.');
+      // Include later loads and caller repositories, even for flat exports.
+      const repositories = [...new Set([...loaded, ...localEvidence])].map(path => repos.get(path));
+      if (hasReview) for (const review of selectors) {
+        if (reviewedConflict(review, repositories, windowNames)) {
+          gaps.push(review.at + ' — Reviewed control conflicts with repository evidence.');
+          break;
+        }
+      }
       if (blockedCheckpoint) gaps.push(root.path + ' — Unreachable final exact checkpoint');
       else if (dependencyBlocked)
         gaps.push(root.path + ' — Final checkpoint unknown until action dependencies are resolved');
       else if (!steps.at(-1)?.startsWith('exact-'))
         gaps.push(root.path + ' — Missing final exact checkpoint');
+      // Only reviewed workflows carry selection and binding requirements.
+      if (hasReview && !gaps.length) for (const action of visited) reviewedScripts.add(action);
+      if (hasReview) importId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
       const item = {
-        source: root.path + ' · row ' + (index + 1),
-        title: 'UFT Windows workflow',
+        ...(hasReview && { uftImportId: importId, uftTarget: reviewTarget }),
+        ...(pins.length && !gaps.length && { uftWindow: JSON.stringify(pins) }),
+        ...(hasReview && !gaps.length && { uftRequirements: JSON.stringify(requirements) }),
+        source: root.path + ' · row ' + (index + 1) + (hasReview ? reviewSuffix : ''),
+        title: hasReview ? controlReviewTitle : 'UFT Windows workflow',
         steps: trace.join('\n'),
         expected: steps.filter((s) => s.startsWith('exact-')).join('\n'),
         script: gaps.length ? '' : steps.join(' | '),
@@ -985,11 +1419,29 @@ export async function readUft(files, approvedCsv, reviewedAliases = {}, literalB
         sourceMap: trace.join('\n'),
       };
       if (JSON.stringify(item).length > outputShare) {
+        delete item.uftWindow;
+        delete item.uftRequirements;
         item.steps = item.expected = item.script = item.sourceMap = '';
         item.migrationGap =
           root.path + ':1 — Workflow output limit exceeded. Split this import into smaller batches.';
       }
       cases.push(item);
     }
+  // A file can change while a review dialog is open. Recheck the complete
+  // call chain once per script, including callers that supply the arguments.
+  for (const action of reviewedScripts) {
+    let current;
+    try {
+      current = await decode(action.file);
+    } catch {
+      throw Error('A reviewed script is no longer readable. Select the folder again.');
+    }
+    if (current !== action.snapshot)
+      throw Error('A script changed during control review. Select the folder again.');
+  }
+  if (reviewedScripts.size) await verifyEvidence(evidence);
+  const reviewedRows = cases.filter(item => item.uftImportId);
+  for (const [index, item] of reviewedRows.entries())
+    item.uftProof = await sealReview(item, index, reviewedRows.length);
   return { cases, warnings: [...new Set(warnings)] };
 }

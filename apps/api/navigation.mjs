@@ -1,3 +1,4 @@
+import { credentialCode, sensitiveIdentifier, sensitiveLabel } from '../runner/step-syntax.mjs';
 import { question, resolveQuestion } from './clarification.mjs';
 import { createHash } from 'node:crypto';
 import { requireValid } from './http.mjs';
@@ -7,9 +8,33 @@ const safe = (s) => typeof s === 'string' && s.length <= 180 && !/[|{}\x00-\x1f]
 const risk =
   /delete|destroy|submit|pay|transfer|send|approve|confirm|purchase|remove|save|post|commit|apply|exit|close|sign out/i;
 
-function normalizedControls(controls) {
+// Navigation labels are ordinary words. Match credential terms at word
+// boundaries (including camel-case IDs) so Keyboard and Compass remain usable.
+function sensitiveNavigationText(value) {
+  const words = String(value ?? '').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]/g, ' ');
+  const compact = words.replace(/\s/g, '');
+  return credentialCode.test(words) || credentialCode.test(compact) ||
+    /password|passphrase|passcode|token|secret|credential|(?:api|private|access)key/i.test(compact) ||
+    /\botp|otp\b|\b(?:pass|key)\b/i.test(words);
+}
+
+function sensitiveControl(c) {
+  return !!(c.sensitive || c.isPassword ||
+    (c.role === 'button'
+      ? sensitiveNavigationText(c.name) || sensitiveNavigationText(c.automationId) || sensitiveNavigationText(c.selector)
+      : sensitiveLabel(c.name) || sensitiveIdentifier.test(c.automationId ?? '')));
+}
+
+function blockedWindow({ sensitiveRoot, windowPath }) {
+  return sensitiveRoot || (Array.isArray(windowPath) && windowPath.some(sensitiveLabel));
+}
+
+function normalizedControls(controls, windows = false) {
   return controls.map((c) => {
-    const action = c.role === 'button';
+    // Classify before dropping private labels. Never persist field names for review.
+    const sensitive = windows && sensitiveControl(c);
+    const action = c.role === 'button' && !sensitive;
     const id = safe(c.automationId) ? c.automationId : '';
     const name = action && safe(c.name) ? c.name : '';
     const selector =
@@ -17,6 +42,8 @@ function normalizedControls(controls) {
         ? c.selector
         : '';
     return {
+      ...(windows && c.treeUnique === true ? { treeUnique: true } : {}),
+      ...(windows && (sensitive || c.sensitive === false) ? { sensitive } : {}),
       role: c.role,
       controlType: c.controlType || c.role,
       name,
@@ -29,13 +56,13 @@ function normalizedControls(controls) {
 
 // Persist action labels and structural metadata only. Old agents without selector
 // provenance can show evidence but cannot supply a reusable navigation identity.
-export function screenOf({ controls, backend, truncated, windowIdentity, partial }, kind = 'windows') {
+export function screenOf({ controls, backend, truncated, windowIdentity, windowPath, sensitiveRoot, partial }, kind = 'windows') {
   truncated = truncated || controls.length > 200;
   if (kind !== 'windows') {
     controls = controls.map((c) => ({ ...c, enabled: c.enabled !== false, selector: c.name }));
     backend = kind;
   }
-  const items = normalizedControls(controls.slice(0, 200));
+  const items = normalizedControls(controls.slice(0, 200), kind === 'windows');
   const provider = ['uia2', 'uia3', 'macos', 'electron', 'web'].includes(backend) ? backend : 'legacy';
   const windows = kind === 'windows';
   const context = windows ? [] : controls.filter((c) => c.role === 'text').map((c) => c.name);
@@ -45,11 +72,18 @@ export function screenOf({ controls, backend, truncated, windowIdentity, partial
   const hash = windows
     ? digest([provider, !!truncated, windowIdentity, structure, !!partial])
     : digest([provider, !!truncated, windowIdentity, context, items]);
+  const blocked = windows && redactControls(items);
+  const blockedRoot = windows && (blockedWindow({ sensitiveRoot, windowPath }) ||
+    blockedPath(windowPath, blocked));
   return {
     path: 'Window ' + hash.slice(0, 10),
     heading: (kind === 'windows' ? 'FlaUI · ' : '') + provider.toUpperCase(),
     digest: hash,
     controls: items,
+    ...(blockedRoot ? { sensitiveRoot: true } : {}),
+    ...(windows && !blockedRoot && Array.isArray(windowPath) && windowPath.length === 1 &&
+      typeof windowPath[0] === 'string' && /^[a-z0-9_][\w.-]{0,79}$/i.test(windowPath[0])
+      ? { windowPath: [...windowPath] } : {}),
     truncated: !!truncated,
     partial: !!partial,
     provider,
@@ -58,6 +92,7 @@ export function screenOf({ controls, backend, truncated, windowIdentity, partial
 function available(screen) {
   return screen.controls.filter(
     (c) =>
+      !c.sensitive &&
       c.enabled &&
       c.selector &&
       screen.controls.filter((other) => other.selector === c.selector).length === 1,
@@ -74,6 +109,88 @@ function byKey(screen, key, candidates = available(screen)) {
   )
     return;
   return matches[0];
+}
+
+// Keep a one-way veto for explicit selectors and later duplicate observations.
+function redactControls(controls, revoked = new Set()) {
+  const blocked = new Set();
+  for (const c of controls) {
+    if (c.sensitive && c.automationId) c.blockedId = digest(c.automationId);
+    if (c.blockedId) blocked.add(c.blockedId);
+  }
+  if (!blocked.size && !controls.some(c => c.sensitive)) return blocked;
+  for (const c of controls) {
+    if (!c.sensitive && !(c.automationId && blocked.has(digest(c.automationId)))) continue;
+    if (c.selector) revoked.add(c.selector);
+    if (c.name) revoked.add(c.name);
+    if (c.automationId) {
+      revoked.add('@id:' + c.automationId);
+      revoked.add(c.automationId);
+      c.blockedId = digest(c.automationId);
+    }
+    Object.assign(c, { sensitive: true, name: '', selector: '', automationId: '' });
+  }
+  return blocked;
+}
+
+function blockedPath(path, blocked) {
+  return blocked.size && Array.isArray(path) && path.some(id => typeof id === 'string' && blocked.has(digest(id)));
+}
+
+function redactScreens(screens, revoked) {
+  const blocked = redactControls(screens.flatMap(screen => screen.controls), revoked);
+  for (const screen of screens) {
+    if (!blockedPath(screen.windowPath, blocked)) continue;
+    screen.sensitiveRoot = true;
+    delete screen.windowPath;
+  }
+}
+
+// Persisted discovery can authorize Migration bindings. Apply its stricter
+// label rules before a screen merge can discard a name, including legacy scans.
+function classifyDiscovery(controls, revoked, source = controls) {
+  controls.forEach((control, index) => {
+    const raw = source[index];
+    if (sensitiveControl(raw)) control.sensitive = true;
+    // A broader Migration match vetoes review without revoking the route.
+    if (control.sensitive === false && (sensitiveLabel(raw.name) || sensitiveIdentifier.test(raw.automationId ?? '')))
+      delete control.sensitive;
+  });
+  redactControls(controls, revoked);
+}
+
+// Screen identity deliberately ignores field names. A later observation of
+// the same structure must never clear a sensitivity warning or a duplicate ID.
+function mergeControlEvidence(screen, other, revoked) {
+  if (blockedWindow(screen) || blockedWindow(other)) {
+    screen.sensitiveRoot = true;
+    delete screen.windowPath;
+  }
+  if (JSON.stringify(screen.windowPath) !== JSON.stringify(other.windowPath)) delete screen.windowPath;
+  screen.controls.forEach((control, index) => {
+    const observed = other.controls[index];
+    if (observed?.treeUnique !== true) delete control.treeUnique;
+    if (!control.sensitive && !observed?.sensitive) {
+      // Only unanimous, explicit clearance permits Migration review.
+      if (control.sensitive !== false || observed?.sensitive !== false) delete control.sensitive;
+      return;
+    }
+    control.sensitive = true;
+    control.blockedId ||= observed?.blockedId;
+    redactControls([control], revoked);
+  });
+}
+
+// Journeys contain selectors without source screens. Discard any route
+// using a revoked selector, even if another screen also used that label.
+function redactRoutes(revoked, screens, edges, boundaries) {
+  if (!revoked.size) return;
+  for (const screen of screens)
+    if (screen.journey?.some(label => revoked.has(label))) screen.journey = null;
+  for (let i = edges.length - 1; i >= 0; i--)
+    if (revoked.has(edges[i].label)) edges.splice(i, 1);
+  for (const boundary of boundaries)
+    if (revoked.has(boundary.label)) delete boundary.label;
 }
 
 export function sessionMap(kind) {
@@ -101,6 +218,17 @@ export function sessionMap(kind) {
         });
     }
     const known = screens.find((s) => s.digest === current.digest);
+    if (kind === 'windows') {
+      const revoked = new Set();
+      classifyDiscovery(current.controls, revoked, snapshot.controls);
+      if (known) {
+        mergeControlEvidence(known, current, revoked);
+        mergeControlEvidence(current, known, revoked);
+      }
+      redactScreens([...screens, current], revoked);
+      redactRoutes(revoked, screens, edges, boundaries);
+      if (journey?.some(label => revoked.has(label))) journey = null;
+    }
     // Keep the observed edges, but omit a completed detour from subsequent reusable paths.
     if (known?.journey && journey && known.journey.length < journey.length) journey = known.journey;
     if (!known) {
@@ -120,7 +248,7 @@ export function sessionMap(kind) {
       for (const c of current.controls.filter((c) => c.role === 'button' && (!c.enabled || !c.selector)))
         boundaries.push({
           from: current.path,
-          label: c.name || c.automationId,
+          label: c.sensitive ? '' : c.name || c.automationId,
           reason: c.enabled ? 'Ambiguous or unnamed control' : 'Disabled or unknown state',
         });
     }
@@ -141,6 +269,17 @@ export function combineMaps(scans) {
     ...new Map(scans.flatMap((s) => s[key]).map((x) => [identify(x), x])).values(),
   ];
   const screens = unique('screens', (s) => s.digest);
+  const revoked = new Set();
+  if (scans[0].surface === 'windows') {
+    const byDigest = new Map(screens.map(screen => [screen.digest, screen]));
+    for (const scan of scans)
+      for (const screen of scan.screens) {
+        classifyDiscovery(screen.controls, revoked);
+        mergeControlEvidence(byDigest.get(screen.digest), screen, revoked);
+      }
+    // A superseded inventory may still supply a journey or edge label.
+    redactScreens(scans.flatMap(scan => scan.screens), revoked);
+  }
   // Prefer the shortest complete recorded path, independent of later opening inventories.
   const paths = new Map();
   for (const scan of scans)
@@ -150,6 +289,7 @@ export function combineMaps(scans) {
   for (const s of screens) s.journey = paths.get(s.digest) ?? null;
   const edges = unique('edges', JSON.stringify),
     boundaries = unique('boundaries', JSON.stringify);
+  redactRoutes(revoked, screens, edges, boundaries);
   const known = screens.flatMap((s) => available(s).map((c) => [s.path, c.selector]));
   const reached = known.filter(([from, label]) =>
     edges.some((e) => e.from === from && e.label === label),
@@ -166,16 +306,45 @@ export function combineMaps(scans) {
   };
 }
 
+// screenOf preserves inventory order but erases blocked names and IDs. Match
+// them only against the live snapshot, without retaining them in the decision.
+function blockedKey(snapshot, screen, key) {
+  key = key.trim();
+  const scope = key.startsWith('@scope:') ? key.slice(7).split('/') : null;
+  return screen.controls.some((control, index) => {
+    if (!control.sensitive) return false;
+    const raw = snapshot.controls[index];
+    if (scope) {
+      if (raw.selector?.startsWith('@scope:')) return raw.selector === key;
+      // The pinned inventory excludes child windows. An ID in the root
+      // cannot identify a target across a window boundary.
+      const path = snapshot.windowPath;
+      if (Array.isArray(path) && path.length &&
+          (scope.length !== path.length + 1 || path.some((part, i) => part !== scope[i]))) return false;
+      // Older snapshots lack ownership metadata. Keep ambiguous matches blocked.
+      const id = scope.at(-1);
+      return raw.automationId === id || raw.selector === '@id:' + id;
+    }
+    return raw.selector === key ||
+      (key.startsWith('@id:') ? raw.automationId === key.slice(4) : raw.name === key);
+  });
+}
+
 export async function windowsDecision(driver, step, protectedSession = false) {
   const snapshot = await driver.snapshot();
   const screen = screenOf(snapshot);
   const buttons = available(screen);
   const explicit = step.startsWith('choose ');
   const requested = explicit ? step.slice(7).split(' / ') : [step.slice(6)];
+  requireValid(
+    !requested.some(key => blockedKey(snapshot, screen, key)),
+    'A requested Windows control is unavailable. Inspect enabled controls in Desktop.',
+  );
+  // A reviewed click carries the same syntax as any exact Windows selector.
+  // Only the pinned runner can resolve scopes and non-button targets. Never
+  // offer or reuse a substitute, even when the original target has vanished.
+  if (!explicit && (screen.truncated || /^@(id|scope):/.test(requested[0].trim()))) return null;
   const candidates = requested.map((key) => byKey(screen, key));
-  // A truncated view cannot justify choosing a substitute for an exact click.
-  // Let the native runner resolve it against the complete pinned window.
-  if (!explicit && screen.truncated) return null;
   if (!explicit && candidates[0]) return null;
   if (explicit)
     requireValid(
@@ -214,6 +383,8 @@ export async function windowsDecision(driver, step, protectedSession = false) {
       requireValid(
         live.windowToken === snapshot.windowToken &&
           updated.digest === screen.digest &&
+          !requested.some(key => blockedKey(live, updated, key)) &&
+          !blockedKey(live, updated, choices[index]) &&
           byKey(updated, choices[index])?.name === options[index].name,
         'Windows controls changed. Inspect the screen again.',
       );
@@ -341,7 +512,8 @@ function navigationIndex(snapshot) {
     !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)
   )
     return;
-  const controls = normalizedControls(snapshot.navigation);
+  const controls = normalizedControls(snapshot.navigation, true);
+  redactControls(controls);
   for (const c of controls) {
     // A named navigation ID may identify an icon. Do not convert arbitrary IDs into model clicks.
     if (
@@ -538,7 +710,7 @@ export async function exploreGoal({
     try {
       advice = await interpret({
         image,
-        controls: choices,
+        controls: choices.map(({ sensitive, treeUnique, ...choice }) => choice),
         question: goal,
         route: {
           surface: kind,

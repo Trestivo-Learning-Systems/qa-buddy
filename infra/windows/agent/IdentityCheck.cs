@@ -67,8 +67,18 @@ internal sealed class DropdownOwnership(Func<IntPtr> nativeList, int owner)
 internal static class IdentityCheck
 {
     internal static readonly Regex SensitiveIdentifier = new(
-        @"pass|token|secret|credential|otp|key|(?:one[_.-]?time|verification|authenticator|recovery|security|2fa|mfa)[_.-]?code",
+        @"pass|token|secret|credential|otp|key|cvv|cvc|(?-i:(?:^|[^a-zA-Z]|(?<=[a-z])(?=P))[Pp][Ii][Nn](?=$|[^a-zA-Z]|[A-Z][a-z]))|(?:^|[^a-z]|security|card|payment|enter|confirm|txt|user|atm)pin(?:$|[^a-z]|code|number|entry|input|field|box|edit|value|text)|(?:one[_.\-\p{Pd}\u2212]?time|verification|authenticator|recovery|security|2fa|mfa)[_.\-\p{Pd}\u2212]?code",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static (bool Sensitive, string[]? Path) DiscoveryRoot(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return (false, null);
+        // Check both forms before dropping unsupported IDs. Never use a
+        // normalized value as a selector for a different window.
+        if (SensitiveIdentifier.IsMatch(id) || SensitiveIdentifier.IsMatch(Regex.Replace(id, @"[\s\uFEFF]", "")))
+            return (true, null);
+        return (false, Regex.IsMatch(id, @"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}\z") ? new[] { id } : null);
+    }
 
     public static string Observation(int matches, bool eligible, bool incomplete) => matches switch
     {
@@ -178,6 +188,49 @@ internal static class ControlIdentity
         return root;
     }
 
+    internal static bool Inaccessible(string? role, bool? password) =>
+        password != false || role is null or "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
+
+    // Discovery records each raw ID before visibility filtering. Only an exact,
+    // accessible occurrence can qualify, and every other occurrence vetoes it.
+    internal sealed class DiscoveryIds
+    {
+        private readonly Dictionary<string, bool> ids = new(StringComparer.Ordinal);
+        private bool complete = true;
+
+        public void Observe(string? id, bool accessible)
+        {
+            if (!string.IsNullOrEmpty(id) && !ids.TryAdd(id, accessible)) ids[id] = false;
+        }
+
+        // A private subtree can conceal duplicate IDs. This veto applies only
+        // to reviewed bindings, leaving ordinary task coverage unchanged.
+        public void SkipPassword() => complete = false;
+
+        public bool Verified(string id) => complete && ids.GetValueOrDefault(id);
+
+        // Child windows and title bars are outside the visible inventory but
+        // inside unqualified lookup. Read only structural metadata there.
+        public void Excluded<T>(T parent, int depth, Func<T, IEnumerable<T>> children,
+            Func<T, (string? Id, string? Role, bool? Password)> describe)
+        {
+            if (!complete) return;
+            if (depth > 40) { complete = false; return; }
+            try
+            {
+                foreach (var child in children(parent))
+                {
+                    var info = describe(child);
+                    Observe(info.Id, false);
+                    if (info.Password == true) { SkipPassword(); return; }
+                    Excluded(child, depth + 1, children, describe);
+                    if (!complete) return;
+                }
+            }
+            catch (Exception) { complete = false; } // Keep ordinary navigation available.
+        }
+    }
+
     public static T? Unique<T>(T root, string id, Func<T, IEnumerable<T>> children,
         Func<T, (string? Id, string? Role, bool? Password)> describe,
         bool scoped = false, bool window = false) where T : class
@@ -190,8 +243,7 @@ internal static class ControlIdentity
             {
                 var info = describe(child);
                 // Missing metadata must not authorize a target or hide duplicates.
-                var inaccessible = blocked || info.Password != false ||
-                    info.Role is null or "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
+                var inaccessible = blocked || Inaccessible(info.Role, info.Password);
                 if (info.Id == id)
                 {
                     if (target != null) return false;

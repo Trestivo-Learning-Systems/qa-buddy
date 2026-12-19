@@ -49,7 +49,17 @@ test('reviewed aliases apply only to the next UFT selection, even when reselecti
     aliases.value = 'AuditPanel = Suite/Orchid/Action1';
     const mapped = await choose();
     const unrelated = await choose();
-    const { readUft } = await import('./uft.js');
+    const discovery = {
+      target: 'desktop', kind: 'windows', inventories: [{ id: 'reviewed' }],
+      scan: { native: true, surface: 'windows', screens: [{
+        provider: 'uia3', digest: 'a'.repeat(64), partial: false, truncated: false,
+        controls: ['alternate', 'secondChoice', 'privateLamp', 'lightSwitch'].map(automationId =>
+          ({ automationId, controlType: 'Button', enabled: true, sensitive: false, treeUnique: true })),
+      }] },
+    };
+    const { readUft: importFolder } = await import('./uft.js');
+    const readUft = (files, csv, aliases, bindings, review) =>
+      importFolder(files, csv, aliases, bindings, review, discovery);
     const project = {
       'Orchid/Action0/Script.mts': 'RunAction "AuditPanel", oneIteration',
       'Orchid/Action1/Script.mts':
@@ -503,7 +513,122 @@ test('reviewed aliases apply only to the next UFT selection, even when reselecti
       mappedOuter.push(cases[0]);
     }
     const alternate = { 'Orchid/AuditPanel/Script.mts': project['Orchid/Action1/Script.mts'] };
+    const reviewConflicts = [];
+    const inlineMappings = [];
+    const pairedMappings = [];
+    for (const ext of ['tsr', 'bdb']) {
+      const path = 'Layout.' + ext;
+      const add = 'RepositoriesCollection.Add "' + path + '"';
+      for (const xml of [
+        '<?xml version="1.0"?>\n' + repo.replaceAll('><', '>\n<').replace('AutomationId', 'Automation ID'),
+        repo.replace('privateLamp', 'differentLamp'),
+        repo.replace('<ObjectRepository>', '<ObjectRepository><Object Name="Parent">')
+          .replace('</ObjectRepository>', '</Object></ObjectRepository>'),
+      ]) {
+        files(folder, {
+          'Suite/Action0/Script.mts': add + '\n' + sharedAction,
+          ['Suite/' + path]: repo,
+          ['Suite/' + path + '.xml']: xml,
+        });
+        const imported = await readUft([...folder.files], document.querySelector('#uftData').files[0],
+          {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'alternate' }));
+        pairedMappings.push(imported.cases[0]);
+      }
+      for (const body of [[add, sharedAction], [sharedAction, add]]) {
+        files(folder, {
+          'Suite/Action0/Script.mts': body.join('\n'),
+          ['Suite/' + path]: ext === 'tsr' ? '  \n' + repo : new Uint16Array(
+            [...('\ufeff' + repo)].map(c => c.charCodeAt(0))),
+        });
+        const imported = await readUft([...folder.files], document.querySelector('#uftData').files[0],
+          {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'alternate' }));
+        if (body[0] === add) inlineMappings.push(imported.cases[0].script);
+        else reviewConflicts.push(imported.cases[0]);
+      }
+    }
+    const load = 'RepositoriesCollection.Add "Controls.tsr"';
+    const evidenceErrors = [];
+    for (const [name, replacement] of [
+      ['Controls.tsr.xml', repo],
+      ['ActionInfo.xml', '<ActionInfo Name="OtherAction"/>'],
+    ]) {
+      files(folder, {
+        'Suite/Action0/Script.mts': 'RunAction "InspectPanel"',
+        'Suite/Action1/ActionInfo.xml': '<ActionInfo Name="InspectPanel"/>',
+        'Suite/Action1/Script.mts': load + '\n' + sharedAction,
+        'Suite/Controls.tsr.xml': repo.replace('Name="Lamp"', 'Name="Other"'),
+      });
+      const selected = [...folder.files];
+      const changed = selected.find(file => file.name === name);
+      try {
+        await readUft(selected, document.querySelector('#uftData').files[0], {}, '', site => {
+          changed.arrayBuffer = () => new Blob([replacement]).arrayBuffer();
+          return { site, confirmed: true, controlType: 'Button', automationId: 'lightSwitch' };
+        });
+      } catch (error) {
+        evidenceErrors.push(error.message);
+      }
+    }
+    const multipleValues = repo.replace('</ObjectRepository>',
+      '<Object Name="Other"><Description><Property Name="AutomationId">' +
+      '<Value>firstChoice</Value><Value>secondChoice</Value></Property></Description></Object></ObjectRepository>');
+    for (const xml of [
+      multipleValues,
+      multipleValues.replace('<Value>firstChoice</Value><Value>secondChoice</Value>',
+        '<Value>sec<![CDATA[ond]]>Choice</Value>'),
+    ]) {
+      files(folder, {
+        'Suite/Action0/Script.mts': load + '\n' + sharedAction.replace('Lamp', 'Alternate'),
+        'Suite/Controls.tsr.xml': xml,
+      });
+      const conflict = await readUft([...folder.files], document.querySelector('#uftData').files[0],
+        {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'secondChoice' }));
+      reviewConflicts.push(conflict.cases[0]);
+    }
+    for (const lines of [
+      [load, sharedAction.replace('Lamp', 'Alternate')],
+      [sharedAction, load],
+    ]) {
+      files(folder, {
+        'Suite/Action0/Script.mts': lines.join('\n'),
+        'Suite/Controls.tsr.xml': repo,
+      });
+      const imported = await readUft([...folder.files], document.querySelector('#uftData').files[0],
+        {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'privateLamp' }));
+      reviewConflicts.push(imported.cases[0]);
+    }
+    const review = document.querySelector('#uftReviewControls');
+    const { saveQueue } = await import('/migration-cases.js');
+    files(folder, { 'Suite/Action0/Script.mts': sharedAction + '\n' + sharedAction.replace('"name"', '"text"') });
+    const twoChecks = saveQueue((await readUft([...folder.files], document.querySelector('#uftData').files[0],
+      {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'lightSwitch' }))).cases);
+    files(folder, { 'Suite/Action0/Script.mts': sharedAction });
+    const reviewedQueue = saveQueue((await readUft([...folder.files], document.querySelector('#uftData').files[0],
+      {}, '', site => ({ site, confirmed: true, controlType: 'Button', automationId: 'lightSwitch' }))).cases);
+    mountMigration({
+      esc: s => s, apply: () => {}, existing: () => '', builderTarget: () => 'desktop',
+      catalog: () => [{ kind: 'windows', target: 'desktop' }],
+      api: async (path, input) => {
+        if (path !== 'intelligence' || input.action !== 'report' || input.target !== 'desktop')
+          throw Error('Unexpected discovery request');
+        return { ...discovery, scan: { ...discovery.scan, screens: [{
+          ...discovery.scan.screens[0], controls: discovery.scan.screens[0].controls.slice(-1),
+        }] } };
+      },
+    });
+    review.checked = true;
+    const dialogs = [];
+    const reviewCounts = [];
+    window.prompt = message => { dialogs.push(message); return 'lightSwitch'; };
+    window.confirm = message => { dialogs.push(message); return true; };
+    for (let i = 0; i < 2; i++) {
+      files(folder, { 'Suite/Action0/Script.mts': sharedAction });
+      await folder.onchange({ target: folder });
+      reviewCounts.push(document.querySelector('#migrationCounts').textContent);
+    }
     return {
+      reviewCounts, evidenceErrors, xmlQueue: saveQueue(shared.cases),
+      reviewedQueue, twoChecks, reviewConflicts, inlineMappings, pairedMappings, dialogs, checked: review.checked,
       controlCases,
       childCases,
       lateTrees,
@@ -541,6 +666,152 @@ test('reviewed aliases apply only to the next UFT selection, even when reselecti
     };
   });
   assert.deepEqual(result.shared, ['exact-name @id:lamp = Lit', 'exact-name @id:lamp = Lit']);
+  assert.deepEqual(result.evidenceErrors, Array(2).fill(
+    'Source evidence changed during control review. Select the folder again.'));
+  assert.equal(result.checked, false);
+  const reopen = (target, queue = result.reviewedQueue) => target.evaluate(async saved => {
+    const { restoreQueue } = await import('/migration-cases.js');
+    return (await restoreQueue(new File([saved], 'queue.json')))[0].script;
+  }, queue);
+  await page.reload();
+  assert.equal(await reopen(page), 'exact-name @id:lightSwitch = Lit');
+  const [reviewed] = JSON.parse(result.reviewedQueue).cases;
+  const steps = reviewed.sourceMap.split('\n').at(-1);
+  const stripped = {
+    source: reviewed.source.replace(/ · reviewed controls$/, ''), title: 'UFT Windows workflow',
+    steps, sourceMap: steps, script: reviewed.script, expected: reviewed.expected, migrationGap: '',
+  };
+  await assert.rejects(reopen(page, JSON.stringify({
+    format: 'qa-buddy-migration-1', cases: [stripped],
+  })), /source map/);
+  const legacy = JSON.stringify({ format: 'qa-buddy-migration-1', cases: [stripped] });
+  const unmarked = legacy.replaceAll('#review', '');
+  await assert.rejects(reopen(page, unmarked), /source map/);
+  await assert.rejects(reopen(page, unmarked.replaceAll(' = Lit', ' = Dim')), /source map/);
+  // Removing the final marker produces an unsigned workflow.
+  const legacyStep = 'exact-name @id:lightSwitch = Lit';
+  const legacyMap = 'Action0/Script.mts:1 ' + legacyStep;
+  const portable = JSON.stringify({ format: 'qa-buddy-migration-1', cases: [{
+    source: 'Action0/Script.mts · row 1', title: 'UFT Windows workflow',
+    steps: legacyMap, sourceMap: legacyMap, script: legacyStep, expected: legacyStep, migrationGap: '',
+  }] });
+  assert.equal(portable, unmarked.replaceAll('Script.mts:L1 ', 'Script.mts:1 '));
+  for (const data of [portable, portable.replaceAll(' = Lit', ' = Dim'),
+    portable.replaceAll('lightSwitch', 'independentSwitch')]) {
+    await assert.rejects(reopen(page, data), /source map/);
+    const forged = JSON.parse(data);
+    forged.cases[0].uftProof = reviewed.uftProof;
+    await assert.rejects(reopen(page, JSON.stringify(forged)), /source map/);
+  }
+  await assert.rejects(reopen(page, legacy.replaceAll('Action0/', 'Moved/Action0/')), /source map/);
+  await assert.rejects(reopen(page, unmarked.replaceAll('Action0/', 'Moved/Action0/')), /source map/);
+  await assert.rejects(reopen(page, portable.replace('Action0/', 'Moved/Action0/')), /source map/);
+  await assert.rejects(page.evaluate(async saved => {
+    const { restoreQueue } = await import('/migration-cases.js');
+    return restoreQueue(new File([saved], 'queue.json'), () => false);
+  }, portable), /source map/);
+  // The folder picker strips the selected directory. Another project can
+  // therefore have exactly the same workflow location in this profile.
+  const independentQueue = portable.replaceAll('lightSwitch', 'independentSwitch');
+  const [both] = JSON.parse(result.twoChecks).cases;
+  assert.equal(both.expected.split('\n').length, 2);
+  const retained = both.sourceMap.split('\n')[1].replace('#review:L', ':');
+  const shortened = JSON.stringify({ format: 'qa-buddy-migration-1', cases: [{
+    ...stripped, steps: retained, sourceMap: retained, script: both.expected.split('\n')[0],
+    expected: both.expected.split('\n')[0],
+  }] });
+  assert.equal(shortened, portable);
+  const pickerResult = await page.evaluate(async ([changed, dropped, original, signed]) => {
+    const { mountMigration } = await import('/migration.js');
+    mountMigration({ esc: s => s, apply: () => {}, existing: () => '' });
+    const picker = document.querySelector('#migrationFiles');
+    const prompts = [];
+    const load = async (raw, answer) => {
+      window.confirm = message => { prompts.push(message); return answer; };
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([raw], 'workflow.json'));
+      picker.files = transfer.files;
+      await picker.onchange({ target: picker });
+      return {
+        count: document.querySelectorAll('#caseList .case-row').length,
+        notice: document.querySelector('#migrationNotice').textContent,
+      };
+    };
+    return {
+      first: await load(changed, false), dropped: await load(dropped, false),
+      second: await load(original, true), signed: await load(signed, false), prompts,
+    };
+  }, [independentQueue, shortened, portable, result.twoChecks]);
+  assert.equal(pickerResult.first.count, 0);
+  assert.match(pickerResult.first.notice, /source map/);
+  assert.equal(pickerResult.second.count, 1);
+  assert.equal(pickerResult.dropped.count, 0);
+  assert.match(pickerResult.dropped.notice, /source map/);
+  assert.equal(pickerResult.signed.count, 1 + JSON.parse(result.twoChecks).cases.length);
+  assert.equal(pickerResult.prompts.length, 3);
+  assert.ok(pickerResult.prompts[2].includes(legacyMap));
+  assert.match(pickerResult.prompts[0], /Unsigned UFT workflow/);
+  assert.ok(pickerResult.prompts[0].includes(JSON.parse(independentQueue).cases[0].sourceMap));
+  assert.ok(pickerResult.prompts[1].includes(legacyMap));
+  const confirmUnsigned = (saved, expectedMap = legacyMap) => page.evaluate(async ([raw, map]) => {
+    const { restoreQueue } = await import('/migration-cases.js');
+    let confirmations = 0;
+    const cases = await restoreQueue(new File([raw], 'legacy.json'), (source, trace) => {
+      confirmations++;
+      return source === 'Action0/Script.mts · row 1' && trace === map;
+    });
+    return { cases, confirmations };
+  }, [saved, expectedMap]);
+  const independentMap = legacyMap.replace('lightSwitch', 'independentSwitch');
+  const independentResult = { cases: JSON.parse(independentQueue).cases, confirmations: 1 };
+  await assert.rejects(confirmUnsigned(independentQueue), /source map/);
+  assert.deepEqual(await confirmUnsigned(independentQueue, independentMap), independentResult);
+  assert.deepEqual(await confirmUnsigned(portable), { cases: JSON.parse(portable).cases, confirmations: 1 });
+  await page.reload();
+  await page.evaluate(() => {
+    if (!window.indexedDB) throw Error('Expected IndexedDB');
+    Object.defineProperty(window, 'crypto', { configurable: true, value: undefined });
+  });
+  await assert.rejects(reopen(page, independentQueue), /source map/);
+  assert.deepEqual(await confirmUnsigned(independentQueue, independentMap), independentResult);
+  await assert.rejects(confirmUnsigned(legacy), /source map/);
+  await assert.rejects(reopen(page), /source map/);
+  await page.reload();
+  await assert.rejects(reopen(page, result.xmlQueue), /source map/);
+  const separateProfile = await browser.newPage();
+  await separateProfile.goto(page.url());
+  await assert.rejects(reopen(separateProfile, portable), /source map/);
+  const approved = await separateProfile.evaluate(async saved => {
+    const { restoreQueue } = await import('/migration-cases.js');
+    const original = JSON.parse(saved).cases;
+    return restoreQueue(new File([saved], 'queue.json'), (source, trace) =>
+      original.some(item => item.source === source && item.sourceMap === trace));
+  }, result.xmlQueue);
+  assert.deepEqual(approved, JSON.parse(result.xmlQueue).cases);
+  await assert.rejects(reopen(separateProfile), /source map/);
+  await separateProfile.close();
+  assert.equal(result.dialogs.length, 2);
+  assert.match(result.dialogs[0], /lightSwitch/);
+  assert.match(result.reviewCounts[0], /^1 Ready/);
+  assert.match(result.reviewCounts[1], /^1 Ready/);
+  assert.match(result.dialogs[0], /Suite\/Action0\/Script.mts:1/);
+  assert.doesNotMatch(result.dialogs.join(''), /Lamp|DataTable/);
+  assert.match(result.dialogs[1], /lightSwitch/);
+  assert.deepEqual(result.inlineMappings, ['exact-name @id:privateLamp = Lit', 'exact-name @id:privateLamp = Lit']);
+  assert.equal(result.pairedMappings.length, 6);
+  for (const offset of [0, 3]) {
+    const [equivalent, changed, moved] = result.pairedMappings.slice(offset, offset + 3);
+    assert.equal(equivalent.script, 'exact-name @id:privateLamp = Lit');
+    assert.equal(equivalent.expected, equivalent.script);
+    for (const item of [changed, moved]) {
+      assert.equal(item.script, '');
+      assert.match(item.migrationGap, /Unsupported repository/);
+    }
+  }
+  for (const item of result.reviewConflicts) {
+    assert.equal(item.script, '');
+    assert.match(item.migrationGap, /conflicts with repository/);
+  }
   assert.equal(result.scoped[0].script, '');
   assert.match(result.scoped[0].migrationGap, /Missing, ambiguous or sensitive control/);
   assert.equal(result.scoped[1].script, 'exact-name @id:lamp = Lit');

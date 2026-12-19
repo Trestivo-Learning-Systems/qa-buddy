@@ -129,7 +129,8 @@ test('bracketed and reviewed mappings retain all sources across queue restore an
     csv(),
     { 'Sample/Action 1': ['Check Item'] },
   );
-  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'));
+  const restored = await restoreQueue(new File([saveQueue(cases)], 'queue.json'),
+    (source, trace) => cases.some(item => item.source === source && item.sourceMap === trace));
   classify(restored);
   assert.equal(restored[0].status, 'Ready');
   const source = planManifest('', restored).plans[0].sourceCases[0];

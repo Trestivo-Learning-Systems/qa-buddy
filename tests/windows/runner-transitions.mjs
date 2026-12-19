@@ -1,5 +1,7 @@
 // Run on an unlocked test desktop with the published helper and disposable fixture.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { sessionMap } from '../../apps/api/navigation.mjs';
 import { promisify } from 'node:util';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -67,8 +69,28 @@ async function check(backend, mode) {
     await assert.rejects(openSession(app), /Multiple eligible windows/);
     return;
   }
-  const session = await openSession(app, auth ? { profile: 'operator', execution: 'supervised' } : {});
+  const session = await openSession(app, auth ? { profile: 'operator', execution: 'supervised' } :
+    mode === 'mixed-task' ? { execution: 'supervised' } : {});
   try {
+    if (mode === 'mixed-task') {
+      await session.snapshot();
+      const view = await session.snapshot(true);
+      assert.equal(view.partial, false);
+      assert.deepEqual(view.coverageReasons, []);
+      assert(!view.controls.some(c => c.automationId === 'PrivateInput'));
+      assert(view.controls.every(c => !c.treeUnique));
+      await session.step('fill @id:City = Testville', { taskStamp: view.taskStamp, receipt: randomUUID() });
+      const filled = await session.snapshot(true);
+      const map = sessionMap('windows');
+      map.observe(filled);
+      const action = 'click @id:NextPage';
+      await session.step(action, { taskStamp: filled.taskStamp });
+      const after = await session.snapshot(true);
+      assert.equal(after.controls.find(c => c.automationId === 'NextPage')?.enabled, false);
+      map.observe(after, action);
+      assert.deepEqual(map.result.screens.at(-1).journey, ['@id:NextPage']);
+      return;
+    }
     if (modeless) {
       await assert.rejects(
         session.step('shortcut F8 -> @id:OrdersPanel'),
@@ -348,6 +370,7 @@ try {
       : [
           'modal',
           'main',
+          'mixed-task',
           'uncertain',
           'handoff',
           'wrong-account',
