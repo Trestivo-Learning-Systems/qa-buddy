@@ -445,12 +445,15 @@ function renderRecording(state) {
           )
           .map(desktopControl)
           .join('')
+      : state.readOnly
+        ? '<div class="empty">Choose a window to inspect the result, or finish the session.</div>'
       : state.paused
         ? '<div class="empty">Refresh controls after returning to the approved window.</div>'
         : '<div class="empty">No accessible controls found. You can still add an OCR or image assertion.</div>';
   if (Array.isArray(state.steps)) $('#desktopSteps').value = state.steps.join('\n');
   if (state.paused) {
-    $('#recordState').textContent = state.choices ? 'Paused · Choose a window' : 'Paused · Refresh controls to resume';
+    $('[data-desktop-action="snapshot"]').disabled = !!state.readOnly;
+    $('#recordState').textContent = state.readOnly ? 'Paused · Read-only inspection' : state.choices ? 'Paused · Choose a window' : 'Paused · Refresh controls to resume';
     $('#desktopAction').disabled = true;
     $('[data-desktop-action="record"]').disabled = true;
   }

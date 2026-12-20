@@ -549,6 +549,10 @@ sealed class OwnedDesktop : IDisposable
             (GetWindowLong(handle, -16) & (Uppercase | Lowercase | Password)) == Uppercase;
     }
 
+    // GUI_INMENUMODE, GUI_SYSTEMMENUMODE and GUI_POPUPMENUMODE.
+    private static bool MenuActive(GuiThreadInfo info) =>
+        info.MenuOwner != IntPtr.Zero || (info.Flags & (0x04 | 0x08 | 0x10)) != 0;
+
     // Address the verified WinForms control's message queue, never the global
     // keyboard. WinForms processes command keys before dispatching a message.
     private IntPtr FocusedTarget(Candidate owner, Candidate[] group)
@@ -557,7 +561,7 @@ sealed class OwnedDesktop : IDisposable
         var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
         uint thread = GetWindowThreadProcessId(owner.Handle, out var pid);
         if (thread == 0 || pid != Pid || !GetGUIThreadInfo(thread, ref info) ||
-            info.Active != owner.Handle || info.Focus == IntPtr.Zero || info.MenuOwner != IntPtr.Zero ||
+            info.Active != owner.Handle || info.Focus == IntPtr.Zero || MenuActive(info) ||
             info.Capture != IntPtr.Zero || (info.Focus != owner.Handle && !IsChild(owner.Handle, info.Focus)) ||
             GetWindowThreadProcessId(info.Focus, out pid) != thread || pid != Pid ||
             !IsWindowEnabled(info.Focus) || !IsWindowVisible(info.Focus))
@@ -566,15 +570,39 @@ sealed class OwnedDesktop : IDisposable
         return info.Focus;
     }
 
+    // Report categories only. Never inspect UIA content on an unverified foreground.
+    public (string Foreground, string Focus, IntPtr Target) ShortcutFocus(Candidate source, IntPtr before)
+    {
+        CheckProcess();
+        var active = GetForegroundWindow();
+        uint thread = GetWindowThreadProcessId(active, out var pid);
+        if (thread == 0) return ("unknown", "unknown", IntPtr.Zero);
+        if (pid != Pid) return ("foreign", "unknown", IntPtr.Zero);
+        var foreground = active == source.Handle && GetProp(active, property) == source.Cookie ? "source" : "sameProcess";
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(thread, ref info) || info.Active != active || GetForegroundWindow() != active)
+            return ("unknown", "unknown", IntPtr.Zero);
+        if (MenuActive(info)) return (foreground, "menu", IntPtr.Zero);
+        if (info.Focus == IntPtr.Zero || info.Capture != IntPtr.Zero ||
+            (info.Focus != active && !IsChild(active, info.Focus)) ||
+            GetWindowThreadProcessId(info.Focus, out pid) != thread || pid != Pid ||
+            !IsWindowEnabled(info.Focus) || !IsWindowVisible(info.Focus))
+            return (foreground, "unknown", IntPtr.Zero);
+        return (foreground, info.Focus == before ? "unchanged" : "changed", info.Focus);
+    }
+
+    public static bool IsRootWindow(Candidate window) =>
+        GetWindow(window.Handle, 4 /* GW_OWNER */) == IntPtr.Zero;
+
     public IntPtr NavigationFocus(Candidate owner)
     {
         VerifyTarget(owner);
-        if (GetWindow(owner.Handle, 4 /* GW_OWNER */) != IntPtr.Zero)
+        if (!IsRootWindow(owner))
             throw new Refusal("Close the dialog before using a navigation shortcut.");
         return FocusedTarget(owner, []);
     }
 
-    public void Shortcut(Candidate owner, int number, Candidate[] group, IntPtr? expectedFocus = null)
+    public IntPtr Shortcut(Candidate owner, int number, Candidate[] group, IntPtr? expectedFocus = null)
     {
         if (number is < 1 or > 12) throw new Refusal("Use a single function key F1 through F12.");
         foreach (var key in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
@@ -587,6 +615,7 @@ sealed class OwnedDesktop : IDisposable
         if (!PostMessage(target, 0x100, vk, bits)) throw new Refusal("Could not queue the function key.");
         if (FocusedTarget(owner, group) != target || !PostMessage(target, 0x101, vk, bits | unchecked((int)0xC0000000)))
             throw new UnknownActivation();
+        return target;
     }
 
     // Some legacy edits keep placeholder state until a click. Only opt-in

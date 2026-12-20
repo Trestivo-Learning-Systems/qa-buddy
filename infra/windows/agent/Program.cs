@@ -65,16 +65,23 @@ sealed partial class DesktopAgent : IDisposable
     // Never return a field value or its hash. Only the receipt of a matching task fill leaves the agent.
     private readonly Dictionary<(Candidate Window, string Selector), (string Digest, string? DateDigest, string Receipt)> fills = new();
     private bool sandboxMenus, blankForms, followedSearch;
+    private readonly HashSet<string> exploredKeys = [];
     private string? expandedMenu;
     private string[] priorItems = [];
     private Candidate? menuRoot;
     private (Candidate Root, Candidate Child, Candidate? Via)? identityPath;
+    private string? shortcutExpected;
+    private bool inspectingShortcut;
+    private sealed record ShortcutProof(Candidate Window, IntPtr Focus, string Name, string Id, ControlType Type,
+        Candidate Source, IntPtr OriginalFocus, ShortcutEvidence Evidence, bool Inspected = false);
+    private ShortcutProof? shortcutProof;
     private bool ownerConfirmed;
     private long offerUntil;
     private int choiceSequence, choiceBase;
     private string appIdentity = "", stage = "", shape = "";
     private long since;
-    private bool opening, partial, depthLimit, foreignTree, opaqueRegion;
+    private bool opening, partial, depthLimit, foreignTree, skippedWindow, unreadableSubtree, opaqueRegion;
+    private bool IncompleteShortcutScan => depthLimit || foreignTree || skippedWindow || unreadableSubtree;
     public string Backend { get; private set; } = "uia3";
     public int Count => instance?.Count ?? lastCount;
     private int lastCount;
@@ -83,6 +90,20 @@ sealed partial class DesktopAgent : IDisposable
 
     public async Task<Response> Handle(Command command)
     {
+        // Video samples can interleave with both pinned reads and window selection.
+        // They still require CheckPin and never count as a confirming read.
+        // An off-inventory paired read can occur between the two pinned
+        // inspections. Lookup is read-only and cannot consume a confirmation.
+        bool pairedRead = command.Op == "lookup" && shortcutProof is { Inspected: true } &&
+            shortcutExpected != null && command.Expected == shortcutExpected;
+        if (command.Op is not ("inspect" or "screenshot") && !pairedRead)
+        {
+            shortcutProof = null;
+            inspectingShortcut = false;
+            // A paused session can still request an explicit read-only window check.
+            if (command.Op is not ("snapshot" or "windows" or "selectWindow")) shortcutExpected = null;
+        }
+
         // Distinct operations make older agents refuse scoped requests.
         bool scoped = command.Op is "scope.click" or "scope.fill" or "scope.exactName"
             or "scope.exactButtonText" or "scope.exactTabSelection";
@@ -114,6 +135,8 @@ sealed partial class DesktopAgent : IDisposable
                 if (instance != null) throw new Refusal("Close the current app first.");
                 var fullPath = RequireAllowedExecutable(command.Path);
                 clock.Restart();
+                shortcutExpected = null;
+                shortcutProof = null;
                 Backend = command.Backend == "uia2" ? "uia2" : "uia3";
                 if (command.Backend is not (null or "uia2" or "uia3")) throw new Refusal("Choose uia3 or uia2.");
                 automation?.Dispose();
@@ -123,6 +146,7 @@ sealed partial class DesktopAgent : IDisposable
                 blankForms = sandboxMenus && string.Equals(Environment.GetEnvironmentVariable("QA_BUDDY_SANDBOX_BLANK_FORMS"),
                     fullPath, StringComparison.OrdinalIgnoreCase);
                 followedSearch = false;
+                exploredKeys.Clear();
                 priorItems = [];
                 expandedMenu = null;
                 menuRoot = null;
@@ -192,7 +216,7 @@ sealed partial class DesktopAgent : IDisposable
                 if (string.IsNullOrEmpty(command.Expected) || string.IsNullOrEmpty(command.Name))
                     throw new Refusal("Refresh navigation choices.");
                 return Read(CheckPin(), true, command);
-            case "lookup": return Lookup(command.Name);
+            case "lookup": return Lookup(command.Name, command.Expected);
             case "state.select-item":
             case "state.set-check":
             case "state.set-radio":
@@ -213,6 +237,7 @@ sealed partial class DesktopAgent : IDisposable
                 var match = Visible(Resolve(CheckPin())).Any(c => c.Name.Contains(command.Name, StringComparison.Ordinal));
                 CheckPin();
                 return new(true, Matched: match);
+            case "ownedShortcut":
             case "exploreShortcut":
             case "shortcut":
             case "submit": return await Transition(command);
@@ -299,12 +324,32 @@ sealed partial class DesktopAgent : IDisposable
             reason += $" [forms.{formsStage}]";
         }
         if (error is not Refusal) pin = null;
-        if (op is "navigate" or "screenshot" or "point" or "activate-fill" or "shortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
+        if (op is "navigate" or "screenshot" or "point" or "activate-fill" or "shortcut" or "ownedShortcut" or "exploreShortcut" or "submit" || error is UnknownActivation) pin = null;
         if (op is "launch" or "launchExit" or "discover")
             try { Close(); } catch { Cleanup = "unverified"; }
+        ShortcutEvidence? evidence = op == "exploreShortcut" ? new("preflight", 0, 0, "unknown", "unknown") : null;
+        if (op == "inspect" && shortcutProof is { } proof)
+        {
+            shortcutProof = null;
+            // CheckPin can clear the pin before Snapshot samples the foreground.
+            var failure = error switch
+            {
+                OwnerFailure => "ownership",
+                WindowChanged or WindowSetChanged => "windows",
+                _ => "scan"
+            };
+            evidence = proof.Evidence with { Reason = failure, Foreground = "unknown", Focus = "unknown" };
+            try
+            {
+                var state = App.ShortcutFocus(proof.Source, proof.OriginalFocus);
+                evidence = evidence with { Foreground = state.Foreground, Focus = state.Focus };
+            }
+            catch { /* The process or desktop may no longer be available. */ }
+        }
         return new(false, Error: reason, FocusRequired: error is WindowChanged or WindowSetChanged,
             IdentityReason: (error as OwnerFailure)?.Reason ?? (error as Unconfirmed)?.Reason,
-            DestinationStatus: (error as Unconfirmed)?.Status);
+            DestinationStatus: (error as Unconfirmed)?.Status,
+            ShortcutEvidence: evidence);
     }
 
     private Response Discover(int? choice, bool exitOnly = false)
@@ -371,12 +416,21 @@ sealed partial class DesktopAgent : IDisposable
         return view;
     }
 
+    private void ClearWindowSelection()
+    {
+        pin = chosen = null;
+        selectedGroup = [];
+        identityPath = null;
+        // Keep the expected selector for read-only inspection, never the old proof.
+        shortcutProof = null;
+    }
+
     private Response Windows()
     {
         if (opening) throw new Refusal("Complete discovery first.");
         // Choosing a window is always explicit. Listing invalidates the old pin.
-        pin = chosen = null;
-        selectedGroup = windowOffer = [];
+        ClearWindowSelection();
+        windowOffer = [];
         var windows = App.Candidates();
         if (windows.Length is < 1 or > 12) throw new Refusal("Expected 1 to 12 eligible application windows.");
         windowOffer = windows;
@@ -391,8 +445,7 @@ sealed partial class DesktopAgent : IDisposable
     {
         var offeredNow = windowOffer;
         windowOffer = [];
-        pin = chosen = null;
-        selectedGroup = [];
+        ClearWindowSelection();
         int index = choice.GetValueOrDefault() - choiceBase - 1;
         if (opening || index < 0 || index >= offeredNow.Length || Elapsed >= offerUntil ||
             !offeredNow.SequenceEqual(App.Candidates()))
@@ -405,6 +458,7 @@ sealed partial class DesktopAgent : IDisposable
             selectedGroup = offeredNow;
         }
         pin = current;
+        inspectingShortcut = shortcutExpected != null;
         return new(true, WindowToken: current.Cookie.ToString());
     }
 
@@ -491,7 +545,29 @@ sealed partial class DesktopAgent : IDisposable
         try
         {
             if (opening) throw new Refusal("Complete discovery first.");
-            if (pinned) return Read(CheckPin(), true);
+            if (pinned)
+            {
+                var current = CheckPin();
+                if (shortcutProof == null && !inspectingShortcut)
+                {
+                    var snapshot = Read(current, true);
+                    if (CheckPin() != current) throw new WindowChanged();
+                    return snapshot;
+                }
+                var before = App.ShortcutFocus(current, IntPtr.Zero);
+                var inspected = Read(current, true);
+                var after = App.ShortcutFocus(current, IntPtr.Zero);
+                var focus = inspected.ShortcutFocus == "menu" || before.Focus == "menu" || after.Focus == "menu" ? "menu" :
+                    before.Foreground != "source" || after.Foreground != "source" ||
+                    before.Target == IntPtr.Zero || before.Target != after.Target ? "unknown" :
+                    shortcutProof is { } proof && proof.Window == current && proof.Focus == after.Target
+                        ? "stable" : "changed";
+                inspected = inspected with { ShortcutFocus = focus };
+                if (CheckPin() != current) throw new WindowChanged();
+                if (shortcutProof is { } pending)
+                    shortcutProof = pending.Inspected ? null : pending with { Inspected = true };
+                return inspected;
+            }
             pin = null;
             var candidates = App.Candidates();
             if ((candidates.Length > 1 || selectedGroup.Length > 1) && !selectedGroup.SequenceEqual(candidates))
@@ -499,9 +575,9 @@ sealed partial class DesktopAgent : IDisposable
             var active = candidates.FirstOrDefault(OwnedDesktop.Active);
             if (active == default || (candidates.Length > 1 && active != chosen))
                 throw new WindowChanged();
-            var view = Read(active);
-            ValidateSet(App.Candidates(), active);
             pin = active;
+            var view = Read(CheckPin());
+            if (CheckPin() != active) throw new WindowChanged();
             return view;
         }
         catch { pin = null; throw; }
@@ -584,12 +660,50 @@ sealed partial class DesktopAgent : IDisposable
         return item.Element;
     }
 
+    private static IEnumerable<string> FunctionKeys(Item item) =>
+        new[] { item.Element.Properties.AcceleratorKey.ValueOrDefault, item.Element.Properties.AccessKey.ValueOrDefault }
+            .Select(value => value?.Trim().ToUpperInvariant() ?? "")
+            .Where(value => Regex.IsMatch(value, @"\AF(?:[1-9]|1[0-2])\z")).Distinct();
+
+    private static Control NavigationMetadata(Item item, Control control, Action omitted)
+    {
+        bool menu = control.ControlType == "MenuShortcut";
+        Control Veto()
+        {
+            omitted();
+            return control with { Sensitive = true, Selector = null };
+        }
+        if (item.Password != false || item.DataRegion || IdentityCheck.SensitiveId(item.Id))
+            return menu ? Veto() : control;
+        if (!menu && control.ControlType is not ("CustomInvoke" or "NavigationHint") &&
+            !IdentityCheck.NavigationAction(control.ControlType)) return control;
+        bool incomplete = false;
+        void Missing() { incomplete = true; omitted(); }
+        string? ReadLabel(Func<string?> read)
+        {
+            try { return IdentityCheck.NavigationText(read(), Missing); }
+            catch (Exception) { return null; }
+        }
+        var help = ReadLabel(() => item.Element.Properties.HelpText.ValueOrDefault);
+        var description = ReadLabel(() => item.Element.Patterns.LegacyIAccessible.Pattern.Description.ValueOrDefault);
+        var keys = FunctionKeys(item).ToArray();
+        // A menu activation must retain exactly the same destination evidence
+        // during proposal and dispatch.
+        if (menu && (keys.Length > 1 || !IdentityCheck.MenuEvidenceMatches(control.Name,
+            item.Name, help, description, keys.FirstOrDefault()))) return Veto();
+        if (incomplete) return control with { Sensitive = true, Selector = null };
+        return control with { HelpText = help, Description = description == help ? null : description,
+            ShortcutHint = keys.Length == 1 ? keys[0] : null };
+    }
+
     private Response Read(Candidate candidate, bool inspect = false, Command? navigation = null)
     {
         var window = Resolve(candidate);
-        partial = depthLimit = foreignTree = opaqueRegion = false;
+        partial = depthLimit = foreignTree = skippedWindow = unreadableSubtree = opaqueRegion = false;
         var discoveryIds = new ControlIdentity.DiscoveryIds();
-        var visible = Visible(window, discoveryIds: discoveryIds).ToArray();
+        var menus = new MenuScan();
+        var visible = Visible(window, discoveryIds: discoveryIds, menus: inspect ? menus : null).ToArray();
+        var popup = menus.Popup;
         var names = visible.GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.Count());
         var ids = visible.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Count());
         Control Describe(Item c)
@@ -619,7 +733,10 @@ sealed partial class DesktopAgent : IDisposable
             return new Control(c.Name, Role(c.Type), c.Id, c.Type.ToString(),
                 c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth,
                 uniqueId && !c.Opaque && !c.Chrome, receipt, c.Password,
-                !partial && uniqueId && discoveryIds.Verified(c.Id));
+                !partial && uniqueId && discoveryIds.Verified(c.Id),
+                inspect && !popup && !IncompleteShortcutScan && SafeShortcutMarker(c) && names[c.Name] == 1 && !menus.Chrome.Any(x => x.Name == c.Name),
+                inspect && !popup && !IncompleteShortcutScan && SafeShortcutMarker(c) && uniqueId && !menus.Chrome.Any(x => x.Id == c.Id),
+                c.Expanded, c.MenuBarItem, c.Collapsed);
         }
         var described = visible.Select(item => (Item: item, Control: Describe(item))).ToArray();
         var controls = described.Select(t => t.Control).OrderBy(c => c.Role == "text").Take(200).ToArray();
@@ -631,36 +748,53 @@ sealed partial class DesktopAgent : IDisposable
             JsonSerializer.Serialize(controls.Select(c => new { c.ControlType, c.AutomationId, c.Depth, c.Enabled })));
         var truncated = visible.Length > controls.Length;
         var reasons = new List<string>();
+        var editsComplete = !depthLimit && !foreignTree && !skippedWindow &&
+            described.Count(t => t.Item.Type == ControlType.Edit) == controls.Count(c => c.ControlType == "Edit");
+        EditHint[]? extraEdits = null;
+        if (inspect && !editsComplete && !depthLimit && !foreignTree && !skippedWindow)
+        {
+            var inventory = controls.ToHashSet(ReferenceEqualityComparer.Instance);
+            extraEdits = IdentityCheck.ExtraEdits(described
+                .Where(t => t.Item.Type == ControlType.Edit && !inventory.Contains(t.Control))
+                .Select(t => (t.Item.Name, t.Item.Id, t.Control.Enabled, t.Item.Password)));
+        }
         if (truncated) reasons.Add("inventoryLimit");
         if (opaqueRegion) reasons.Add("opaqueRegion");
         if (depthLimit) reasons.Add("depthLimit");
         if (foreignTree) reasons.Add("foreignTree");
+        if (skippedWindow) reasons.Add("skippedWindow");
 
         // Keep the ordinary inventory bounded. Index navigation separately across
         // the entire pinned window, counting duplicates even in opaque regions.
         Control[]? choices = null;
+        Control[]? navigationHints = null;
         string? stamp = null;
         var excluded = new Dictionary<string, int>();
         void Skip(string reason) => excluded[reason] = excluded.GetValueOrDefault(reason) + 1;
         var bindings = new Dictionary<string, string>();
         string? shortcutStamp = null;
+        bool hintOverflow = false;
+        bool omittedMetadata = false;
+        void Omitted() => omittedMetadata = true;
         if (inspect && !depthLimit && !foreignTree)
         {
-            // Read bindings across the whole visible tree, including disabled and
-            // otherwise excluded controls. An empty binding marks a conflict.
-            foreach (var (item, control) in described)
+            // A key advertised by two elements, or by a disabled element,
+            // cannot authorize dispatch. Only indexed custom actions qualify.
+            void CollectBindings(HashSet<AutomationElement>? invokable)
             {
-                var key = item.Element.Properties.AcceleratorKey.ValueOrDefault?.Trim().ToUpperInvariant();
-                if (key == null || !Regex.IsMatch(key, @"\AF(?:[1-9]|1[0-2])\z")) continue;
-                bindings[key] = bindings.ContainsKey(key) || !control.Enabled || control.Selector == null ||
-                    item.Opaque || item.DataRegion || control.Role != "button" ? "" : control.Selector;
+                foreach (var (item, control) in described)
+                    foreach (var key in FunctionKeys(item))
+                        IdentityCheck.AddBinding(bindings, key, control.Selector, control.Enabled,
+                            !item.DataRegion && !item.Opaque && control.Role == "button",
+                            item.Password == false && invokable?.Contains(item.Element) == true);
             }
             // The operator must have verified that the ellipsis command in the
             // sandbox search window opens an empty editor without creating data.
             bool formScope = blankForms && followedSearch && menuRoot != null && identityPath?.Child == candidate &&
                 Regex.IsMatch(window.Name ?? "", @"\b(Search|Lookup|Find)\b", RegexOptions.IgnoreCase);
             bool menuScope = sandboxMenus && menuRoot == null && selectedGroup.Length == 0;
-            if (partial || truncated || formScope || menuScope)
+            if (partial || truncated || formScope || menuScope ||
+                described.Any(t => IdentityCheck.NeedsNavigationMetadata(t.Item.Chrome, t.Control.ControlType)))
             {
                 var eligible = new List<(Item Item, Control Control)>();
                 foreach (var (item, control) in described)
@@ -686,6 +820,9 @@ sealed partial class DesktopAgent : IDisposable
                     if (custom && !item.Element.Patterns.Invoke.IsSupported) { Skip("noInvoke"); continue; }
                     eligible.Add((item, custom ? control with { Role = "button", ControlType = "CustomInvoke" } : control));
                 }
+                CollectBindings(new HashSet<AutomationElement>(
+                    eligible.Where(t => t.Control.ControlType == "CustomInvoke").Select(t => t.Item.Element),
+                    ReferenceEqualityComparer.Instance));
                 var hints = new List<MenuHint>();
                 IntPtr menuFocus = IntPtr.Zero;
                 if (eligible.Count(t => t.Control.ControlType == "BlankFormLauncher") > 1)
@@ -699,7 +836,7 @@ sealed partial class DesktopAgent : IDisposable
                 foreach (var hint in hints)
                 {
                     var parent = hint.Parent;
-                    if (ids[parent.Id] != 1 || bindings.ContainsKey(hint.Key) ||
+                    if (ids[parent.Id] != 1 || bindings.ContainsKey(hint.Key) || exploredKeys.Contains(hint.Key) ||
                         !parent.Element.Properties.IsEnabled.ValueOrDefault ||
                         hints.Count(h => h.Parent == parent) != 1) continue;
                     var peers = hints.Where(h => h.Key == hint.Key && !priorItems.Contains(h.Parent.Id)).ToArray();
@@ -714,8 +851,34 @@ sealed partial class DesktopAgent : IDisposable
                     .ThenBy(t => t.Item.Type == ControlType.Button).Take(513).ToArray();
                 if (eligible.Count > 512) excluded["indexLimit"] = eligible.Count - 512;
                 if (targets.Length > 512) reasons.Add("navigationLimit");
-                choices = targets.Take(512).Select(t => t.Control).ToArray();
-                stamp = Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
+                choices = targets.Take(512).Select(t => NavigationMetadata(t.Item, t.Control, Omitted)).ToArray();
+                var actionable = targets.Take(512).Select(t => t.Item.Element).ToHashSet(ReferenceEqualityComparer.Instance);
+                var metadata = described.Where(t => IdentityCheck.HintSource(t.Item.Chrome, t.Control.ControlType) &&
+                        IdentityCheck.HintCandidate(actionable.Contains(t.Item.Element), t.Item.DataRegion,
+                            t.Item.Password, t.Item.Id, Omitted))
+                    .OrderByDescending(t => IdentityCheck.NavigationName(t.Item.Name))
+                    .Select(t =>
+                    {
+                        var hint = IdentityCheck.HintIdentity(t.Item.Name, t.Item.Id, Omitted);
+                        return NavigationMetadata(t.Item, new Control(hint.Name, "text", hint.Id,
+                            "NavigationHint", t.Control.Enabled, null, t.Item.Chrome, t.Item.Depth), Omitted);
+                    });
+                navigationHints = IdentityCheck.NavigationHints(metadata, c =>
+                    (c.Name, c.HelpText, c.Description, c.ShortcutHint), out hintOverflow);
+                // A competing hint can exist only in a toolbar item's ID or help text.
+                // Remove ambiguous bindings from both the offer and fresh dispatch.
+                for (int i = 0; i < choices.Length; i++)
+                {
+                    var menu = choices[i];
+                    if (menu.ControlType != "MenuShortcut") continue;
+                    string key = menu.Name.Split(' ')[0];
+                    if (hintOverflow || omittedMetadata || targets.Length > 512 ||
+                        choices.Concat(navigationHints).Any(other => other != menu &&
+                            IdentityCheck.AdvertisesKey(key, other.Name, other.AutomationId, other.HelpText, other.Description, other.ShortcutHint)))
+                        choices[i] = menu with { Selector = null, Sensitive = true };
+                }
+                stamp = Hash(candidate.Cookie.ToString(), identity, editsComplete.ToString(), JsonSerializer.Serialize(controls),
+                    JsonSerializer.Serialize(navigationHints), JsonSerializer.Serialize(extraEdits),
                     JsonSerializer.Serialize(choices), JsonSerializer.Serialize(reasons), menuFocus.ToString(),
                     JsonSerializer.Serialize(hints.Select(h => new { h.Key, h.Label, h.Parent.Id })));
                 if (navigation != null && navigation.Expected == stamp)
@@ -743,6 +906,9 @@ sealed partial class DesktopAgent : IDisposable
                         }
                         if (selected.Control.ControlType == "MenuShortcut")
                         {
+                            var verified = NavigationMetadata(selected.Item, selected.Control, Omitted);
+                            if (verified.Selector == null || verified != choices[index])
+                                throw new Refusal("Menu evidence changed. No action sent.");
                             var hint = hints.Single(h => h.Parent == selected.Item);
                             App.Shortcut(candidate, int.Parse(hint.Key[1..]), selectedGroup, menuFocus);
                             priorItems = hints.Select(h => h.Parent.Id).ToArray();
@@ -755,31 +921,143 @@ sealed partial class DesktopAgent : IDisposable
                     }
                 }
             }
-            try
+            else CollectBindings(null);
+            if (!popup && !IncompleteShortcutScan && !hintOverflow && !omittedMetadata)
             {
-                var focus = App.NavigationFocus(candidate);
-                shortcutStamp = Hash(candidate.Cookie.ToString(), identity, stamp, focus.ToString(),
-                    JsonSerializer.Serialize(bindings), JsonSerializer.Serialize(controls));
+                try
+                {
+                    var focus = App.NavigationFocus(candidate);
+                    shortcutStamp = Hash(candidate.Cookie.ToString(), identity, stamp, focus.ToString(),
+                        JsonSerializer.Serialize(bindings), JsonSerializer.Serialize(controls));
+                }
+                catch (Refusal) { Skip("focusUnavailable"); }
             }
-            catch (Refusal) { Skip("focusUnavailable"); }
         }
         if (navigation != null) throw new Refusal("Navigation target changed. Refresh the window.");
         App.Verify(candidate);
-        return new(true, Navigation: choices, NavigationStamp: stamp, CoverageReasons: reasons.ToArray(),
-            NavigationExcluded: excluded, ShortcutStamp: shortcutStamp, Bindings: bindings,
+        // Report only the requested selector, never extra inventory or focus handles.
+        string? shortcutMatch = null;
+        bool checkShortcut = inspect && (shortcutProof != null || inspectingShortcut);
+        if (checkShortcut && !popup && shortcutExpected is string expected && !IncompleteShortcutScan)
+        {
+            var matches = visible.Concat(menus.Chrome).Where(c => MatchesKey(c, expected)).Take(2).ToArray();
+            if (matches is [var item] && SafeShortcutMarker(item) &&
+                (shortcutProof is not { } proof || proof.Window != candidate ||
+                 (item.Name, item.Id, item.Type) == (proof.Name, proof.Id, proof.Type)))
+                shortcutMatch = expected;
+        }
+        return new(true, ShortcutMatch: shortcutMatch,
+            ShortcutFocus: checkShortcut && popup ? "menu" : null, Navigation: choices, NavigationStamp: stamp, CoverageReasons: reasons.ToArray(),
+            NavigationExcluded: excluded, ShortcutStamp: shortcutStamp, Bindings: bindings, NavigationHints: navigationHints,
+            EditsComplete: editsComplete, ExtraEdits: extraEdits, VerifiesDestinationInput: inspect && shortcutStamp != null,
             Text: string.Join("\n", controls.Select(c => c.Name)), Controls: controls,
             Truncated: truncated, Partial: partial, WindowIdentity: identity,
             // Visible skips child windows. Only the pinned root owns these controls.
             SensitiveRoot: root.Sensitive,
             WindowPath: root.Path,
-            TaskStamp: Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls),
+            // Task validation uses an ordinary read without shortcut-only metadata.
+            TaskStamp: Hash(candidate.Cookie.ToString(), identity, JsonSerializer.Serialize(controls.Select(c => c with {
+                UniqueShortcutName = false, UniqueShortcutId = false, Expanded = false, Collapsed = false, MenuBarItem = false
+            })),
                 JsonSerializer.Serialize(reasons), truncated.ToString(), partial.ToString()),
             WindowToken: candidate.Cookie.ToString());
     }
 
-    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null, bool? Password = null);
+    // Popup evidence belongs to the traversal, including nodes omitted from the inventory.
+    private sealed class MenuScan
+    {
+        public bool SavedShortcut;
+        public bool Popup;
+        // Title-bar controls can veto uniqueness but are never destinations.
+        public readonly List<Item> Chrome = new();
+    }
+
+    private (bool Named, bool Expanded, bool Collapsed, bool BarItem, bool Popup) MenuState(
+        MenuScan? scan, AutomationElement e, ControlType type, string? rawId, bool popupMenu, bool namedAncestor, bool parentIsMenuBar)
+    {
+        var namedMenu = rawId?.Trim().EndsWith("Menu", StringComparison.Ordinal) == true;
+        // Ordinary lookups only need the naming convention for sandbox hints.
+        if (scan == null) return (namedMenu, false, false, false, false);
+        // A popup can expose its destination label as a sibling. A permanent
+        // menu bar alone is not evidence of an open popup.
+        // A custom tree may host an inline command popup without exposing a
+        // *Menu AutomationId. Its expansion state is still affirmative menu
+        // evidence, including when the tree appears after the inventory cap.
+        var launcher = namedMenu || type is ControlType.MenuItem or ControlType.SplitButton or
+            ControlType.ComboBox or ControlType.Button or ControlType.Custom or
+            ControlType.Pane or ControlType.Group or ControlType.ToolBar or ControlType.List or ControlType.Tree;
+        ExpandCollapseState? state = null;
+        try
+        {
+            if (launcher && e.Patterns.ExpandCollapse.IsSupported)
+                state = e.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value;
+        }
+        catch (Exception)
+        {
+            // Keep the inventory usable without treating an unreadable launcher as closed.
+            unreadableSubtree = true;
+        }
+        var expanded = state is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded;
+        // Only an explicit collapse distinguishes a closed Custom launcher
+        // from a same-named container with no expansion pattern.
+        var collapsed = type == ControlType.Custom && state == ExpandCollapseState.Collapsed;
+        // A leaf outside a permanent bar can be the only popup evidence.
+        var barItem = parentIsMenuBar && type == ControlType.MenuItem;
+        // A closed launcher can also have a *Menu ID. Require a container
+        // or a nested pane as used by MenuHints, even with hints disabled.
+        var customMenu = namedMenu && !collapsed && type is (ControlType.Pane or ControlType.Group or ControlType.Custom or
+            ControlType.ToolBar or ControlType.List or ControlType.Tree);
+        var popup = popupMenu || expanded || customMenu || (namedAncestor && type == ControlType.Pane) ||
+            type == ControlType.Menu ||
+            (type == ControlType.MenuItem && !barItem);
+        return (namedMenu, expanded, collapsed, barItem, popup);
+    }
+
+    private void ScanExcluded(AutomationElement element, ControlType type, int depth, bool onScreen,
+        bool? password, string? rawId, MenuScan scan, ControlIdentity.DiscoveryIds? discoveryIds, bool inWindow,
+        bool popupMenu = false, bool namedAncestor = false, bool parentIsMenuBar = false)
+    {
+        var (namedMenu, expanded, collapsed, barItem, popup) =
+            MenuState(scan, element, type, rawId, popupMenu, namedAncestor, parentIsMenuBar);
+        var visible = onScreen && element.BoundingRectangle.Width > 0 && element.BoundingRectangle.Height > 0;
+        if (expanded || (visible && popup)) scan.Popup = true;
+        if (visible)
+        {
+            // A dormant dialog is harmless only while its subtree stays hidden.
+            if (inWindow) { partial = skippedWindow = true; return; }
+            var name = ControlIdentity.ExcludedName(password, () => element.Name);
+            if (name == null) unreadableSubtree = true;
+            else scan.Chrome.Add(new Item(element, name, rawId?.Trim() ?? "", type, true, depth, true, Excluded: true));
+        }
+        foreach (var child in element.FindAllChildren())
+        {
+            if (depth >= 40) { partial = depthLimit = true; discoveryIds?.SkipPassword(); return; }
+            if (child.Properties.ProcessId.ValueOrDefault != App.Pid)
+            {
+                partial = foreignTree = true;
+                discoveryIds?.SkipPassword();
+                continue;
+            }
+            bool? secret = child.Properties.IsPassword.TryGetValue(out var value) ? value : null;
+            if (secret == true)
+            {
+                unreadableSubtree = true;
+                discoveryIds?.SkipPassword();
+                continue;
+            }
+            var id = child.Properties.AutomationId.ValueOrDefault;
+            discoveryIds?.Observe(id, false);
+            var childType = child.ControlType;
+            ScanExcluded(child, childType, depth + 1, !child.Properties.IsOffscreen.ValueOrDefault,
+                secret, id, scan, discoveryIds, inWindow || childType == ControlType.Window, popup,
+                namedAncestor || (namedMenu && !collapsed && type != ControlType.MenuBar && !barItem),
+                type == ControlType.MenuBar && visible);
+        }
+    }
+
+    private record Item(AutomationElement Element, string Name, string Id, ControlType Type, bool Chrome, int Depth, bool Opaque, bool DataRegion = false, Item? MenuParent = null, bool? Password = null, bool MenuRegion = false, bool Expanded = false, bool MenuBarItem = false, bool Collapsed = false, bool Excluded = false);
     private IEnumerable<Item> Visible(AutomationElement root, bool chrome = false, int depth = 1, bool opaque = false, bool dataRegion = false, bool inMenu = false, Item? menuParent = null,
-        ControlIdentity.DiscoveryIds? discoveryIds = null, bool blocked = false, ExitInventory? exit = null, string marker = "")
+        ControlIdentity.DiscoveryIds? discoveryIds = null, bool blocked = false, ExitInventory? exit = null, string marker = "", bool menuRegion = false, bool popupMenu = false, bool parentIsMenuBar = false, MenuScan? menus = null, bool namedAncestor = false)
     {
         if (depth > 40) { partial = depthLimit = true; yield break; }
         foreach (var e in root.FindAllChildren())
@@ -795,23 +1073,40 @@ sealed partial class DesktopAgent : IDisposable
             }
             bool? password = e.Properties.IsPassword.TryGetValue(out var value) ? value : null;
             var onScreen = !e.Properties.IsOffscreen.ValueOrDefault;
+            if (type == ControlType.Window && (menus == null || password == true) && onScreen &&
+                e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
+                partial = skippedWindow = true;
             // Never read a password's name, ID or value. For protected exit,
             // an unclassified visible field cannot be treated as a known label.
             if (password == true || (exit != null && password == null && type != ControlType.TitleBar))
             {
+                // A saved route may coexist with a separate password edit, which
+                // cannot be a marker. Explore needs full evidence of absence.
+                if (menus != null && (!menus.SavedShortcut || type != ControlType.Edit ||
+                    inMenu || menuRegion || chrome)) unreadableSubtree = true;
                 discoveryIds?.SkipPassword();
                 if (onScreen && exit != null)
                     exit.Observe(type.ToString(), true, IntPtr.Zero, null, marker);
                 continue;
             }
-            var rawId = discoveryIds == null ? null : e.Properties.AutomationId.ValueOrDefault;
+            // Detect custom menu containers even when sandbox key hints are disabled.
+            var readId = discoveryIds != null || sandboxMenus || menus != null;
+            var rawId = readId ? e.Properties.AutomationId.ValueOrDefault : null;
             var inaccessible = blocked || ControlIdentity.Inaccessible(type.ToString(), password);
             discoveryIds?.Observe(rawId, !inaccessible);
             // Navigation trims IDs, but checkpoint lookup uses ordinal equality.
             if (rawId != null && rawId != rawId.Trim()) discoveryIds?.Observe(rawId.Trim(), false);
             if (type is ControlType.TitleBar or ControlType.Window)
             {
-                discoveryIds?.Excluded(e, depth + 1, parent => parent.FindAllChildren(), DescribeTarget);
+                if (menus != null)
+                {
+                    if (!ControlIdentity.TryScanExcluded(discoveryIds, () =>
+                        ScanExcluded(e, type, depth, onScreen, password, rawId, menus, discoveryIds,
+                            type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar)))
+                        unreadableSubtree = true;
+                }
+                else
+                    discoveryIds?.Excluded(e, depth + 1, parent => parent.FindAllChildren(), child => DescribeTarget(child, skipPrivate: true));
                 continue;
             }
 
@@ -823,19 +1118,32 @@ sealed partial class DesktopAgent : IDisposable
                     type == ControlType.Group && App.IsNativeGroup(handle));
             }
             var data = dataRegion || type is ControlType.DataGrid or ControlType.Document;
+            // Both menu kinds disqualify destination markers, even through hidden
+            // containers. Only sandbox menus supply keyboard navigation hints.
+            var (namedMenu, expanded, collapsed, barItem, popup) =
+                MenuState(menus, e, type, rawId, popupMenu, namedAncestor, parentIsMenuBar);
+            // Expansion is affirmative evidence even for a virtual item with no
+            // bounds or visible descendants. Ignore dormant hidden containers.
+            if (menus != null && expanded) menus.Popup = true;
+            var menu = menuRegion || popup || type is ControlType.MenuBar or ControlType.MenuItem;
             var uncertain = opaque || data || type == ControlType.Custom;
             var bar = chrome || type is ControlType.ToolBar or ControlType.MenuBar or ControlType.StatusBar;
             Item? current = null;
             if (onScreen && e.BoundingRectangle.Width > 0 && e.BoundingRectangle.Height > 0)
             {
+                if (menus != null && popup) menus.Popup = true;
                 if (uncertain) partial = opaqueRegion = true;
-                current = new Item(e, name ?? e.Name?.Trim() ?? "", (discoveryIds == null ? e.Properties.AutomationId.ValueOrDefault : rawId)?.Trim() ?? "", type, bar, depth, uncertain, data, menuParent, password);
+                var id = (readId ? rawId : e.Properties.AutomationId.ValueOrDefault)?.Trim() ?? "";
+                current = new Item(e, name ?? e.Name?.Trim() ?? "", id, type, bar, depth, uncertain, data, menuParent, password, menu, expanded, barItem, collapsed);
                 yield return current;
             }
+            // Sandbox hints use any visible *Menu ancestor, including a permanent
+            // MenuBar. This opt-in convention is independent of popup detection.
+            var nested = inMenu || (sandboxMenus && current != null && namedMenu);
             // Hidden ancestors are omitted from the inventory. Keep the actual direct
             // parent so a label cannot attach to a previous visible sibling.
-            var nested = inMenu || (sandboxMenus && current?.Id.EndsWith("Menu", StringComparison.Ordinal) == true);
-            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null, discoveryIds, inaccessible, exit, marker))
+            foreach (var child in Visible(e, bar, depth + 1, uncertain, data, nested, inMenu ? current : null, discoveryIds, inaccessible, exit, marker, menu, popup, type == ControlType.MenuBar && current != null, menus,
+                namedAncestor || (namedMenu && !collapsed && type != ControlType.MenuBar && !barItem)))
                 yield return child;
         }
     }
@@ -849,10 +1157,27 @@ sealed partial class DesktopAgent : IDisposable
             throw new Refusal("Scoped paths require a scoped Windows operation.");
         var key = name.Trim();
         return Visible(window)
-            .Where(c => key.StartsWith("@id:", StringComparison.Ordinal)
-                ? c.Id.Length > 0 && c.Id == key[4..] : c.Name == key)
+            .Where(c => MatchesKey(c, key))
             .Take(2).ToArray();
     }
+
+    private (Item[] Matches, bool Popup) ShortcutScan(string? name, Window window, bool savedShortcut)
+    {
+        if (string.IsNullOrWhiteSpace(name) || ControlIdentity.IsScopedSelector(name))
+            throw new Refusal("A visible shortcut destination is required.");
+        var key = name.Trim();
+        var menus = new MenuScan { SavedShortcut = savedShortcut };
+        unreadableSubtree = false;
+        var tree = Visible(window, menus: menus).ToArray();
+        return (tree.Concat(menus.Chrome).Where(c => MatchesKey(c, key)).Take(2).ToArray(), menus.Popup);
+    }
+
+    private static bool MatchesKey(Item item, string key) =>
+        key.StartsWith("@id:", StringComparison.Ordinal)
+            ? item.Id.Length > 0 && item.Id == key[4..] : item.Name == key;
+
+    private static bool SafeShortcutMarker(Item item) =>
+        !item.Excluded && item.Type != ControlType.Edit && !item.MenuRegion && !item.DataRegion;
 
     private Item Unique(string? name)
     {
@@ -866,15 +1191,19 @@ sealed partial class DesktopAgent : IDisposable
     }
 
     // Count IDs before visibility and role filtering. Never read unrelated names or values.
-    private (string? Id, string? Role, bool? Password) DescribeTarget(AutomationElement child)
+    private (string? Id, string? Role, bool? Password) DescribeTarget(AutomationElement child) =>
+        DescribeTarget(child, skipPrivate: false);
+
+    private (string? Id, string? Role, bool? Password) DescribeTarget(AutomationElement child, bool skipPrivate)
     {
         if (child.Properties.ProcessId.ValueOrDefault != App.Pid)
             throw new Refusal("Cannot verify control ownership.");
         // UIA can omit the ID on chrome and structural nodes. An absent
         // ID cannot match, but descendants still participate in uniqueness.
+        bool? secret = child.Properties.IsPassword.TryGetValue(out var password) ? password : null;
+        if (skipPrivate && secret == true) return (null, null, true);
         return (child.Properties.AutomationId.ValueOrDefault,
-            child.Properties.ControlType.TryGetValue(out var type) ? type.ToString() : null,
-            child.Properties.IsPassword.TryGetValue(out var password) ? password : null);
+            child.Properties.ControlType.TryGetValue(out var type) ? type.ToString() : null, secret);
     }
 
     private AutomationElement FormsTarget(Window window, string id) =>
@@ -983,13 +1312,128 @@ sealed partial class DesktopAgent : IDisposable
         return element;
     }
 
-    private Response Lookup(string? name)
+    private Response Lookup(string? name, string? panel)
     {
-        var item = Unique(name);
+        Item item;
+        if (panel == null) item = Unique(name);
+        else
+        {
+            if (!panel.StartsWith("@id:", StringComparison.Ordinal) || name == null ||
+                !name.StartsWith("@id:", StringComparison.Ordinal) || panel.Length <= 4 || name.Length <= 4)
+                throw new Refusal("Expected two destination IDs.");
+            item = IdentityCheck.DestinationEdit(Visible(Resolve(CheckPin())), panel[4..], name[4..],
+                c => c.Id, c => c.Type == ControlType.Edit)
+                ?? throw new Refusal("Destination panel and input are not visible together.");
+        }
         var patterns = item.Element.GetSupportedPatterns().Select(p => p.Name).Distinct().Order().ToArray();
-        var info = new LookupResult(item.Type.ToString(), item.Element.Properties.IsEnabled.ValueOrDefault, patterns);
+        var evidence = IdentityCheck.LookupEvidence(item.Password, item.Id, item.Name, item.Type == ControlType.Edit);
+        var info = new LookupResult(item.Type.ToString(), item.Element.Properties.IsEnabled.ValueOrDefault, patterns,
+            evidence.Sensitive, evidence.Name, panel != null);
         CheckPin();
         return new(true, Detail: info);
+    }
+
+    private async Task<Response> ShortcutTransition(Command command, Candidate owner, IntPtr before, long started,
+        ConfirmationBudget? budget = null)
+    {
+        bool replay = budget != null;
+        (string Foreground, string Focus, IntPtr Target) state = ("unknown", "unknown", IntPtr.Zero);
+        ShortcutEvidence Evidence(string reason) =>
+            new(reason, budget?.Scans ?? 0, budget?.ScanMs ?? 0, state.Foreground, state.Focus);
+        Response Stop(string reason, string? identity = null)
+        {
+            pin = null;
+            return new(false, Error: "Shortcut unconfirmed.", FocusRequired: replay, DestinationStatus: "unknown",
+                IdentityReason: identity, ShortcutEvidence: Evidence(reason));
+        }
+
+        // A modeless child must be the only addition and directly owned.
+        // Do not approve it until both full-tree scans agree.
+        (Candidate Window, Candidate? Via, bool Modeless, IntPtr Focus) Destination()
+        {
+            var windows = App.Candidates();
+            var current = windows.SingleOrDefault(OwnedDesktop.Active);
+            if (current == default || windows.Length > 2) throw new WindowSetChanged();
+            var modeless = windows.Length == 2;
+            if (replay && !modeless) throw new WindowSetChanged();
+            Candidate? via = null;
+            if (current == owner) App.VerifyTarget(owner);
+            else via = App.VerifyOwner(owner, current, modeless ? windows : []);
+            state = App.ShortcutFocus(owner, before);
+            App.Verify(current);
+            return (current, via, modeless, state.Target);
+        }
+
+        try
+        {
+            if (budget == null)
+            {
+                // A later stamped menu selector must never redispatch this key.
+                exploredKeys.Add(command.Name!);
+                App.Shortcut(owner, int.Parse(command.Name![1..]), selectedGroup, before);
+                budget = new ConfirmationBudget(started, Elapsed);
+            }
+            (Candidate Window, Candidate? Via, bool Modeless, IntPtr Focus)? seen = null;
+            (string Name, string Id, ControlType Type) marker = default;
+            bool observed = false, incomplete = false;
+            while (budget.CanStart(Elapsed, seen != null))
+            {
+                await Task.Delay(150);
+                if (!budget.CanStart(Elapsed, seen != null)) break;
+                var current = Destination();
+                if (current.Focus == IntPtr.Zero) return Stop("focus");
+                var start = Elapsed;
+                partial = depthLimit = foreignTree = skippedWindow = false;
+                var (results, popup) = ShortcutScan(command.Expected, Resolve(current.Window), savedShortcut: replay);
+                budget.Record(Elapsed - start);
+                if (Destination() != current) return Stop("unstable");
+                if (popup) return Stop("menu");
+                if (IncompleteShortcutScan) return Stop("incomplete");
+                if (results.Length > 1) return Stop("ambiguous");
+                if (results.Length == 0)
+                {
+                    incomplete |= partial;
+                    seen = null;
+                    continue;
+                }
+                var item = results[0];
+                if (!SafeShortcutMarker(item))
+                    return Stop("unsupported");
+                observed = true;
+                var identity = (item.Name, item.Id, item.Type);
+                if (seen == current && marker == identity && budget.WithinLimit(Elapsed))
+                {
+                    if (current.Modeless)
+                    {
+                        var group = App.Candidates();
+                        App.VerifyOwner(owner, current.Window, group);
+                        selectedGroup = group;
+                        chosen = current.Window;
+                    }
+                    if (current.Window != owner) identityPath = (owner, current.Window, current.Via);
+                    pin = current.Window;
+                    if (!replay) shortcutProof = new(current.Window, current.Focus, item.Name, item.Id, item.Type,
+                        owner, before, Evidence("verified"));
+                    return new(true, Matched: true, Scans: budget.Scans, ScanMs: budget.ScanMs,
+                        Selected: current.Modeless, WindowToken: current.Window.Cookie.ToString(),
+                        ShortcutEvidence: Evidence("verified"));
+                }
+                seen = current;
+                marker = identity;
+            }
+            return Stop(observed ? "unstable" : incomplete || budget.Scans == 0 ? "incomplete" : "missing");
+        }
+        catch (Exception error)
+        {
+            try { state = App.ShortcutFocus(owner, before); }
+            catch { state = ("unknown", "unknown", IntPtr.Zero); }
+            return Stop(error switch
+            {
+                OwnerFailure => "ownership",
+                WindowSetChanged or WindowChanged => "windows",
+                _ => budget == null ? "dispatch" : "scan"
+            }, (error as OwnerFailure)?.Reason);
+        }
     }
 
     private async Task<Response> Transition(Command command)
@@ -997,26 +1441,49 @@ sealed partial class DesktopAgent : IDisposable
         var owner = CheckPin();
         long started = Elapsed;
         App.VerifyTarget(owner, selectedGroup);
-        if (Matches(command.Expected).Length != 0)
-            throw new Refusal("Expected result is already visible. No action sent.");
-        if (command.Op is "shortcut" or "exploreShortcut")
+        bool allowOwned = command.Op == "ownedShortcut";
+        if (command.AllowOwnedWindow || (allowOwned && (selectedGroup.Length != 0 || !OwnedDesktop.IsRootWindow(owner))))
+            throw new Refusal("Owned shortcut requires a single root window. No key sent.");
+        IntPtr originalFocus = IntPtr.Zero;
+        if (command.Op == "exploreShortcut")
+        {
+            shortcutExpected = command.Expected?.Trim();
+            shortcutProof = null;
+        }
+        else if (command.Op != "shortcut" && !allowOwned)
+        {
+            depthLimit = foreignTree = skippedWindow = false;
+            if (Matches(command.Expected).Length != 0)
+                throw new Refusal("Expected result is already visible. No action sent.");
+        }
+        if (command.Op is "shortcut" or "ownedShortcut" or "exploreShortcut")
         {
             if (command.Name == null || !Regex.IsMatch(command.Name, @"\AF(?:[1-9]|1[0-2])\z"))
                 throw new Refusal("Use a single function key F1 through F12.");
-            IntPtr? focus = null;
-            if (command.Op == "exploreShortcut")
+            bool explore = command.Op == "exploreShortcut";
+            var focus = explore ? App.NavigationFocus(owner) : IntPtr.Zero;
+            if (explore)
             {
-                focus = App.NavigationFocus(owner);
                 var fresh = Read(CheckPin(), true);
                 if (string.IsNullOrEmpty(command.Value) || command.Value != fresh.ShortcutStamp ||
                     (fresh.Bindings!.TryGetValue(command.Name, out var binding)
                         ? binding.Length == 0 || binding != command.Marker
                         : command.Marker != ""))
                     throw new Refusal("Shortcut binding or focus changed. No key sent.");
-                if (Matches(command.Expected).Length != 0)
+                if (Matches(command.Expected).Length != 0 ||
+                    (command.DestinationInput != null && Matches(command.DestinationInput).Length != 0))
                     throw new Refusal("Destination already visible. No key sent.");
             }
-            App.Shortcut(owner, int.Parse(command.Name[1..]), selectedGroup, focus);
+            // An inline menu can appear after stamp validation without moving native focus.
+            depthLimit = foreignTree = skippedWindow = false;
+            var source = ShortcutScan(command.Expected, Resolve(CheckPin()), savedShortcut: !explore);
+            if (source.Popup) throw new Refusal("A menu is open. No key sent.");
+            if (source.Matches.Length != 0)
+                throw new Refusal("Expected result is already visible. No action sent.");
+            if (IncompleteShortcutScan)
+                throw new Refusal("Destination absence could not be verified. No key sent.");
+            if (explore) return await ShortcutTransition(command, owner, focus, started);
+            originalFocus = App.Shortcut(owner, int.Parse(command.Name[1..]), selectedGroup);
         }
         else
         {
@@ -1036,32 +1503,52 @@ sealed partial class DesktopAgent : IDisposable
         // below the 25 s protocol timeout. Never submit the command a second time.
         var budget = new ConfirmationBudget(started, Elapsed);
         (Candidate Window, Candidate? Via)? seen = null;
+        IntPtr seenFocus = IntPtr.Zero;
         bool observed = false, incomplete = false;
         while (budget.CanStart(Elapsed, seen != null))
         {
             await Task.Delay(150);
             if (!budget.CanStart(Elapsed, seen != null)) break;
             (Candidate Window, Candidate? Via) current;
-            try { current = CheckDestination(owner); }
+            // Keep the original single-window and modal semantics, including
+            // grid/document markers. Only a new pair needs modeless checks.
+            try
+            {
+                var windows = App.Candidates();
+                if (allowOwned && windows.Length == 2)
+                    return await ShortcutTransition(command, owner, originalFocus, started, budget);
+                current = CheckDestination(owner, windows);
+            }
             catch (OwnerFailure failure)
             {
                 var status = budget.WithinLimit(Elapsed)
                     ? ObserveBlocked(owner, command.Expected, failure) : "unknown";
                 throw new Unconfirmed(failure.Message, status, failure.Reason);
             }
+            // Inline menus can leave the underlying window and focus intact.
+            // Check both native focus and UIA ancestry without excluding grids.
+            bool shortcut = command.Op == "shortcut" || allowOwned;
+            var focus = shortcut ? App.ShortcutFocus(owner, originalFocus).Target : IntPtr.Zero;
             var scanStart = Elapsed;
-            partial = false;
-            var results = Matches(command.Expected);
+            partial = depthLimit = foreignTree = skippedWindow = false;
+            var (results, popup) = shortcut
+                ? ShortcutScan(command.Expected, Resolve(CheckPin()), savedShortcut: true)
+                : (Matches(command.Expected), false);
             budget.Record(Elapsed - scanStart);
             if (results.Length > 1) throw new Unconfirmed("Result is ambiguous. Inspect before retrying.", "unknown");
             bool visible = results.Length == 1 && results[0].Type != ControlType.Edit;
             if (CheckDestination(owner) != current) throw new WindowChanged();
-            if (visible && seen == current && budget.WithinLimit(Elapsed))
+            if (shortcut && (IncompleteShortcutScan || popup || focus == IntPtr.Zero || App.ShortcutFocus(owner, originalFocus).Target != focus ||
+                (visible && (results[0].MenuRegion || results[0].Excluded))))
+                throw new Unconfirmed("Shortcut destination could not be confirmed.", "unknown");
+            if (allowOwned && visible) throw new Unconfirmed("Expected an owned window.", "unknown");
+            if (visible && seen == current && seenFocus == focus && budget.WithinLimit(Elapsed))
                 return new(true, Matched: true, ScanMs: budget.ScanMs, Scans: budget.Scans,
                     Selected: selectedGroup.Length > 1, WindowToken: current.Window.Cookie.ToString());
             observed |= visible;
             incomplete |= partial || (results.Length > 0 && !visible);
             seen = visible ? current : null;
+            seenFocus = focus;
         }
         throw new Unconfirmed($"Result not confirmed. Outcome unknown. {budget.Scans} scans took {budget.ScanMs} ms. Inspect before retrying.",
             IdentityCheck.Observation(observed ? 1 : 0, observed, incomplete || budget.Scans == 0));
@@ -1089,9 +1576,9 @@ sealed partial class DesktopAgent : IDisposable
         return "unknown";
     }
 
-    private (Candidate Window, Candidate? Via) CheckDestination(Candidate owner)
+    private (Candidate Window, Candidate? Via) CheckDestination(Candidate owner, Candidate[]? windows = null)
     {
-        var windows = App.Candidates();
+        windows ??= App.Candidates();
         if (windows.Length == 1 && windows[0] != owner)
         {
             var via = App.VerifyOwner(owner, windows[0], []);
@@ -1229,16 +1716,18 @@ sealed partial class DesktopAgent : IDisposable
 
 sealed record Command(string? Op, string? Path, string? Name, string? Value, int? X, int? Y, string? Backend,
     int? RequestId = null, bool Poll = false, int? Choice = null,
-    string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null, int TimeoutMs = 0, ExitControl[]? ExitControls = null);
-sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns);
+    string? Marker = null, string? Expired = null, bool Pinned = false, string? Expected = null, int TimeoutMs = 0, ExitControl[]? ExitControls = null, bool AllowOwnedWindow = false, string? DestinationInput = null);
+sealed record LookupResult(string ControlType, bool Enabled, string[] Patterns, bool Sensitive = false, string? Name = null, bool PanelPresent = false);
 sealed record Choice(int Number, bool Active);
-sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null, bool? Sensitive = null, bool TreeUnique = false);
+sealed record Control(string Name, string Role, string AutomationId, string ControlType, bool Enabled, string? Selector, bool Chrome, int Depth, bool DirectTarget = false, string? FillReceipt = null, bool? Sensitive = null, bool TreeUnique = false, bool UniqueShortcutName = false, bool UniqueShortcutId = false, bool Expanded = false, bool MenuBarItem = false, bool Collapsed = false, string? HelpText = null, string? Description = null, string? ShortcutHint = null);
+sealed record ShortcutEvidence(string Reason, int Scans, long ScanMs, string Foreground, string Focus);
 sealed record Response(bool Ok, string? Error = null, string? Text = null, Control[]? Controls = null,
     string? Backend = null, bool Truncated = false, string? WindowIdentity = null, string? WindowToken = null,
     bool Partial = false, int? RequestId = null, string? Op = null, bool Pending = false,
     Choice[]? Choices = null, int Candidates = 0, long ElapsedMs = 0, string? Cleanup = null,
     bool? Matched = null, bool FocusRequired = false, LookupResult? Detail = null,
     bool Selected = false, long? ScanMs = null, int? Scans = null, string? IdentityReason = null, string? DestinationStatus = null,
-    Control[]? Navigation = null, string? NavigationStamp = null, string[]? CoverageReasons = null,
+    Control[]? Navigation = null, Control[]? NavigationHints = null, string? NavigationStamp = null, string[]? CoverageReasons = null,
     Dictionary<string, int>? NavigationExcluded = null, string? TaskStamp = null, string? ShortcutStamp = null,
-    Dictionary<string, string>? Bindings = null, string[]? WindowPath = null, bool SensitiveRoot = false);
+    Dictionary<string, string>? Bindings = null, string[]? WindowPath = null, bool SensitiveRoot = false, ShortcutEvidence? ShortcutEvidence = null, bool? EditsComplete = null, EditHint[]? ExtraEdits = null, bool? VerifiesDestinationInput = null,
+    string? ShortcutMatch = null, string? ShortcutFocus = null);

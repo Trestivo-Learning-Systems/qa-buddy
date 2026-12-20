@@ -231,6 +231,12 @@ test(
           } else await assert.rejects(record('step', { id, step: 'snapshot' }), /Recording expired/);
         }
         await writeFile(path, 'multi');
+        const protectedDriver = await session(target, 'supervised', false, 'sso');
+        try {
+          await assert.rejects(protectedDriver.step('shortcut F6 -> Finder',
+            { shortcutStamp: 'a'.repeat(64), binding: '' }), /Shortcut evidence unavailable/);
+          assert.equal((await protectedDriver.snapshot(true)).windowToken, '1');
+        } finally { await protectedDriver.close(); }
         const switched = await record('start', { target, profiles: ['sso'] });
         const choose = (action, fields) => record(action, { id: switched.id, ...fields });
         const pendingSwitch = await choose('step', { step: 'shortcut F8 -> @id:OrdersPanel' });
@@ -250,6 +256,19 @@ test(
         assert.equal(destination.image, null);
         assert.deepEqual(destination.steps, []);
         await choose('stop');
+        await writeFile(path, 'guest-unowned');
+        const guest = await start();
+        const manual = (action, fields) => record(action, { id: guest.id, ...fields });
+        const shortcut = 'shortcut F6 -> Finder';
+        const uncertain = await manual('step', { step: shortcut });
+        assert(uncertain.paused && !uncertain.steps.length && !uncertain.learning);
+        assert.match(uncertain.text, /Choose a window.*shortcut will not be repeated/);
+        await assert.rejects(manual('step', { step: shortcut }), /Refresh controls/);
+        const windows = await manual('windows');
+        const inspected = await manual('selectWindow', { choice: windows.choices.find(c => c.active).number });
+        assert.equal(inspected.controls[0].selector, '@id:Cancel');
+        assert.deepEqual(inspected.steps, []);
+        await manual('stop');
         await writeFile(path, 'badselection');
         const rejected = await record('start', { target, profiles: ['sso'] });
         await record('windows', { id: rejected.id });

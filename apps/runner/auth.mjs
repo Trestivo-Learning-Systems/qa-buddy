@@ -39,6 +39,50 @@ const destinationMessages = new Map([
 ]);
 export const windowsDestinationMessage = (status) => destinationMessages.get(status);
 
+const shortcutReasons = new Map([
+  ['preflight', 'Shortcut checks failed before dispatch'],
+  ['verified', 'Native destination scans matched'], ['dispatch', 'Key delivery uncertain'],
+  ['windows', 'Window set or foreground changed'], ['ownership', 'Window ownership unverified'],
+  ['focus', 'Destination focus check failed'], ['scan', 'Destination scan failed'],
+  ['menu', 'Inline menu visible'],
+  ['ambiguous', 'Multiple destination matches'], ['unsupported', 'Unsafe destination control'],
+  ['unstable', 'Destination changed or did not settle'], ['incomplete', 'Incomplete destination evidence'],
+  ['missing', 'Destination not observed'],
+]);
+
+export function shortcutEvidence(value) {
+  if (!value) return;
+  const { reason, scans, scanMs, foreground, focus } = value;
+  if (shortcutReasons.has(reason) && Number.isSafeInteger(scans) && scans >= 0 && scans <= 150 &&
+      Number.isSafeInteger(scanMs) && scanMs >= 0 && scanMs <= 30000 &&
+      ['source', 'sameProcess', 'foreign', 'unknown'].includes(foreground) &&
+      ['unchanged', 'changed', 'menu', 'unknown'].includes(focus))
+    return { reason, scans, scanMs, foreground, focus };
+}
+
+// Scan counts alone cannot distinguish a destination from an inline menu.
+export function confirmedShortcut(result) {
+  if (result?.matched !== true || result.pending === true || !Number.isSafeInteger(result.scans) ||
+      result.scans < 2 || result.scans > 150) return false;
+  const evidence = shortcutEvidence(result.shortcutEvidence);
+  return evidence?.reason === 'verified' && evidence.scans === result.scans &&
+    (result.scanMs == null || evidence.scanMs === result.scanMs) &&
+    (evidence.foreground === 'source' ? ['changed', 'unchanged'].includes(evidence.focus)
+      : evidence.foreground === 'sameProcess' && evidence.focus === 'changed') &&
+    typeof result.windowToken === 'string' && /^\d+$/.test(result.windowToken);
+}
+
+export function shortcutMessage(value) {
+  const evidence = shortcutEvidence(value);
+  if (!evidence) return 'Shortcut evidence unavailable.';
+  const { reason, scans, scanMs, focus, foreground } = evidence;
+  const owner = { source: 'original window', sameProcess: 'another window in the same process',
+    foreign: 'another process', unknown: 'unknown' }[foreground];
+  const transition = focus === 'menu' ? 'A menu is active' : 'Focus ' + focus;
+  return shortcutReasons.get(reason) + '. ' + scans + (scans === 1 ? ' scan in ' : ' scans in ') + scanMs +
+    ' ms. Foreground window is ' + owner + '. ' + transition + '.';
+}
+
 export class AuthenticationRequired extends Error {
   constructor(message = 'Authentication is required before this campaign can run.', challenge) {
     super(message);

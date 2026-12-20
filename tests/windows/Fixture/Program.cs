@@ -1,5 +1,83 @@
+using System.Windows.Automation.Peers;
+using System.IO;
+
 internal static class Program
 {
+    // Inline UIA menu without an HWND popup or native menu loop.
+    sealed class InlineMenu : System.Windows.Controls.StackPanel
+    {
+        public bool ProtectedBranch { get; init; }
+        public bool Offscreen { get; init; }
+        public bool TitleChrome { get; init; }
+        public bool DormantDialog { get; init; }
+        public bool ZeroSize { get; init; }
+        public bool MenuGroup { get; init; }
+        public bool BarItem { get; init; }
+        public bool PlainPane { get; init; }
+        public bool PermanentBar { get; init; }
+        protected override AutomationPeer OnCreateAutomationPeer() => new MenuPeer(this);
+
+        sealed class MenuPeer(InlineMenu owner) : FrameworkElementAutomationPeer(owner),
+            System.Windows.Automation.Provider.IExpandCollapseProvider
+        {
+            protected override bool IsPasswordCore() => ((InlineMenu)Owner).ProtectedBranch;
+            public override object GetPattern(PatternInterface patternInterface) =>
+                !((InlineMenu)Owner).TitleChrome && !((InlineMenu)Owner).DormantDialog && !((InlineMenu)Owner).PlainPane && (DropdownLauncher || Mode.StartsWith("toolbar-expanded", StringComparison.Ordinal) || Mode.StartsWith("toolbar-tree", StringComparison.Ordinal)) && patternInterface == PatternInterface.ExpandCollapse
+                    ? this : base.GetPattern(patternInterface);
+            static System.Windows.Automation.ExpandCollapseState UnavailableState()
+            {
+                File.AppendAllText(Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_ACTIONS")! + ".reads", "R");
+                throw new InvalidOperationException();
+            }
+
+            public System.Windows.Automation.ExpandCollapseState ExpandCollapseState =>
+                Mode == "toolbar-custom-fault" ? UnavailableState() :
+                Mode is "toolbar-custom-closed" or "toolbar-custom-menu-closed" or "toolbar-split-closed" or "toolbar-button-closed" ? System.Windows.Automation.ExpandCollapseState.Collapsed :
+                Mode.EndsWith("-partial", StringComparison.Ordinal) ? System.Windows.Automation.ExpandCollapseState.PartiallyExpanded :
+                System.Windows.Automation.ExpandCollapseState.Expanded;
+            public void Expand() => throw new InvalidOperationException();
+            public void Collapse() => throw new InvalidOperationException();
+            protected override bool IsOffscreenCore() =>
+                ((InlineMenu)Owner).Offscreen || base.IsOffscreenCore();
+            protected override System.Windows.Rect GetBoundingRectangleCore() =>
+                ((InlineMenu)Owner).ZeroSize ? new System.Windows.Rect(0, 0, 0, 0) : base.GetBoundingRectangleCore();
+            protected override AutomationControlType GetAutomationControlTypeCore() =>
+                ((InlineMenu)Owner).TitleChrome ? AutomationControlType.TitleBar :
+                ((InlineMenu)Owner).DormantDialog ? AutomationControlType.Window :
+                ((InlineMenu)Owner).BarItem ? AutomationControlType.MenuItem :
+                ((InlineMenu)Owner).PlainPane ? AutomationControlType.Pane :
+                ((InlineMenu)Owner).PermanentBar ? AutomationControlType.MenuBar :
+                ((InlineMenu)Owner).MenuGroup ? AutomationControlType.Group :
+                Mode == "toolbar-combo" ? AutomationControlType.ComboBox :
+                ContainerLauncher ? (Mode.Split('-')[2] switch {
+                    "pane" => AutomationControlType.Pane,
+                    "group" => AutomationControlType.Group,
+                    "bar" => AutomationControlType.ToolBar,
+                    "list" => AutomationControlType.List,
+                    _ => throw new InvalidOperationException()
+                }) :
+                CustomLauncher ? AutomationControlType.Custom :
+                ButtonLauncher ? AutomationControlType.Button :
+                DropdownLauncher ? AutomationControlType.SplitButton : Mode switch
+                {
+                    "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" => AutomationControlType.MenuItem,
+                    "toolbar-tree" or "toolbar-tree-partial" => AutomationControlType.Tree,
+                    "toolbar-dialog" => AutomationControlType.Window,
+                    "toolbar-title" => AutomationControlType.TitleBar,
+                    "toolbar-toolmenu" => AutomationControlType.ToolBar,
+                    "toolbar-list" or "toolbar-list-overflow" => AutomationControlType.List,
+                    "toolbar-hidden" or "toolbar-pane" or "toolbar-group" or "toolbar-group-open" or "toolbar-deep" or "toolbar-deep-source" => AutomationControlType.Pane,
+                    _ => AutomationControlType.Menu
+                };
+            protected override bool IsControlElementCore() => true;
+        }
+    }
+
+    static bool InTitleBar => Mode is "toolbar-custom-private-title" or "toolbar-title-menu" or "toolbar-title-menu-open" or "toolbar-custom-title";
+    static bool ButtonLauncher => Mode.StartsWith("toolbar-button", StringComparison.Ordinal);
+    static bool CustomLauncher => Mode.StartsWith("toolbar-custom", StringComparison.Ordinal);
+    static bool ContainerLauncher => Mode.StartsWith("toolbar-container-", StringComparison.Ordinal);
+    static bool DropdownLauncher => ContainerLauncher || CustomLauncher || ButtonLauncher || Mode == "toolbar-combo" || Mode.StartsWith("toolbar-split", StringComparison.Ordinal);
     const string Title = "QA sample";
     static readonly string Mode = Environment.GetEnvironmentVariable("QA_BUDDY_FIXTURE_MODE") ?? "main";
 
@@ -158,6 +236,12 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // Drain the video pipe during runner tests without saving any frames.
+        if (args is ["-nostdin", "-loglevel", "error", "-f", "image2pipe", ..])
+        {
+            Console.OpenStandardInput().CopyTo(Stream.Null);
+            return;
+        }
         if (args is ["--probe-tabs", var processId, var controlId])
         {
             Console.WriteLine(TabProbe.Inspect(int.Parse(processId), controlId));
@@ -815,9 +899,12 @@ internal static class Program
             status.Text = "Matched " + search.Text;
         };
         details.Click += (_, _) => ShowDialog(form);
+        panel.Controls.Add(search);
+        // Keep the original password sibling for saved routes, including custom.
+        // Synthetic toolbar exploration starts on a fully observable screen.
+        if (!Mode.StartsWith("toolbar-", StringComparison.Ordinal))
+            panel.Controls.Add(new TextBox { Name = "PrivateInput", AccessibleName = "Secret field", UseSystemPasswordChar = true });
         panel.Controls.AddRange(new Control[] {
-            search,
-            new TextBox { Name = "PrivateInput", AccessibleName = "Secret field", UseSystemPasswordChar = true },
             primary,
             new Button { Name = "Secondary", Text = "Open" },
             new Button { Name = "Disabled", Text = "Blocked", Enabled = false, FlatStyle = FlatStyle.System },
@@ -850,7 +937,7 @@ internal static class Program
             panel.Controls.Add(new Button { Name = "Repeat", Text = "Second", FlatStyle = FlatStyle.System });
         }
         CountActions(form);
-        if (Mode is "crowded" or "custom")
+        if (InTitleBar || DropdownLauncher || Mode is "crowded" or "custom" or "toolbar-hidden" or "toolbar-owned" or "toolbar-catalog" or "toolbar-detach" or "toolbar-unowned" or "toolbar-overflow" or "toolbar-menu" or "toolbar-pane" or "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow" or "toolbar-group" or "toolbar-group-open" or "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" or "toolbar-sibling" or "toolbar-tree" or "toolbar-tree-partial" or "toolbar-open" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep" or "toolbar-deep-source")
         {
             // Put the identity beyond the 200-control display inventory.
             form.Width = 730;
@@ -858,7 +945,9 @@ internal static class Program
             panel.Width = 160;
             panel.Dock = DockStyle.Left;
             panel.Controls.Remove(status);
-            for (int index = 0; index < 215; index++)
+            // Keep both the menu and its label in the inspection inventory.
+            int cells = InTitleBar || DropdownLauncher || Mode.StartsWith("toolbar-tree", StringComparison.Ordinal) || Mode is "toolbar-hidden" or "toolbar-menu" or "toolbar-pane" or "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow" or "toolbar-group" or "toolbar-group-open" or "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" or "toolbar-sibling" or "toolbar-open" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep" or "toolbar-deep-source" ? 20 : 215;
+            for (int index = 0; index < cells; index++)
                 form.Controls.Add(new Label {
                     Name = "Cell" + index, Text = "Cell", Width = 46, Height = 20,
                     Left = 165 + (index % 10) * 50, Top = 5 + (index / 10) * 22
@@ -867,7 +956,228 @@ internal static class Program
             status.Location = new Point(165, 500);
             form.Controls.Add(status);
         }
-        if (Mode is "custom" or "watcher")
+        if (InTitleBar || DropdownLauncher || Mode is "toolbar-hidden" or "toolbar-owned" or "toolbar-catalog" or "toolbar-detach" or "toolbar-unowned" or "toolbar-overflow" or "toolbar-menu" or "toolbar-pane" or "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow" or "toolbar-group" or "toolbar-group-open" or "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" or "toolbar-sibling" or "toolbar-tree" or "toolbar-tree-partial" or "toolbar-open" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep" or "toolbar-deep-source")
+        {
+            var toolbar = new Panel { AccessibleRole = AccessibleRole.ToolBar, Left = 460, Top = 485, Width = 210, Height = 45 };
+            toolbar.Controls.Add(Mode == "toolbar-catalog"
+                ? new Button { Name = "OrderSearch", Text = "Order search", AutoSize = true }
+                : new Button { Name = "FindCard", Text = "Find card", AutoSize = true });
+            form.Controls.Add(toolbar);
+            if (Mode == "toolbar-custom-menu-closed")
+            {
+                var dormant = new InlineMenu { DormantDialog = true, Offscreen = true, ZeroSize = true };
+                form.Controls.Add(new System.Windows.Forms.Integration.ElementHost {
+                    Child = dormant, TabStop = false, Left = 280, Top = 440, Width = 160, Height = 30
+                });
+            }
+            if (Mode == "toolbar-pane")
+            {
+                var bar = new InlineMenu { PermanentBar = true };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(bar, "MainMenu");
+                var fileItem = new InlineMenu { BarItem = true };
+                fileItem.Children.Add(new System.Windows.Controls.TextBlock { Text = "File" });
+                bar.Children.Add(fileItem);
+                var cards = new InlineMenu { PlainPane = true };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(cards, "groupCards");
+                cards.Children.Add(new System.Windows.Controls.TextBlock { Text = "F6 Cards" });
+                bar.Children.Add(cards);
+                form.Controls.Add(new System.Windows.Forms.Integration.ElementHost {
+                    Child = bar, TabStop = false, Left = 280, Top = 440, Width = 160, Height = 32
+                });
+            }
+            if (Mode == "toolbar-hidden")
+            {
+                // Only the ancestor reports hidden geometry. Its children remain visible.
+                var content = new System.Windows.Controls.StackPanel();
+                foreach (var offscreen in new[] { true, false })
+                {
+                    var menu = new InlineMenu { Offscreen = offscreen, ZeroSize = !offscreen };
+                    var group = new InlineMenu();
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(menu, offscreen ? "HiddenMenu" : "EmptyMenu");
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(group, offscreen ? "groupCards" : "groupOrders");
+                    group.Children.Add(new System.Windows.Controls.TextBlock { Text = offscreen ? "F6 Cards" : "F7 Orders" });
+                    menu.Children.Add(group);
+                    content.Children.Add(menu);
+                }
+                var host = new System.Windows.Forms.Integration.ElementHost {
+                    Child = content, TabStop = false, Left = 280, Top = 485, Width = 160, Height = 45
+                };
+                form.Controls.Add(host);
+                host.BringToFront();
+            }
+            void ShowInlineMenu()
+            {
+                var heading = new System.Windows.Controls.TextBlock { Text = "Find a card" };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(heading, "FinderHeading");
+                bool grouped = Mode is "toolbar-group" or "toolbar-group-open";
+                var menu = new InlineMenu {
+                    ProtectedBranch = Mode is "toolbar-custom-private" or "toolbar-custom-private-title",
+                    MenuGroup = grouped, Offscreen = Mode == "toolbar-expanded-offscreen",
+                    ZeroSize = Mode == "toolbar-expanded-empty", MinHeight = 12
+                };
+                if (CustomLauncher)
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(menu,
+                        Mode.StartsWith("toolbar-custom-menu", StringComparison.Ordinal) ? "FinderMenu" : "CardOptions");
+                else if (ButtonLauncher || grouped || Mode is "toolbar-pane" or "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow")
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(menu, "FinderMenu");
+                var content = new InlineMenu { PlainPane = true };
+                if (Mode.StartsWith("toolbar-tree", StringComparison.Ordinal))
+                {
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(menu, "CardOptions");
+                    var rows = new System.Windows.Controls.WrapPanel { Width = 140 };
+                    for (int i = 0; i < 210; i++)
+                        rows.Children.Add(new System.Windows.Controls.TextBlock {
+                            Width = 4, Height = 2, FontSize = 1, Text = "X"
+                        });
+                    menu.Children.Add(rows);
+                    menu.Children.Add(heading);
+                }
+                else if (Mode == "toolbar-custom" || (ContainerLauncher && Mode != "toolbar-container-list-partial"))
+                    menu.Children.Add(heading);
+                else if (Mode == "toolbar-combo")
+                {
+                    var list = new System.Windows.Controls.ListBox { Focusable = false };
+                    var option = new System.Windows.Controls.ListBoxItem { Content = heading.Text, Focusable = false };
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(option, "FinderHeading");
+                    list.Items.Add(option);
+                    menu.Children.Add(list);
+                }
+                else if (InTitleBar || (DropdownLauncher && !ContainerLauncher) || Mode is "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" or "toolbar-sibling" or "toolbar-open" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep" or "toolbar-deep-source")
+                {
+                    if (Mode is not ("toolbar-title-menu-open" or "toolbar-custom-open" or "toolbar-custom-menu-open" or "toolbar-open" or "toolbar-button-open" or "toolbar-split-open" or "toolbar-deep-source")) content.Children.Add(heading);
+                    var parent = menu;
+                    if (Mode is "toolbar-deep" or "toolbar-deep-source")
+                    {
+                        for (int i = 0; i < 45; i++)
+                        {
+                            var child = new InlineMenu();
+                            parent.Children.Add(child);
+                            parent = child;
+                        }
+                    }
+                    var label = new System.Windows.Controls.TextBlock { Text = "Options" };
+                    if (Mode is "toolbar-custom-private" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep" or "toolbar-deep-source")
+                        System.Windows.Automation.AutomationProperties.SetAutomationId(label, "FinderHeading");
+                    if (Mode == "toolbar-custom-private-title")
+                        parent.Children.Add(new System.Windows.Controls.Menu { MinHeight = 10 });
+                    if (!menu.Offscreen && !menu.ZeroSize) parent.Children.Add(label);
+                }
+                else if (ContainerLauncher || grouped || Mode is "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow")
+                {
+                    if (Mode is "toolbar-list-overflow" or "toolbar-container-list-partial")
+                    {
+                        // Put visible text before the marker in the same UIA subtree.
+                        var cells = new System.Windows.Controls.WrapPanel { Width = 140 };
+                        for (int i = 0; i < 210; i++)
+                            cells.Children.Add(new System.Windows.Controls.TextBlock {
+                                Width = 4, Height = 2, FontSize = 1, Text = "X"
+                            });
+                        menu.Children.Add(cells);
+                    }
+                    var pane = new InlineMenu { PlainPane = true };
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(pane, "groupFinder");
+                    if (Mode == "toolbar-group-open")
+                        pane.Children.Add(new System.Windows.Controls.TextBlock { Text = "F7 Options" });
+                    else
+                    {
+                        heading.Text = "F6 Options";
+                        pane.Children.Add(heading);
+                    }
+                    menu.Children.Add(pane);
+                }
+                else menu.Children.Add(heading);
+                if (InTitleBar)
+                {
+                    var title = new InlineMenu { TitleChrome = true };
+                    title.Children.Add(menu);
+                    content.Children.Add(title);
+                }
+                else content.Children.Add(menu);
+                var host = new System.Windows.Forms.Integration.ElementHost {
+                    Child = content, TabStop = false, Left = 280, Top = 485, Width = 160, Height = 40
+                };
+                form.Controls.Add(host);
+                host.BringToFront();
+            }
+            if (Mode is "toolbar-title-menu-open" or "toolbar-custom-open" or "toolbar-custom-menu-open" or "toolbar-button-open" or "toolbar-split-open" or "toolbar-open" or "toolbar-group-open" or "toolbar-deep-source") ShowInlineMenu();
+            form.KeyPreview = true;
+            if (Mode == "toolbar-catalog")
+            {
+                form.KeyDown += (_, e) => { if (e.KeyCode == Keys.F4) Record("K"); };
+                form.KeyUp += (_, e) => {
+                    if (e.KeyCode != Keys.F4) return;
+                    var catalog = new Form { Name = "CatalogWindow", Text = "Catalog lookup" };
+                    catalog.Controls.Add(new Label { Name = "CatalogPanel", Text = "Catalog search", AutoSize = true });
+                    var query = new TextBox { Name = "CatalogQuery", AccessibleName = "Catalog search", Top = 40 };
+                    query.TextChanged += (_, _) => Record("T");
+                    catalog.Controls.Add(query);
+                    catalog.Show(form);
+                    catalog.Activate();
+                    query.Focus();
+                };
+            }
+            form.KeyDown += (_, e) => { if (e.KeyCode == Keys.F6 || ((Mode is "toolbar-hidden" or "toolbar-group" or "toolbar-group-open") && e.KeyCode == Keys.F7)) Record("K"); };
+            form.KeyUp += (_, e) => {
+                if (e.KeyCode != Keys.F6) return;
+                if (InTitleBar || DropdownLauncher || Mode is "toolbar-menu" or "toolbar-pane" or "toolbar-toolmenu" or "toolbar-list" or "toolbar-list-overflow" or "toolbar-group" or "toolbar-expanded" or "toolbar-expanded-offscreen" or "toolbar-expanded-empty" or "toolbar-leaf" or "toolbar-sibling" or "toolbar-tree" or "toolbar-tree-partial" or "toolbar-dialog" or "toolbar-title" or "toolbar-deep")
+                {
+                    ShowInlineMenu();
+                    return;
+                }
+                var surface = new Form { Name = "Finder", Text = "Card finder" };
+                if (Mode == "toolbar-overflow")
+                {
+                    surface.Width = 620;
+                    surface.Height = 580;
+                    for (int i = 0; i < 210; i++)
+                        surface.Controls.Add(new Label {
+                            Name = "Row" + i, Text = "Row", Left = (i % 12) * 48, Top = 80 + (i / 12) * 22,
+                            Width = 44, Height = 20
+                        });
+                }
+                surface.Controls.Add(new Label { Name = "FinderHeading", Text = "Find a card", AutoSize = true });
+                surface.Controls.Add(new TextBox { Name = "Query", Top = 40 });
+                if (Mode == "toolbar-owned")
+                {
+                    surface.Controls.Add(new Button { Name = "OpenMenu", Text = "Options", Top = 120 });
+                    var back = new Button { Name = "ReturnHome", Text = "Return home", Top = 80 };
+                    back.Click += (_, _) => surface.Close();
+                    surface.Controls.Add(back);
+                }
+                if (Mode is "toolbar-owned" or "toolbar-overflow" or "toolbar-detach") surface.Show(form);
+                else surface.Show();
+                surface.Activate();
+                if (Mode == "toolbar-detach")
+                {
+                    var detach = new System.Windows.Forms.Timer { Interval = 40 };
+                    detach.Tick += (_, _) =>
+                    {
+                        if (!File.Exists(pidFile + ".detach")) return;
+                        detach.Dispose();
+                        surface.Owner = null;
+                        surface.Activate();
+                        File.WriteAllText(pidFile + ".detached", "ready");
+                    };
+                    detach.Start();
+                }
+            };
+        }
+        if (Mode is "grid-shortcut" or "toolbar-owned")
+            panel.Controls.Add(new Button { Name = "OpenMenu", Text = "Options" });
+        if (Mode == "grid-shortcut")
+        {
+            var grid = new DataGridView { Name = "ItemGrid", Visible = false, Width = 200, Height = 90 };
+            grid.Columns.Add("Item", "Item");
+            grid.Rows.Add("Sample");
+            panel.Controls.Add(grid);
+            form.KeyPreview = true;
+            form.KeyDown += (_, e) => {
+                if (e.KeyCode != Keys.F6) return;
+                Record("K");
+                grid.Visible = true;
+            };
+        }
+        if (Mode is "custom" or "watcher" or "protected-shortcut")
         {
             var group = new GroupBox { Name = "OrdersGroup", Text = "Custom menu", Left = 470, Top = 484, Width = 203, Height = 55 };
             var label = new Label { Name = "OrdersLabel", Text = "Open orders", Top = 22, Left = 5, AutoSize = true };

@@ -145,6 +145,8 @@ internal sealed class DropdownOwnership(Func<IntPtr> nativeList, int owner)
     }
 }
 
+internal sealed record EditHint(string Name, string AutomationId, bool Enabled);
+
 // Identity is evaluated on the runner before the display inventory is ranked
 // or limited. Only the outcome goes back to the runner, never the full tree.
 internal static class IdentityCheck
@@ -197,12 +199,120 @@ internal static class IdentityCheck
         @"pass|token|secret|credential|otp|key|cvv|cvc|(?-i:(?:^|[^a-zA-Z]|(?<=[a-z])(?=P))[Pp][Ii][Nn](?=$|[^a-zA-Z]|[A-Z][a-z]))|(?:^|[^a-z]|security|card|payment|enter|confirm|txt|user|atm)pin(?:$|[^a-z]|code|number|entry|input|field|box|edit|value|text)|(?:one[_.\-\p{Pd}\u2212]?time|verification|authenticator|recovery|security|2fa|mfa)[_.\-\p{Pd}\u2212]?code",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static bool SensitiveLookup(bool? password, string id, string name) =>
+        password != false || SensitiveId(id) || SensitiveId(name);
+
+    internal static (bool Sensitive, string? Name) LookupEvidence(bool? password, string id, string name, bool edit)
+    {
+        var sensitive = SensitiveLookup(password, id, name);
+        // Missing evidence must remain distinct from a genuinely unnamed edit.
+        return (sensitive, sensitive || !edit || name.Length > 180 ? null : name);
+    }
+
+    internal static bool AdvertisesKey(string key, params string?[] values) =>
+        Regex.IsMatch(key, @"\AF(?:[1-9]|1[0-2])\z") &&
+        values.Any(value => value != null && Regex.IsMatch(value, @"(?<![a-z0-9])" + key + @"(?![a-z0-9])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+
+    internal static bool MenuEvidenceMatches(string caption, params string?[] evidence)
+    {
+        var parts = caption.Split(' ', 2);
+        if (parts.Length != 2) return false;
+        var allowed = new[] { parts[0], parts[1], caption, $"{parts[1]} ({parts[0]})" };
+        return evidence.All(value => string.IsNullOrEmpty(value) ||
+            allowed.Contains(value, StringComparer.OrdinalIgnoreCase));
+    }
+
+    internal static bool NavigationAction(string type) =>
+        type is "Button" or "Custom" or "MenuItem" or "TabItem" or "TreeItem" or "Hyperlink";
+
+    internal static bool NeedsNavigationMetadata(bool chrome, string type) =>
+        chrome || NavigationAction(type);
+
+    // Disabled controls can still contradict a shortcut. Only actionable
+    // controls have already supplied their metadata through the click index.
+    internal static bool HintSource(bool chrome, string type) =>
+        NavigationAction(type) || (chrome && type is ("Pane" or "Text"));
+
+    internal static bool HintCandidate(bool actionable, bool data, bool? password, string id, Action omitted)
+    {
+        if (data) return false;
+        if (password != false || SensitiveId(id))
+        {
+            // Withhold the entire hint, including its tooltip, and veto key approval.
+            omitted();
+            return false;
+        }
+        return !actionable;
+    }
+
+    internal static (string Name, string Id) HintIdentity(string name, string id, Action omitted) =>
+        (NavigationText(name, omitted) ?? "", NavigationText(id, omitted) ?? "");
+
+    internal static string? NavigationText(string? text, Action omitted)
+    {
+        text = text?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        if (text.Length <= 120 && !text.Any(char.IsControl)) return text;
+        omitted();
+        return null;
+    }
+
+    // A partial set cannot prove that an edit was absent before navigation.
+    internal static EditHint[]? ExtraEdits(IEnumerable<(string Name, string Id, bool Enabled, bool? Password)> edits)
+    {
+        var result = new List<EditHint>();
+        foreach (var edit in edits)
+        {
+            if (result.Count == 256 || SensitiveLookup(edit.Password, edit.Id, edit.Name) ||
+                edit.Name.Length > 180 || edit.Id.Length > 180) return null;
+            result.Add(new(edit.Name, edit.Id, edit.Enabled));
+        }
+        return result.Count == 0 ? null : result.ToArray();
+    }
+
+    internal static T? DestinationEdit<T>(IEnumerable<T> visible, string panel, string input,
+        Func<T, string> id, Func<T, bool> edit) where T : class
+    {
+        var pair = visible.Where(item => id(item) == panel || id(item) == input).Take(3).ToArray();
+        if (panel == input || pair.Length != 2 ||
+            !pair.Any(item => id(item) == panel && !edit(item))) return null;
+        return pair.FirstOrDefault(item => id(item) == input && edit(item));
+    }
+
+    internal static bool NavigationName(string name) =>
+        name.Length <= 120 && !name.Any(char.IsControl) &&
+        Regex.IsMatch(name, @"\b(?:F(?:[1-9]|1[0-2])|search|look\s*up|find|browse|query)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static T[] NavigationHints<T>(IEnumerable<T> metadata,
+        Func<T, (string Name, string? Help, string? Description, string? Key)> labels, out bool overflow)
+    {
+        var hints = metadata.Where(item =>
+        {
+            var (name, help, description, key) = labels(item);
+            return NavigationName(name) || help != null || description != null || key != null;
+        }).Take(65).ToArray();
+        overflow = hints.Length > 64;
+        return overflow ? hints[..64] : hints;
+    }
+
+    internal static void AddBinding(Dictionary<string, string> bindings, string key, string? selector,
+        bool enabled, bool ordinaryButton, bool customInvoke)
+    {
+        bindings[key] = enabled && (ordinaryButton || customInvoke) && selector != null &&
+            !bindings.ContainsKey(key) ? selector : "";
+    }
+
+    internal static bool SensitiveId(string id) =>
+        SensitiveIdentifier.IsMatch(id) || SensitiveIdentifier.IsMatch(Regex.Replace(id, @"[\s\uFEFF]", ""));
+
     internal static (bool Sensitive, string[]? Path) DiscoveryRoot(string? id)
     {
         if (string.IsNullOrEmpty(id)) return (false, null);
         // Check both forms before dropping unsupported IDs. Never use a
         // normalized value as a selector for a different window.
-        if (SensitiveIdentifier.IsMatch(id) || SensitiveIdentifier.IsMatch(Regex.Replace(id, @"[\s\uFEFF]", "")))
+        if (SensitiveId(id))
             return (true, null);
         return (false, Regex.IsMatch(id, @"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}\z") ? new[] { id } : null);
     }
@@ -321,6 +431,23 @@ internal static class ControlIdentity
 
     internal static bool Inaccessible(string? role, bool? password) =>
         password != false || role is null or "Window" or "TitleBar" or "Custom" or "Document" or "DataGrid";
+
+    // An unreadable name could duplicate a visible destination. Keep it
+    // distinct from a known empty name without querying private text.
+    internal static string? ExcludedName(bool? password, Func<string?> readName) =>
+        password == false ? readName()?.Trim() ?? "" : null;
+
+    // A provider can disappear while enumerating excluded chrome. Keep the
+    // ordinary inventory, but reject both ID verification and shortcut proof.
+    internal static bool TryScanExcluded(DiscoveryIds? ids, Action scan)
+    {
+        try { scan(); return true; }
+        catch (Exception)
+        {
+            ids?.SkipPassword();
+            return false;
+        }
+    }
 
     // Discovery records each raw ID before visibility filtering. Only an exact,
     // accessible occurrence can qualify, and every other occurrence vetoes it.

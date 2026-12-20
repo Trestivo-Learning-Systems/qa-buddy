@@ -1,7 +1,7 @@
 // Run on an unlocked test desktop with the published helper and disposable fixture.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { sessionMap } from '../../apps/api/navigation.mjs';
+import { exploreGoal, inspectShortcut, sessionMap } from '../../apps/api/navigation.mjs';
 import { promisify } from 'node:util';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openSession } from '../../apps/runner/engine.mjs';
+import { recordVideo } from '../../apps/runner/video.mjs';
 
 const path = resolve(process.argv[2]);
 const scratch = await mkdtemp(join(tmpdir(), 'runner-transitions-'));
@@ -31,9 +32,71 @@ async function expectView(session, text) {
   }
 }
 
-async function check(backend, mode) {
+const containerTypes = { pane: 'Pane', group: 'Group', bar: 'ToolBar', list: 'List' };
+const unreadableModes = ['toolbar-custom-private', 'toolbar-custom-private-title', 'toolbar-custom-fault'];
+const inlineMenuModes = [
+  ...Object.keys(containerTypes).flatMap(type => [`toolbar-container-${type}`, `toolbar-container-${type}-partial`]),
+  'toolbar-title-menu', 'toolbar-custom-title', 'toolbar-menu', 'toolbar-pane', 'toolbar-toolmenu', 'toolbar-list', 'toolbar-list-overflow', 'toolbar-group', 'toolbar-expanded',
+  'toolbar-expanded-offscreen', 'toolbar-expanded-empty', 'toolbar-leaf', 'toolbar-sibling', 'toolbar-tree', 'toolbar-tree-partial', 'toolbar-split', 'toolbar-button', 'toolbar-combo', 'toolbar-custom', 'toolbar-custom-menu',
+];
+const ownedStep = 'shortcut owned F6 -> @id:FinderHeading';
+const toolbarStep = 'shortcut F6 -> @id:FinderHeading';
+async function check(backend, mode, replay = undefined, sandboxMenus = false, supervised = false, video = false) {
+  const inlineMenu = inlineMenuModes.includes(mode);
+  const duplicateTitle = mode === 'toolbar-title';
+  const coverageGap = mode === 'toolbar-dialog' ? 'skippedWindow' : mode === 'toolbar-deep' ? 'depthLimit' : null;
+  const incomplete = coverageGap || unreadableModes.includes(mode);
+  const overflowMenu = mode.startsWith('toolbar-tree') || mode === 'toolbar-list-overflow' || mode === 'toolbar-container-list-partial';
+  const closedLauncher = ['toolbar-custom-closed', 'toolbar-custom-menu-closed', 'toolbar-split-closed', 'toolbar-button-closed'].includes(mode);
+  const customId = mode.startsWith('toolbar-custom-menu') ? 'FinderMenu' : 'CardOptions';
+  const menuType = mode.startsWith('toolbar-custom') ? 'Custom' : mode.startsWith('toolbar-button') ? 'Button' : mode === 'toolbar-combo' ? 'ComboBox' : mode.startsWith('toolbar-split') ? 'SplitButton' : mode.startsWith('toolbar-list') ? 'List' : mode === 'toolbar-toolmenu' ? 'ToolBar' : mode.startsWith('toolbar-group') ? 'Group' : mode.startsWith('toolbar-tree') ? 'Tree' : ['toolbar-expanded', 'toolbar-expanded-offscreen', 'toolbar-expanded-empty', 'toolbar-leaf'].includes(mode) ? 'MenuItem' : mode === 'toolbar-pane' ? 'Pane' : 'Menu';
+  function assertMenuEvidence(view) {
+    if (mode.startsWith('toolbar-container-')) {
+      const type = containerTypes[mode.split('-')[2]];
+      assert(view.controls.some(c => c.controlType === type && !c.automationId && c.expanded));
+      assert(!view.shortcutStamp && !view.shortcutMatch);
+      if (overflowMenu) {
+        assert(view.truncated);
+        assert(!view.controls.some(c => c.automationId === 'FinderHeading'));
+      }
+      return;
+    }
+    if (mode.startsWith('toolbar-title-menu') || mode === 'toolbar-custom-title') {
+      // The title bar and its popup are excluded from the public inventory.
+      assert(!view.controls.some(c => c.controlType === 'TitleBar' || c.automationId === 'CardOptions' || c.name === 'Options'));
+      assert(!view.shortcutStamp && !view.shortcutMatch);
+      return;
+    }
+    if (mode.startsWith('toolbar-tree')) {
+      assert(view.truncated);
+      assert(view.controls.some(c => c.controlType === 'Tree' && c.automationId === 'CardOptions' && c.expanded));
+      assert(!view.controls.some(c => c.automationId === 'FinderHeading'));
+      assert(!view.shortcutStamp && !view.shortcutMatch);
+      return;
+    }
+    if (menuType === 'Custom') assert(view.controls.some(c =>
+      c.controlType === 'Custom' && c.automationId === customId && c.expanded));
+    if (['Button', 'SplitButton', 'ComboBox'].includes(menuType)) assert(view.controls.some(c => c.controlType === menuType && c.expanded));
+    if (overflowMenu) {
+      assert(view.truncated);
+      assert(!view.controls.some(c => c.automationId === 'FinderHeading'));
+      assert(!view.shortcutStamp && !view.shortcutMatch);
+    }
+    if (['toolbar-expanded-offscreen', 'toolbar-expanded-empty'].includes(mode)) {
+      assert(!view.controls.some(c => c.controlType === 'MenuItem'));
+      assert(view.controls.some(c => c.automationId === 'FinderHeading' && !c.uniqueShortcutId && !c.uniqueShortcutName));
+      assert(!view.shortcutMatch);
+      assert(!view.shortcutStamp);
+      return;
+    }
+    assert(view.controls.some(c => c.controlType === menuType && (menuType !== 'MenuItem' || !!c.expanded === (mode === 'toolbar-expanded')) &&
+      (!['Button', 'Pane', 'Group', 'ToolBar', 'List'].includes(menuType) || c.automationId === 'FinderMenu')));
+  }
+  if (sandboxMenus) process.env.QA_BUDDY_SANDBOX_MENUS = path;
+  else delete process.env.QA_BUDDY_SANDBOX_MENUS;
   const actions = join(scratch, backend + '-' + mode);
   await rm(actions, { force: true });
+  if (mode === 'toolbar-custom-fault') await rm(actions + '.reads', { force: true });
   const pidFile = actions + '.pid';
   process.env.QA_BUDDY_FIXTURE_PID = pidFile;
   const defaultExit = mode === 'verified-exit-no-handoff';
@@ -262,9 +325,361 @@ async function check(backend, mode) {
     await assert.rejects(openSession(app), /Multiple eligible windows/);
     return;
   }
-  const session = await openSession(app, auth ? { profile: 'operator', execution: 'supervised' } :
-    mode === 'mixed-task' ? { execution: 'supervised' } : {});
+  const driver = await openSession(app, auth ? { profile: 'operator', execution: 'supervised' } :
+    supervised || mode === 'mixed-task' || (!replay && mode.startsWith('toolbar-')) ? { execution: 'supervised' } : {});
+  let session = driver;
+  let frames = 0;
   try {
+    if (video) {
+      session = await recordVideo({
+        ...driver,
+        async screenshot() {
+          const png = await driver.screenshot();
+          frames++;
+          return png;
+        },
+      }, 'windows', { ...process.env, PACK_VIDEO_DIR: scratch, PACK_VIDEO_FFMPEG: path });
+    }
+    const hasLauncher = view => view.controls.some(c => c.controlType === 'Button' && c.automationId === 'OpenMenu');
+    if (mode === 'protected-shortcut') {
+      await session.snapshot();
+      await assert.rejects(session.lookup('Secret field'), /No visible control/);
+      const source = await session.snapshot(true);
+      assert(!source.shortcutStamp);
+      assert(!source.controls.some(c => c.automationId === 'PrivateInput'));
+      await assert.rejects(session.step('shortcut F8 -> @id:OrdersPanel', {
+        shortcutStamp: 'a'.repeat(64), binding: '',
+      }), /Shortcut checks failed before dispatch|Shortcut evidence unavailable/);
+      await assert.rejects(readFile(actions), { code: 'ENOENT' });
+      return;
+    }
+    if (mode === 'grid-shortcut') {
+      const source = await session.snapshot();
+      assert(hasLauncher(source));
+      const result = await session.step('shortcut F6 -> @id:ItemGrid');
+      assert(result.scans >= 2);
+      const after = await session.snapshot(true);
+      assert.equal(after.windowToken, source.windowToken);
+      assert.equal(after.candidates, 1);
+      assert(hasLauncher(after));
+      assert(after.controls.some(c => c.automationId === 'ItemGrid' && c.controlType === 'DataGrid'));
+      assert.equal(await readFile(actions, 'utf8'), 'K');
+      return;
+    }
+    if (mode.startsWith('toolbar-')) {
+      await session.snapshot();
+      const source = await session.snapshot(true);
+      if (mode === 'toolbar-catalog') {
+        assert(source.truncated && source.shortcutStamp && source.verifiesDestinationInput);
+        assert(!source.bindings.F4);
+        const steps = [];
+        const options = {
+          driver: { ...session, screenshot: async () => Buffer.from('synthetic') },
+          approvedNavigation: async () => ({
+            version: 'a'.repeat(64),
+            script: 'shortcut F4 -> @id:CatalogPanel | fill @id:CatalogQuery = synthetic-value',
+          }),
+          kind: 'windows', target: 'app:fixture', goal: 'Open catalog lookup and stop before typing',
+          shortcuts: [], route: {}, history: [], steps, observe() {},
+          interpret: async () => ({ answer: 'Choose a reviewed shortcut' }),
+        };
+        const suggestion = await exploreGoal(options);
+        const question = suggestion.clarification;
+        assert(question?.keys?.includes('F4'), suggestion.guidance);
+        await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        const result = await exploreGoal({ ...options, reply: {
+          id: question.id, choice: question.keys.indexOf('F4'), confirmKey: 'F4',
+        } });
+        assert.deepEqual(steps, ['shortcut owned F4 -> @id:CatalogPanel'], result.guidance);
+        assert.equal(await readFile(actions, 'utf8'), 'K');
+        return;
+      }
+      if (mode === 'toolbar-hidden') {
+        assert(!source.truncated);
+        assert(source.navigationStamp);
+        assert(!source.shortcutStamp);
+        assert(!source.controls.some(c => ['HiddenMenu', 'EmptyMenu'].includes(c.automationId)));
+        assert(!source.navigation.some(c => c.controlType === 'MenuShortcut'));
+        for (const [id, label] of [['groupCards', 'F6 Cards'], ['groupOrders', 'F7 Orders']]) {
+          assert(source.controls.some(c => c.automationId === id && c.controlType === 'Pane'));
+          assert(source.controls.some(c => c.name === label));
+          const fresh = await session.snapshot(true);
+          await assert.rejects(session.step('click @id:' + id, { navigationStamp: fresh.navigationStamp }),
+            /Navigation target changed/);
+          await session.snapshot();
+        }
+        await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        return;
+      }
+      if (mode === 'toolbar-deep-source') {
+        assert(source.coverageReasons.includes('depthLimit'));
+        assert(!source.shortcutStamp);
+        await assert.rejects(session.step(toolbarStep), /absence could not be verified/);
+        await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        return;
+      }
+      if (['toolbar-title-menu-open', 'toolbar-open', 'toolbar-group-open', 'toolbar-custom-open', 'toolbar-custom-menu-open', 'toolbar-button-open', 'toolbar-split-open'].includes(mode)) {
+        assertMenuEvidence(source);
+        if (menuType === 'Group') {
+          assert(source.controls.some(c => c.controlType === 'Group' && c.automationId === 'FinderMenu'));
+          assert(source.controls.some(c => c.controlType === 'Pane' && c.automationId === 'groupFinder'));
+        }
+        assert(!source.controls.some(c => c.automationId === 'FinderHeading'));
+        assert(!source.shortcutStamp);
+        const steps = [];
+        const result = await exploreGoal({
+          driver: { snapshot: pinned => session.snapshot(pinned), screenshot: async () => Buffer.from('synthetic'),
+            step: (...args) => session.step(...args) },
+          shortcuts: [{ key: 'F6', label: 'Find card', expected: '@id:FinderHeading' }],
+          kind: 'windows', target: 'app:fixture', goal: 'Find card', route: {}, history: [], steps,
+          observe() {}, interpret: async () => ({ answer: 'Choose a shortcut', selector: toolbarStep }),
+        });
+        assert(!result.clarification?.keys?.includes('F6'));
+        assert.deepEqual(steps, []);
+        await session.snapshot();
+        await assert.rejects(session.step(toolbarStep), /A menu is open/);
+        await assert.rejects(readFile(actions), { code: 'ENOENT' });
+        return;
+      }
+      const hasBar = view => view.controls.some(c => c.controlType === 'MenuBar' && c.automationId === 'MainMenu');
+      if (mode === 'toolbar-pane') {
+        assert(hasBar(source));
+        assert.equal((source.navigation ?? []).some(c => c.controlType === 'MenuShortcut' &&
+          c.selector === '@id:groupCards' && c.name === 'F6 Cards'), sandboxMenus);
+        assert(source.controls.some(c => c.controlType === 'MenuItem' && c.menuBarItem && !c.expanded));
+      }
+      assert(source.shortcutStamp && !source.bindings.F6);
+      if (mode === 'toolbar-custom-menu-closed') assert(!source.coverageReasons.includes('skippedWindow'));
+      if (!closedLauncher && !inlineMenu && !incomplete && !duplicateTitle) assert(source.truncated);
+      if (replay) {
+        const sent = session.step(replay);
+        if (mode === 'toolbar-owned' && replay === toolbarStep) {
+          await assert.rejects(sent, error => error.focusRequired === true);
+          if (supervised) {
+            const choices = await session.windows();
+            assert.equal(choices.length, 2);
+            await session.selectWindow(choices.find(c => c.active).number);
+            assert((await session.snapshot(true)).controls.some(c => c.automationId === 'FinderHeading'));
+          } else {
+            assert.equal(session.windows, undefined);
+            await assert.rejects(session.snapshot(true));
+          }
+        } else if (mode === 'toolbar-owned') {
+          assert((await sent).scans >= 2);
+          const view = await session.snapshot(true);
+          assert.equal(view.candidates, 2);
+          assert.notEqual(view.windowToken, source.windowToken);
+          assert(view.controls.some(c => c.automationId === 'FinderHeading' && c.uniqueShortcutId));
+          await session.step('see Find a card');
+        } else if (incomplete || duplicateTitle) {
+          await assert.rejects(sent, error => error.destinationStatus === 'unknown');
+          const reads = mode === 'toolbar-custom-fault' ? await readFile(actions + '.reads', 'utf8') : null;
+          const ordinary = await session.snapshot();
+          assert(ordinary.controls.some(c => c.automationId === 'FinderHeading'));
+          if (mode === 'toolbar-custom-fault') {
+            assert((await session.lookup('@id:FinderHeading')).enabled);
+            await session.step('see Find a card');
+            assert.match(reads, /^R+$/);
+            assert.equal(await readFile(actions + '.reads', 'utf8'), reads);
+          }
+          const inspected = await session.snapshot(true);
+          if (coverageGap) assert(inspected.coverageReasons.includes(coverageGap));
+          assert(inspected.controls.some(c => c.automationId === 'FinderHeading' && !c.uniqueShortcutId));
+        } else if (closedLauncher) {
+          assert((await sent).scans >= 2);
+          const inspected = await session.snapshot(true);
+          assert(inspected.controls.some(c => c.automationId === 'FinderHeading' && c.uniqueShortcutId));
+        } else if (inlineMenu) {
+          await assert.rejects(sent, error => error.destinationStatus === 'unknown');
+          const inspected = await session.snapshot();
+          assertMenuEvidence(await session.snapshot(true));
+          if (!overflowMenu) assert(inspected.controls.some(c => c.automationId === 'FinderHeading'));
+        } else {
+          await assert.rejects(sent, error => error.identityReason === 'ownerAbsent' && error.focusRequired === true);
+        }
+        assert.equal(await readFile(actions, 'utf8'), 'K');
+        return;
+      }
+      const steps = [];
+      if (mode === 'toolbar-owned' || mode === 'toolbar-overflow' || mode === 'toolbar-detach' || closedLauncher || inlineMenu || incomplete || duplicateTitle) {
+        let result;
+        const inspections = [];
+        const options = {
+          driver: {
+            snapshot: async pinned => {
+              const beforeRead = frames;
+              const view = await session.snapshot(pinned);
+              if (result && pinned) {
+                if (video) assert(frames > beforeRead);
+                inspections.push(view);
+              }
+              return view;
+            },
+            screenshot: async () => Buffer.from('synthetic'),
+            step: async (...args) => {
+              const beforeDispatch = frames;
+              result = await session.step(...args);
+              if (video) assert(frames > beforeDispatch);
+              if (mode === 'toolbar-detach') {
+                assert(result.matched && result.scans >= 2);
+                await writeFile(pidFile + '.detach', 'detach');
+                for (let i = 0; i < 100; i++) {
+                  if (await readFile(pidFile + '.detached').catch(() => null)) break;
+                  await delay(50);
+                }
+                assert.equal(await readFile(pidFile + '.detached', 'utf8'), 'ready');
+              }
+              return result;
+            },
+          },
+          shortcuts: [{ key: 'F6', label: 'Find card', expected: '@id:FinderHeading' }],
+          kind: 'windows', target: 'app:fixture', goal: 'Find card', route: {}, history: [], steps,
+          observe() {}, interpret: async () => ({ answer: 'Choose a shortcut' }),
+        };
+        const { clarification } = await exploreGoal(options);
+        assert.equal(result, undefined);
+        const verified = await exploreGoal({ ...options, reply: {
+          id: clarification.id, choice: clarification.keys.indexOf('F6'), confirmKey: 'F6',
+        } });
+        if (mode === 'toolbar-detach') {
+          assert.equal(verified.more, false);
+          assert.equal(verified.pendingShortcut, '@id:FinderHeading');
+          assert.deepEqual(steps, []);
+          assert.match(verified.guidance, /Window ownership unverified/);
+          const choices = await session.windows();
+          assert.equal(choices.length, 2);
+          const selection = await session.selectWindow(choices.find(c => c.active).number);
+          const inspected = await session.snapshot(true);
+          assert.equal(inspected.windowToken, result.windowToken);
+          assert.match(inspectShortcut(inspected, verified.pendingShortcut, selection), /visible.*No step recorded/);
+          assert.equal(await readFile(actions, 'utf8'), 'K');
+          return;
+        }
+        if (incomplete || duplicateTitle) {
+          assert.equal(verified.more, false);
+          assert.equal(verified.pendingShortcut, '@id:FinderHeading');
+          assert.match(verified.guidance, duplicateTitle ? /Multiple destination matches/ : /Incomplete destination evidence/);
+          assert.deepEqual(steps, []);
+          const choices = await session.windows();
+          assert.equal(choices.length, 1);
+          await session.selectWindow(choices[0].number);
+          for (let read = 0; read < 2; read++) {
+            const inspected = await session.snapshot(true);
+            if (coverageGap) assert(inspected.coverageReasons.includes(coverageGap));
+            const headings = inspected.controls.filter(c => c.automationId === 'FinderHeading');
+            assert(headings.some(c => c.uniqueShortcutId === false));
+            if (unreadableModes.includes(mode)) {
+              assert.equal(headings.length, 1);
+              assert.equal(headings[0].uniqueShortcutName, false);
+              assert(!inspected.shortcutStamp);
+              if (mode !== 'toolbar-custom-fault')
+                assert(!inspected.controls.some(c => c.automationId === 'CardOptions' || c.name === 'Options'));
+            }
+            if (duplicateTitle) {
+              assert.equal(headings.length, 1);
+              assert.equal(headings[0].name, 'Find a card');
+              assert(!inspected.coverageReasons.includes('skippedWindow'));
+            }
+            assert(!inspected.shortcutMatch);
+            assert.doesNotMatch(inspectShortcut(inspected, verified.pendingShortcut), /Expected control visible/);
+          }
+          assert.equal(await readFile(actions, 'utf8'), 'K');
+          return;
+        }
+        if (inlineMenu) {
+          assert.equal(verified.more, false);
+          assert.equal(verified.pendingShortcut, '@id:FinderHeading');
+          assert.match(verified.guidance, /Inline menu visible.*original window.*Focus unchanged/);
+          assert.deepEqual(steps, []);
+          const choices = await session.windows();
+          assert.equal(choices.length, 1);
+          await session.selectWindow(choices[0].number);
+          const inspected = await session.snapshot(true);
+          assert.equal(inspected.windowToken, source.windowToken);
+          assertMenuEvidence(inspected);
+          if (!overflowMenu) assert(inspected.controls.some(c => c.controlType === (mode === 'toolbar-combo' ? 'ListItem' : 'Text') && c.automationId === 'FinderHeading' &&
+            c.uniqueShortcutId === false && c.uniqueShortcutName === false));
+          const second = await session.snapshot(true);
+          assertMenuEvidence(second);
+          assert.equal(second.shortcutFocus, 'menu');
+          assert(!second.shortcutMatch);
+          assert.match(inspectShortcut(second, verified.pendingShortcut), /Read-only inspection.*No step recorded/);
+          assert.doesNotMatch(inspectShortcut(second, verified.pendingShortcut), /Expected control visible/);
+          if (mode === 'toolbar-pane') assert(hasBar(inspected));
+          if (mode === 'toolbar-group' || mode === 'toolbar-toolmenu' || mode.startsWith('toolbar-list')) {
+            assert(inspected.controls.some(c => c.controlType === 'Pane' && c.automationId === 'groupFinder'));
+            assert(!inspected.navigation?.some(c => c.controlType === 'MenuShortcut' && c.automationId === 'groupFinder'));
+          }
+          assert(!inspected.shortcutStamp);
+          assert.equal(inspected.shortcutFocus, 'menu');
+          assert(!inspected.shortcutMatch);
+          assert.doesNotMatch(inspectShortcut(inspected, verified.pendingShortcut), /Expected control visible/);
+          assert.equal(await readFile(actions, 'utf8'), 'K');
+          return;
+        }
+        assert(verified.more, verified.guidance);
+        if (closedLauncher) {
+          assert.deepEqual(steps, [toolbarStep]);
+          assert.equal(result.windowToken, source.windowToken);
+          assert.equal(inspections.length, 2);
+          for (const view of inspections) {
+            assert(view.controls.some(c => c.controlType === menuType && !c.expanded &&
+              (menuType !== 'Custom' || (c.automationId === customId && c.collapsed)) &&
+              (menuType !== 'Button' || c.automationId === 'FinderMenu')));
+            if (mode === 'toolbar-custom-menu-closed') assert(!view.coverageReasons.includes('skippedWindow'));
+            assert.equal(view.shortcutFocus, 'stable');
+            assert.match(inspectShortcut(view, '@id:FinderHeading'), /Expected control visible/);
+          }
+          assert.equal(await readFile(actions, 'utf8'), 'K');
+          return;
+        }
+        assert.deepEqual(steps, [ownedStep]);
+        assert(result.matched && result.scans >= 2);
+        assert.equal(result.shortcutEvidence.foreground, 'sameProcess');
+        assert.equal(result.shortcutEvidence.focus, 'changed');
+        assert.equal(inspections.length, 2);
+        if (mode === 'toolbar-owned') {
+          assert(hasLauncher(source));
+          assert(inspections.every(hasLauncher));
+        }
+        const after = inspections[1];
+        assert.equal(after.windowToken, result.windowToken);
+        assert.notEqual(after.windowToken, source.windowToken);
+        assert.equal(after.shortcutFocus, 'stable');
+        assert.equal(after.shortcutMatch, '@id:FinderHeading');
+        const unrelated = await session.snapshot(true);
+        assert.equal(unrelated.windowToken, result.windowToken);
+        assert(!unrelated.shortcutFocus && !unrelated.shortcutMatch);
+        if (mode === 'toolbar-overflow') {
+          assert(after.truncated && !after.controls.some(c => c.automationId === 'FinderHeading'));
+          assert.match(inspectShortcut(after, '@id:FinderHeading'), /visible.*No step recorded/);
+        } else {
+          assert(after.controls.some(c => c.automationId === 'FinderHeading'));
+          await session.step('click @id:ReturnHome');
+          await assert.rejects(session.snapshot(true), error => {
+            assert.equal(error.shortcutEvidence, undefined);
+            assert.doesNotMatch(error.message, /scans? in|Focus changed|same process/i);
+            assert.match(error.message, /fresh snapshot|window.*changed|Focus the approved/i);
+            return true;
+          });
+        }
+      } else {
+        const sent = session.step(toolbarStep, { shortcutStamp: source.shortcutStamp, binding: '' });
+        await assert.rejects(sent, error => error.shortcutEvidence?.reason === 'ownership' &&
+          error.shortcutEvidence.scans === 0 && error.shortcutEvidence.foreground === 'sameProcess');
+        const choices = await session.windows();
+        const beforeSelection = frames;
+        const selection = await session.selectWindow(choices.find(c => c.active).number);
+        const inspected = await session.snapshot(true);
+        assert(inspected.windowToken !== source.windowToken);
+        assert.equal(inspected.shortcutFocus, 'changed');
+        assert.equal(inspected.shortcutMatch, '@id:FinderHeading');
+        assert.match(inspectShortcut(inspected, inspected.shortcutMatch, selection), /visible.*No step recorded/);
+        if (video) assert(frames >= beforeSelection + 2);
+      }
+      assert.equal(await readFile(actions, 'utf8'), 'K');
+      return steps[0];
+    }
     if (mode === 'mixed-task') {
       await session.snapshot();
       const view = await session.snapshot(true);
@@ -581,7 +996,7 @@ async function check(backend, mode) {
     await expectView(session, 'Matched QA123');
     assert.equal(await readFile(actions, 'utf8'), mode === 'main' ? '111' : '11');
   } finally {
-    assert.equal((await session.close()).cleanup, 'closed');
+    assert.equal((await session.close(false)).cleanup, 'closed');
   }
 }
 const ready = join(scratch, 'ready');
@@ -598,6 +1013,7 @@ const watcher = spawn(path, [], {
 try {
   for (let i = 0; i < 100 && !(await readFile(ready).catch(() => null)); i++) await delay(100);
   assert.equal(await readFile(ready, 'utf8'), 'ready');
+  // The WPF custom expansion-pattern fixtures require the UIA3 provider.
   for (const backend of ['uia3', 'uia2']) {
     const modes = process.argv.slice(3);
     for (const mode of modes.length
@@ -651,6 +1067,13 @@ try {
           'crowded',
           'ambiguous',
           'custom',
+          'protected-shortcut',
+          'grid-shortcut',
+          'toolbar-owned',
+          'toolbar-catalog',
+          'toolbar-detach',
+          'toolbar-unowned',
+          'toolbar-overflow',
           'two-window',
           'owned-modeless',
           'unowned-modeless',
@@ -677,17 +1100,33 @@ try {
           'dropdown-query-duplicate',
           'dropdown-query-index',
           'dropdown-query-closed',
-          ...(backend === 'uia3' ? ['forms-state'] : []),
+          ...(backend === 'uia3' ? ['forms-state', 'toolbar-hidden', 'toolbar-dialog', 'toolbar-title', 'toolbar-deep', 'toolbar-deep-source', 'toolbar-title-menu-open', 'toolbar-open', 'toolbar-group-open', 'toolbar-custom-open', 'toolbar-custom-menu-open', 'toolbar-button-open', 'toolbar-split-open', 'toolbar-custom-closed', 'toolbar-custom-menu-closed', 'toolbar-split-closed', 'toolbar-button-closed', ...unreadableModes, ...inlineMenuModes] : []),
           'stock-tabs',
           'checkpoint',
           'replaced',
           'extra',
         ]) {
+      if (backend === 'uia2' && inlineMenuModes.includes(mode)) continue;
       try {
-        await check(backend, mode);
+        const recorded = await check(backend, mode, undefined, mode === 'toolbar-hidden');
+        if (backend === 'uia3' && ['toolbar-overflow', 'toolbar-unowned'].includes(mode))
+          await check(backend, mode, undefined, false, false, true);
+        if (mode === 'toolbar-owned') {
+          await check(backend, mode, recorded);
+          await check(backend, mode, toolbarStep, false, true);
+          await check(backend, mode, toolbarStep);
+        }
+        if (mode === 'toolbar-unowned') await check(backend, mode, ownedStep);
+        if (mode === 'toolbar-group-open') await check(backend, mode, undefined, true);
+        if (mode === 'toolbar-toolmenu' || mode.startsWith('toolbar-list')) await check(backend, mode, ownedStep);
+        if (['toolbar-pane', 'toolbar-group', 'toolbar-toolmenu', 'toolbar-list', 'toolbar-list-overflow'].includes(mode)) {
+          await check(backend, mode, undefined, true);
+          await check(backend, mode, toolbarStep, true);
+        }
+        if (['toolbar-dialog', 'toolbar-title', 'toolbar-deep', 'toolbar-custom-closed', 'toolbar-custom-menu-closed', ...unreadableModes, ...inlineMenuModes].includes(mode)) await check(backend, mode, toolbarStep);
         console.log('PASS', backend, mode);
       } catch (error) {
-        console.error('FAIL', backend, mode, error.message);
+        console.error('FAIL', backend, mode, error.stack);
         process.exitCode = 1;
       }
     }

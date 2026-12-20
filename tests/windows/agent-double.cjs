@@ -45,7 +45,12 @@ require('node:readline')
       else Object.assign(reply, { ok: false, error: 'No unique visible control.' });
     } else if (op === 'contains') reply.matched = name === 'Off-list text';
     else if (op === 'shortcut' || op === 'submit') {
-      if (mode === 'multi') {
+      if (mode === 'guest-unowned') {
+        if (screen !== 'a' || op !== 'shortcut') throw Error('Unexpected repeated dispatch');
+        screen = 'b';
+        Object.assign(reply, { ok: false, focusRequired: true, candidates: 2,
+          error: 'Shortcut unconfirmed.', destinationStatus: 'unknown', identityReason: 'ownerAbsent' });
+      } else if (mode === 'multi') {
         screen = 'b';
         Object.assign(reply, { ok: false, focusRequired: true, error: 'Window set changed.' });
       }

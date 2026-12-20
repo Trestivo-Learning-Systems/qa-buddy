@@ -18,6 +18,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [custom, protected-shortcut, toolbar-catalog, toolbar-owned, toolbar-unowned, toolbar-overflow, toolbar-tree, toolbar-tree-partial]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -38,8 +42,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Fixture build failed' }
       - name: Exercise native keyboard navigation with UIA3 and UIA2
         shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           if (![Environment]::UserInteractive) { throw 'An interactive desktop is required' }
           $env:QA_BUDDY_WINDOWS_AGENT = (Resolve-Path artifacts/windows-agent/QABuddy.DesktopAgent.exe).Path
-          node tests/windows/runner-transitions.mjs artifacts/windows-fixture/Fixture.exe custom
+          node tests/windows/runner-transitions.mjs artifacts/windows-fixture/Fixture.exe $env:SCENARIO
           if ($LASTEXITCODE) { throw 'Windows navigation failed' }

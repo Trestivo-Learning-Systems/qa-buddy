@@ -18,6 +18,8 @@ export function windowsAction(step) {
   const targets = rest.split(' -> ');
   if (targets.length !== 2 || targets.some((s) => !s.trim() || s.trim() !== s || s === '@id:' || s.startsWith('@scope:'))) return;
   const [name, expected] = targets;
+  if (op === 'shortcut' && /^owned F(?:[1-9]|1[0-2])$/.test(name))
+    return { op, name: name.slice(6), expected, allowOwnedWindow: true };
   if (op === 'shortcut' && !/^F(?:[1-9]|1[0-2])$/.test(name)) return;
   return { op, name, expected };
 }

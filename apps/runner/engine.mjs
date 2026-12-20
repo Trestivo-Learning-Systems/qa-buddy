@@ -10,7 +10,7 @@ import { matchTemplate, ocrText } from './visual.mjs';
 import {
   AuthenticationRequired,
   windowsIdentityMessage,
-  windowsDestinationMessage,
+  windowsDestinationMessage, confirmedShortcut, shortcutEvidence, shortcutMessage,
   captureInteractive,
   prepareAuthentication,
   restoreSessionStorage,
@@ -67,7 +67,7 @@ export class JsonLineAgent {
         if (!line) continue;
         const next = this.pending[0];
         if (!next) return this.fail('Unsolicited response');
-        let response;
+        let response, rejectedShortcut = false;
         try {
           response = JSON.parse(line);
         } catch {
@@ -78,21 +78,45 @@ export class JsonLineAgent {
         if (this.windows) {
           if (response.requestId !== next.id || response.op !== next.op)
             return this.fail('Mismatched response. Check the Windows runner and agent versions');
+          // The request is aligned, but an unverified window set cannot authorize
+          // a step. Keep the process available for explicit read-only recovery.
+          if (next.op === 'inspect' && response.ok &&
+              (!Number.isInteger(response.candidates) || response.candidates < 1 || response.candidates > 12 ||
+               ((response.shortcutFocus != null || response.shortcutMatch != null) &&
+                (response.candidates !== (this.selection?.count ?? 1) ||
+                 (this.selection && response.windowToken !== this.selection.token) ||
+                 (this.inspectedWindow && response.candidates !== this.inspectedWindow.count))))) {
+            response = { ok: false, error: 'Incomplete Windows response. Inspect the window again.' };
+          }
           if (
             response.ok &&
-            (!validWindowsResponse(next.op, response, this.selectedWindow, this.inspectedWindow) ||
-              ((response.controls || /^(scope|state)\./.test(next.op) || ['requestExit', 'observeExit', 'identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
-          )
-            return this.fail('Incomplete Windows response');
+            (!validWindowsResponse(next.op, response, this.selection, this.inspectedWindow, this.shortcutSource) ||
+              ((response.controls || /^(scope|state)\./.test(next.op) || ['requestExit', 'observeExit', 'identity', 'taskFill', 'taskClick', 'navigate', 'exploreShortcut', 'ownedShortcut', 'lookup', 'exactName', 'exactButtonText', 'exactTabSelection', 'contains', 'shortcut', 'submit', 'activate-fill', 'windows', 'selectWindow'].includes(next.op)) && response.backend !== this.backend))
+          ) {
+            // A contradictory result invalidates the destination, but the aligned
+            // agent can still enumerate windows for explicit inspection.
+            if (next.op !== 'exploreShortcut' || response.backend !== this.backend)
+              return this.fail('Incomplete Windows response');
+            this.selection = undefined;
+            rejectedShortcut = true;
+            response = { ok: false, cleanup: response.cleanup };
+          }
           this.inspectedWindow = next.op === 'inspect' && response.ok
-            ? { token: response.windowToken, count: response.candidates } : undefined;
-          if (next.op === 'windows' || next.op === 'selectWindow')
-            this.selectedWindow = next.op === 'selectWindow' && response.ok ? response.windowToken : undefined;
-          if (next.op === 'discover' && response.controls && response.candidates > 1)
-            this.selectedWindow = response.windowToken;
-          // A stamped menu action can move a signed-in session to a verified owned window.
-          if (next.op === 'navigate' && response.ok && response.selected === true)
-            this.selectedWindow = response.windowToken;
+            ? { token: response.windowToken, count: response.candidates,
+                destinationStamp: response.verifiesDestinationInput === true ? response.shortcutStamp : undefined }
+            : undefined;
+          // Video frames preserve the observed source without extending scoped action authority.
+          if (next.op !== 'screenshot')
+            this.shortcutSource = response.ok && ['inspect', 'snapshot', 'discover', 'launch'].includes(next.op) &&
+              response.pending === false ? { token: response.windowToken, count: response.candidates } : undefined;
+          // A selection survives reads. Scoped actions still require an immediate inspection.
+          if (next.op === 'windows' || next.op === 'selectWindow' ||
+              (next.op === 'exploreShortcut' && response.ok)) this.selection = undefined;
+          if (response.ok && (next.op === 'selectWindow' ||
+              (next.op === 'discover' && response.controls && response.candidates > 1) ||
+              (response.selected === true && (['navigate', 'exploreShortcut', 'ownedShortcut'].includes(next.op) ||
+                (next.op === 'shortcut' && response.shortcutEvidence != null)))))
+            this.selection = { token: response.windowToken, count: response.candidates };
           if (Number.isSafeInteger(response.candidates)) this.candidates = response.candidates;
         }
         this.pending.shift();
@@ -102,15 +126,20 @@ export class JsonLineAgent {
           next.resolve(response);
         } else {
           const detail = this.windows && windowsIdentityMessage(response.identityReason);
-          const status = this.windows && ['submit', 'shortcut', 'exploreShortcut'].includes(next.op)
+          const status = this.windows && ['submit', 'shortcut', 'exploreShortcut', 'ownedShortcut'].includes(next.op)
             ? windowsDestinationMessage(response.destinationStatus) : undefined;
           const message = detail ? detail + ' (' + response.identityReason + ')' : 'Outcome unknown.';
-          const reason = status || detail
+          const shortcut = this.windows && (next.op === 'exploreShortcut' ||
+            (next.op === 'inspect' && response.shortcutEvidence != null));
+          const evidence = shortcut && shortcutEvidence(response.shortcutEvidence);
+          const reason = shortcut ? (rejectedShortcut ? 'Incomplete Windows response. ' : '') +
+            shortcutMessage(evidence) + ' Inspect before continuing.' : status || detail
             ? [status, message, 'Inspect the result before retrying.'].filter(Boolean).join(' ')
             : response.error;
           const error = Error(this.windows
             ? this.describe(reason, next, response.cleanup, response.focusRequired)
             : response.error || 'Native agent failed');
+          if (evidence && evidence.reason !== 'verified') error.shortcutEvidence = evidence;
           if (detail) error.identityReason = response.identityReason;
           if (status) error.destinationStatus = response.destinationStatus;
           if (this.windows && response.focusRequired === true) error.focusRequired = true;
@@ -154,17 +183,26 @@ export class JsonLineAgent {
   }
   call(message, timeout = this.timeout) {
     if (this.failure) return Promise.reject(this.failure);
+    // Older agents ignore unknown fields. Never send owned replay as an
+    // ordinary shortcut, even when the caller uses the original parser shape.
+    if (this.windows && message.op === 'shortcut' && message.allowOwnedWindow === true) {
+      const { name, expected } = message;
+      message = { op: 'ownedShortcut', name, expected };
+    }
+    if (this.windows && message.op === 'exploreShortcut' && message.destinationInput != null &&
+        (this.pending.length || !message.value || message.value !== this.inspectedWindow?.destinationStamp))
+      return Promise.reject(Error('Destination verification requires a fresh inspection with an updated Windows agent.'));
     // Older agents can interpret a scoped path as a literal visible label.
     if (this.windows && (
       (['lookup', 'navigate', 'taskClick', 'taskFill', 'click', 'fill', 'activate-fill', 'submit'].includes(message.op) &&
         message.name?.trimStart().startsWith('@scope:')) ||
-      (['submit', 'shortcut', 'exploreShortcut'].includes(message.op) &&
+      (['submit', 'shortcut', 'exploreShortcut', 'ownedShortcut'].includes(message.op) &&
         message.expected?.trimStart().startsWith('@scope:'))
     )) return Promise.reject(Error('Unsupported scoped Windows target.'));
     if (this.windows && /^(scope|state)\./.test(message.op)) {
       const { token, count } = this.inspectedWindow ?? {};
       if (this.pending.length || !token || !Number.isInteger(count) || count < 1 || count > 12 ||
-          ((count > 1 || this.selectedWindow) && token !== this.selectedWindow))
+          ((count > 1 || this.selection?.token) && token !== this.selection?.token))
         return Promise.reject(Error('Incomplete Windows response. Inspect the approved window before a scoped action.'));
     }
     if (!this.child.stdin.writable) return Promise.reject(Error('Native agent is not running'));
@@ -175,6 +213,13 @@ export class JsonLineAgent {
       this.pending.push({ id, op: message.op, start: Date.now(), timer, resolve, reject });
       this.child.stdin.write(line + '\n');
     });
+  }
+  async exploreShortcut(command) {
+    // A video frame between inspection and dispatch invalidates the last
+    // inspection. Refresh the proof without replacing the operator's stamp.
+    if (command.destinationInput != null && !this.inspectedWindow)
+      await this.call({ op: 'inspect' });
+    return this.call({ ...command, op: 'exploreShortcut' });
   }
   async close() {
     try {
@@ -188,7 +233,8 @@ export class JsonLineAgent {
   }
 }
 
-function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
+function validWindowsResponse(op, response, selection, inspectedWindow, shortcutSource) {
+  const selectedWindow = selection?.token;
   if (op === 'launchExit') op = 'launch';
   if (op === 'requestExit' || op === 'observeExit')
     return /^\d+$/.test(response.windowToken) && typeof response.windowToken === 'string' &&
@@ -217,6 +263,8 @@ function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
   if (op === 'lookup') {
     const info = response.detail;
     return typeof info?.controlType === 'string' && typeof info.enabled === 'boolean' &&
+      (info.panelPresent == null || typeof info.panelPresent === 'boolean') &&
+      (info.name == null || (typeof info.name === 'string' && info.name.length <= 180)) &&
       Array.isArray(info.patterns) && info.patterns.length <= 64 &&
       info.patterns.every((p) => typeof p === 'string' && p.length <= 128);
   }
@@ -225,7 +273,21 @@ function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
     return approved && typeof response.matched === 'boolean';
   if (op === 'navigate' && response.selected === true)
     return response.candidates === 2 && typeof response.windowToken === 'string' && /^\d+$/.test(response.windowToken);
-  if (op === 'exploreShortcut') return response.matched === true && approved && Number.isSafeInteger(response.scans) && response.scans >= 2;
+  const allowOwnedWindow = op === 'ownedShortcut';
+  if (op === 'exploreShortcut' || allowOwnedWindow || (op === 'shortcut' && response.shortcutEvidence != null)) {
+    if (response.pending === true) return false;
+    // Keep a legacy agent alive for read-only inspection. Its response is
+    // transport-compatible but cannot confirm a step.
+    if (op === 'exploreShortcut' && response.shortcutEvidence == null)
+      return response.candidates === 1 && !response.selected && response.matched === true &&
+        Number.isSafeInteger(response.scans) && response.scans >= 2 && response.scans <= 150;
+    const owned = (op === 'exploreShortcut' || allowOwnedWindow) &&
+      [selection, shortcutSource].every(source => !source ||
+        (source.count === 1 && source.token !== response.windowToken)) &&
+      response.candidates === 2 && response.selected === true &&
+      response.shortcutEvidence?.foreground === 'sameProcess';
+    return confirmedShortcut(response) && (owned || (!allowOwnedWindow && response.candidates === 1 && !response.selected));
+  }
   if (op === 'shortcut' || op === 'submit') return response.matched === true && approved;
   if (op === 'identity') return typeof response.matched === 'boolean' && approved &&
       (response.identityReason == null || (response.matched
@@ -251,10 +313,21 @@ function validWindowsResponse(op, response, selectedWindow, inspectedWindow) {
     /^\d+$/.test(response.windowToken) &&
     Array.isArray(response.controls) &&
     response.controls.length <= 200 &&
+    (response.verifiesDestinationInput == null || typeof response.verifiesDestinationInput === 'boolean') &&
+    (response.editsComplete == null || typeof response.editsComplete === 'boolean') &&
+    (response.extraEdits == null ||
+      (op === 'inspect' && response.editsComplete === false && Array.isArray(response.extraEdits) &&
+        response.extraEdits.length > 0 && response.extraEdits.length <= 256 &&
+        response.extraEdits.every(c => typeof c?.name === 'string' && c.name.length <= 180 &&
+          typeof c.automationId === 'string' && c.automationId.length <= 180 && typeof c.enabled === 'boolean'))) &&
+    (response.navigationHints == null ||
+      (op === 'inspect' && Array.isArray(response.navigationHints) && response.navigationHints.length <= 64 &&
+        response.navigationHints.every(c => c?.role === 'text' && !c.selector && c.automationId?.length <= 120 &&
+          (!c.enabled || c.controlType === 'NavigationHint')))) &&
     (response.navigation == null ||
       (op === 'inspect' && Array.isArray(response.navigation) && response.navigation.length <= 512 &&
         /^[a-f0-9]{64}$/i.test(response.navigationStamp))) &&
-    [...response.controls, ...(response.navigation || [])].every(
+    [...response.controls, ...(response.navigation || []), ...(response.navigationHints || [])].every(
       (c) =>
         typeof c?.name === 'string' &&
         typeof c.automationId === 'string' &&
@@ -732,6 +805,11 @@ export function windowsSnapshot(response) {
     controlType: c.controlType,
     automationId: c.automationId,
     treeUnique: c.treeUnique === true,
+    ...(c.expanded === true ? { expanded: true } : {}),
+    ...(c.controlType === 'Custom' && c.collapsed === true ? { collapsed: true } : {}),
+    ...(c.controlType === 'MenuItem' && c.menuBarItem === true ? { menuBarItem: true } : {}),
+    uniqueShortcutName: c.uniqueShortcutName,
+    uniqueShortcutId: c.uniqueShortcutId,
     sensitive: c.sensitive || c.isPassword ? true : c.sensitive === false ? false : undefined,
     directTarget: c.directTarget === true,
     fillReceipt: c.fillReceipt,
@@ -750,11 +828,18 @@ export function windowsSnapshot(response) {
     partial: response.partial,
     coverageReasons: response.coverageReasons,
     navigation: response.navigation,
+    navigationHints: response.navigationHints,
+    editsComplete: response.editsComplete,
+    extraEdits: response.extraEdits?.map(({ name, automationId, enabled }) =>
+      ({ name, automationId, enabled, role: 'input', controlType: 'Edit' })),
+    verifiesDestinationInput: response.verifiesDestinationInput === true,
     taskStamp: response.taskStamp,
     navigationStamp: response.navigationStamp,
     navigationExcluded: response.navigationExcluded,
     bindings: response.bindings,
     shortcutStamp: response.shortcutStamp,
+    shortcutMatch: response.shortcutMatch,
+    shortcutFocus: response.shortcutFocus,
     candidates: response.candidates,
     elapsedMs: response.elapsedMs,
   };
@@ -915,7 +1000,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution, exitS
       },
       async selectWindow(choice) {
         if (!Number.isSafeInteger(choice) || choice <= 0) throw Error('Choose an offered window.');
-        const { windowToken } = await agent.call({ op: 'selectWindow', choice });
+        const { windowToken, candidates } = await agent.call({ op: 'selectWindow', choice });
         // No titles, snapshots or control information until both pinned
         // identity checks pass on the same freshly selected handle.
         if (identity) {
@@ -926,6 +1011,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution, exitS
             if (view.windowToken !== windowToken) throw new AuthenticationRequired();
           }
         }
+        return { windowToken, candidates };
       },
     } : {}),
     verifyIdentity: async (refresh = false) => identity
@@ -948,8 +1034,8 @@ async function nativeSession(app, { mobile, profile, discovery, execution, exitS
     },
     screenshot,
     ...(app.kind === 'windows' ? {
-      async lookup(name) {
-        const { detail } = await agent.call({ op: 'lookup', name });
+      async lookup(name, panel) {
+        const { detail } = await agent.call({ op: 'lookup', name, expected: panel });
         return detail;
       },
     } : {}),
@@ -970,11 +1056,12 @@ async function nativeSession(app, { mobile, profile, discovery, execution, exitS
       }
       if (app.kind === 'windows' && verification?.shortcutStamp) {
         const command = windowsAction(raw);
-        if (command?.op !== 'shortcut' || !/^[a-f0-9]{64}$/i.test(verification.shortcutStamp))
+        if (profile || command?.op !== 'shortcut' || command.allowOwnedWindow || !/^[a-f0-9]{64}$/i.test(verification.shortcutStamp))
           throw Error('Invalid shortcut verification.');
-        const result = await agent.call({ ...command, op: 'exploreShortcut',
-          value: verification.shortcutStamp, marker: verification.binding });
-        return { matched: result.matched, scans: result.scans };
+        const result = await agent.exploreShortcut({ ...command,
+          value: verification.shortcutStamp, marker: verification.binding, destinationInput: verification.destinationInput });
+        return { matched: confirmedShortcut(result), candidates: result.candidates, scans: result.scans, scanMs: result.scanMs, windowToken: result.windowToken,
+          shortcutEvidence: shortcutEvidence(result.shortcutEvidence) };
       }
       if (app.kind === 'windows' && verification?.navigationStamp) {
         if (!/^click [^|{}\r\n]+$/.test(raw) || !/^[a-f0-9]{64}$/i.test(verification.navigationStamp))
@@ -987,6 +1074,7 @@ async function nativeSession(app, { mobile, profile, discovery, execution, exitS
         if (!command && raw.includes('@scope:'))
           throw Error('Unsupported scoped Windows target. Scoped paths require click, fill, a supported state action or an exact checkpoint.');
         if (!command) throw Error('Use activate-fill Label = value, shortcut F8 -> Panel or submit Button -> Results.');
+        if (command.allowOwnedWindow && profile) throw Error('Owned shortcut replay requires a guest session.');
         const response = await agent.call(command);
         if (Number.isSafeInteger(response.scans) && Number.isSafeInteger(response.scanMs))
           return { scans: response.scans, scanMs: response.scanMs };
@@ -1172,7 +1260,7 @@ export async function openSession(
   return {
     ...(driver.windows ? { windows: driver.windows, selectWindow: driver.selectWindow } : {}),
     snapshot: (pinned = false) => guarded(() => driver.snapshot(app.kind === 'windows'), !pinned),
-    ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
+    ...(driver.lookup ? { lookup: (name, panel) => guarded(() => driver.lookup(name, panel)) } : {}),
     ...(driver.inspectDecision
       ? {
           inspectDecision: async (step) => {

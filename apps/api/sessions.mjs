@@ -3,13 +3,13 @@ import { outbound, runnerRequest, supportsOutbound } from './outbound.mjs';
 import { loadOutcomes } from './outcomes.mjs';
 import { beginTask, advanceTask, inspectOutcome } from './goal-task.mjs';
 import { interpretScreen } from './screen-advice.mjs';
-import { windowsDecision, sessionMap, exploreGoal, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
+import { windowsDecision, sessionMap, exploreGoal, inspectShortcut, selectRecordingWindow, navigateRoute, screenOf, verifyTransition } from './navigation.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { loadCatalog, validUrl } from '../runner/catalog.mjs';
 import { observeWindowsBackend } from '../runner/step-syntax.mjs';
 import { checkStep, assertion } from '../runner/steps.mjs';
-import { windowsIdentityMessage, windowsDestinationMessage } from '../runner/auth.mjs';
+import { windowsIdentityMessage, windowsDestinationMessage, shortcutEvidence, shortcutMessage } from '../runner/auth.mjs';
 import { requireValid } from './http.mjs';
 
 import { showChallenge, clearChallenge, rememberChallenge, promptText, promptKind } from './mfa.mjs';
@@ -280,6 +280,11 @@ async function remote(app, options, signal) {
       throw Object.assign(Error('Exit verification failed.'), {
         status: response.status, exitAssertionRan: result.exitAssertionRan === true,
       });
+    if (!response.ok && !result.authRequired && (payload.op === 'exploreShortcut' ||
+        (payload.op === 'inspect' && result.shortcutEvidence != null))) {
+      const evidence = shortcutEvidence(result.shortcutEvidence);
+      throw Object.assign(Error(shortcutMessage(evidence)), { shortcutEvidence: evidence, focusRequired: result.focusRequired === true });
+    }
     if (result.authRequired || (options.exitStep && payload.op === 'openExit' && !response.ok)) {
       const error = result.authRequired
         ? authError(options.profile, result.challenge && promptKind(result.challenge), result.identityReason, result.destinationStatus)
@@ -331,7 +336,8 @@ async function remote(app, options, signal) {
   return {
     backend,
     step: (step, verification) => verification?.shortcutStamp
-      ? request({ op: 'exploreShortcut', id, step, shortcutStamp: verification.shortcutStamp, binding: verification.binding })
+      ? request({ op: 'exploreShortcut', id, step, shortcutStamp: verification.shortcutStamp, binding: verification.binding,
+          destinationInput: verification.destinationInput })
       : verification?.taskStamp
       ? request({ op: 'taskStep', id, step, taskStamp: verification.taskStamp, receipt: verification.receipt })
       : verification?.navigationStamp
@@ -340,12 +346,13 @@ async function remote(app, options, signal) {
           if (options.exitStep && result.exited !== true) throw Error('Missing verified exit evidence.');
           return result;
         }),
-    ...(app.kind === 'windows' ? { lookup: (name) => request({ op: 'lookup', id, step: name }) } : {}),
+    ...(app.kind === 'windows' ? { lookup: (name, panel) => request({ op: 'lookup', id, step: name, panel }) } : {}),
     ...(app.kind === 'windows' && options.execution === 'supervised' ? {
       windows: async () => (await request({ op: 'windows', id })).choices,
       selectWindow: async (choice) => {
         const result = await request({ op: 'selectWindow', id, choice });
         requireValid(result.selected === true, 'Window selection was not verified.');
+        return { windowToken: result.windowToken, candidates: result.candidates };
       },
     } : {}),
     snapshot: (pinned = false) => request({ op: pinned ? 'inspect' : 'snapshot', id }),
@@ -441,7 +448,7 @@ export async function session(
       ...(app.kind === 'windows'
         ? { inspectDecision: (step) => guarded(() => windowsDecision(driver, step, !!profile)) }
         : {}),
-      ...(driver.lookup ? { lookup: (name) => guarded(() => driver.lookup(name)) } : {}),
+      ...(driver.lookup ? { lookup: (name, panel) => guarded(() => driver.lookup(name, panel)) } : {}),
       ...(driver.windows ? {
         windows: () => guarded(() => driver.windows()),
         selectWindow: (choice) => guarded(() => driver.selectWindow(choice)),
@@ -685,12 +692,12 @@ export async function record(action, input, actor) {
         'Update the Windows runner for window selection.');
       recording.windowChoices = choices.map(({ number, active }) => ({ number, active }));
       return { id, steps, paused: true, controls: [], image: null, choices: recording.windowChoices,
+        readOnly: !!recording.pendingOutcome,
         text: 'Focus the intended application window on the test desktop, then choose its number. No action will be repeated.' };
     }
     if (action === 'selectWindow') {
-      requireValid(recording.windowChoices?.some(c => c.number === input.choice), 'Refresh the window list and choose a number.');
-      recording.windowChoices = null;
-      await driver.selectWindow(input.choice);
+      const paused = await selectRecordingWindow(recording, input.choice);
+      if (paused) return paused;
     }
     if (recording.paused && action !== 'stop' && action !== 'selectWindow' && !(action === 'step' && input.step === 'snapshot'))
       throw Error('Focus the approved window and use Refresh controls before another action.');
@@ -773,10 +780,16 @@ export async function record(action, input, actor) {
           more = ['running', 'approval', 'clarification'].includes(taskResult.status);
           if (!more) recording.task = null;
         } else if (recording.route) {
-          ({ guidance, more, clarification } = await exploreGoal({
+          const exploration = await exploreGoal({
             ...options, target, history: recording.route.history, route: recording.route, reply: input.reply,
+            approvedNavigation: learning.approvedNavigation,
             notices: research.notices,
-          }));
+          });
+          ({ guidance, more, clarification } = exploration);
+          if (exploration.pendingShortcut) {
+            recording.pendingOutcome = { shortcut: exploration.pendingShortcut, guidance };
+            recording.map = null;
+          }
           if (!more && !clarification) recording.route = null;
         } else guidance = await navigateRoute(options);
       } catch (e) {
@@ -806,15 +819,20 @@ export async function record(action, input, actor) {
       recording.preview = recording.map = null;
       recording.text = '';
       let text = 'Activation outcome unknown. Choose window for a read-only check. Do not repeat the action.';
+      const pending = recording.pendingOutcome;
+      if (pending.shortcut) text = pending.guidance + ' Choose a window for read-only inspection or stop.';
       if (action === 'selectWindow') {
         try {
-          text = inspectOutcome(await driver.snapshot(true), recording.pendingOutcome);
+          const snapshot = await driver.snapshot(true);
+          text = pending.shortcut
+            ? pending.guidance + ' ' + inspectShortcut(snapshot, pending.shortcut, pending.selection)
+            : inspectOutcome(snapshot, pending);
         } catch (error) {
           if (error.authRequired) throw error;
           text = 'Window changed. Choose window again for a read-only check.';
         }
       }
-      return { id, steps, paused: true, controls: [], image: null, text, taskResult, guidance, more: false };
+      return { id, steps, paused: true, readOnly: true, controls: [], image: null, text, taskResult, guidance, more: false };
     }
     if (action === 'step' && input.step !== 'snapshot') {
       const step = input.step;
@@ -844,7 +862,7 @@ export async function record(action, input, actor) {
       if (windows && recording.map && action === 'step' && input.step !== 'snapshot') {
         await verifyTransition(driver, snapshot);
       }
-      recording.map?.observe(
+      if (!recording.route?.pending?.length) recording.map?.observe(
         snapshot,
         action === 'step' && input.step !== 'snapshot' ? input.step : undefined,
       );
@@ -899,7 +917,10 @@ export async function record(action, input, actor) {
       recording.text = '';
       return {
         id: recording.id, steps: recording.steps, controls: [], image: null, paused: true, learning: false,
-        text: 'Focus the launched window, then use Refresh controls or Choose window. No click will be repeated. ' +
+        readOnly: !!recording.pendingOutcome,
+        text: (action === 'step' && input.step?.startsWith('shortcut ')
+          ? 'Choose a window to inspect the result. The shortcut will not be repeated. '
+          : 'Focus the launched window, then use Refresh controls or Choose window. No click will be repeated. ') +
           'Last completed step ' + recording.steps.length + '. This recording will not publish a map. ' + error.message,
       };
     }

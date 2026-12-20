@@ -1,4 +1,5 @@
-import { credentialCode, sensitiveIdentifier, sensitiveLabel } from '../runner/step-syntax.mjs';
+import { confirmedShortcut, shortcutEvidence, shortcutMessage } from '../runner/auth.mjs';
+import { credentialCode, sensitiveIdentifier, sensitiveLabel, splitScenario, windowsAction } from '../runner/step-syntax.mjs';
 import { question, resolveQuestion } from './clarification.mjs';
 import { createHash } from 'node:crypto';
 import { requireValid } from './http.mjs';
@@ -33,7 +34,9 @@ function blockedWindow({ sensitiveRoot, windowPath }) {
 function normalizedControls(controls, windows = false) {
   return controls.map((c) => {
     // Classify before dropping private labels. Never persist field names for review.
-    const sensitive = windows && sensitiveControl(c);
+    // An unsupported name must never turn a named action into an anonymous icon.
+    const sensitive = windows && (sensitiveControl(c) ||
+      (c.role === 'button' && c.name != null && !safe(c.name)));
     const action = c.role === 'button' && !sensitive;
     const id = safe(c.automationId) ? c.automationId : '';
     const name = action && safe(c.name) ? c.name : '';
@@ -393,13 +396,21 @@ export async function windowsDecision(driver, step, protectedSession = false) {
   };
 }
 
-export async function verifyTransition(driver, snapshot) {
+async function confirmationSnapshot(driver) {
   await new Promise((resolve) => setTimeout(resolve, 200));
-  const after = await driver.snapshot(true);
-  requireValid(
-    snapshot.windowToken === after.windowToken && screenOf(snapshot).digest === screenOf(after).digest,
-    'Unstable result. No transition learned.',
-  );
+  return driver.snapshot(true);
+}
+
+function stableTransition(snapshot, after, checkInputs = false) {
+  // The map digest deliberately omits edit labels and off-inventory controls.
+  const inputs = view => [view.editsComplete, withExtraEdits(view).filter(c => c.role === 'input')];
+  return snapshot.windowToken === after.windowToken && screenOf(snapshot).digest === screenOf(after).digest &&
+    (!checkInputs || digest(inputs(snapshot)) === digest(inputs(after)));
+}
+
+export async function verifyTransition(driver, snapshot, checkInputs = false) {
+  const after = await confirmationSnapshot(driver);
+  requireValid(stableTransition(snapshot, after, checkInputs), 'Unstable result. No transition learned.');
   return after;
 }
 
@@ -473,17 +484,24 @@ const mutation =
   /logout|log out|sign[-_ ]?out|sign[-_ ]?in|login|reset|publish|create|update|edit|write|upload|download|export|import|print|run\b|execute|order now|checkout|buy|cancel|accept|reject|enable|disable|install|invite|share|sync|revoke|erase|clear|add\b|activate|\b(new|ok|yes|no|start|finish|continue|next|connect|disconnect|copy|move|cut|paste|undo|redo|restart|stop)\b/i;
 const navigationLabel =
   /\b(menu|more|tools|file|view|help|home|back|return|settings|options|preferences|reports?|history|details|orders|accounts?|inventory|customers?|products?|search|browse|dashboard|navigation|tabs?|shortcuts?|administration|manage|profile|window|about|support|library|list|overview|advanced|billing|records?|activity|analytics|scheduling|schedule overview|calendar|dispatch board|queue|resources|catalog|directory|operations|workflows)\b/i;
-function navigable(c) {
-  const label = c.name + ' ' + c.automationId;
+// A compound noun ending in "stop" can qualify a lookup. Keep the
+// command veto for leading verbs and for every unrelated destination.
+function unsafeNavigation(label, goal) {
+  if (risk.test(label)) return true;
+  if (!mutation.test(label)) return false;
+  if (!goal || !requiresSearchInput(goal) || !related(goal, label)) return true;
+  return mutation.test(label.replace(/\b([\p{L}\p{N}]+)\s+stop(?=\s+(?:search|look\s*up|query|panel)\b)/giu,
+    (phrase, prefix) => subject(prefix).length ? prefix : phrase));
+}
+
+function navigable(c, windows) {
   return (
-    c.name &&
+    (c.name || c.reviewLabel) &&
     c.name.trim() === c.name &&
     !c.name.startsWith('@id:') &&
-    !risk.test(label) &&
-    !mutation.test(label) &&
     (/^(MenuShortcut|MenuItem|TabItem|TreeItem|Hyperlink|link|tab|menu)$/i.test(c.controlType) ||
       c.controlType === 'ReviewedIcon' ||
-      (/^(button|CustomInvoke)$/i.test(c.controlType) && navigationLabel.test(c.name)))
+      (/^(button|CustomInvoke)$/i.test(c.controlType) && (navigationLabel.test(c.name) || (windows && searchLabel.test(c.name)))))
   );
 }
 
@@ -494,6 +512,15 @@ const coverageLabels = {
   foreignTree: 'foreign process subtree skipped',
   navigationLimit: 'navigation index limited to 512 controls',
 };
+
+function navigationLabels(c) {
+  const { helpText, description, shortcutHint } = c;
+  const labels = [helpText, description, shortcutHint].filter(Boolean);
+  if (labels.some((s) => !safe(s) || s.length > 120 || sensitiveNavigationText(s) ||
+      risk.test(s) || mutation.test(s)) || (shortcutHint && !/^F(?:[1-9]|1[0-2])$/.test(shortcutHint)))
+    return null;
+  return labels;
+}
 
 function navigationIndex(snapshot) {
   const reasons = snapshot.coverageReasons;
@@ -506,13 +533,45 @@ function navigationIndex(snapshot) {
     (snapshot.partial && !reasons.includes('opaqueRegion')) ||
     (snapshot.truncated && !reasons.includes('inventoryLimit')) ||
     !Array.isArray(snapshot.navigation) ||
-    (!reasons.length &&
-      !snapshot.navigation.some((c) => ['BlankFormLauncher', 'MenuShortcut'].includes(c?.controlType))) ||
+    (!reasons.length && !snapshot.navigationHints?.length &&
+      !snapshot.navigation.some((c) => c?.sensitive || c?.helpText || c?.description || c?.shortcutHint ||
+        ['BlankFormLauncher', 'MenuShortcut'].includes(c?.controlType))) ||
     snapshot.navigation.length > 512 ||
     !/^[a-f0-9]{64}$/i.test(snapshot.navigationStamp)
   )
     return;
   const controls = normalizedControls(snapshot.navigation, true);
+  controls.forEach((c, i) => {
+    if (!c.selector || c.sensitive || c.role !== 'button') return;
+    const labels = navigationLabels(snapshot.navigation[i]);
+    if (!labels) {
+      c.sensitive = true;
+      return;
+    }
+    if (!labels.length) return;
+    if (c.controlType === 'MenuShortcut') {
+      // The native menu caption comes from a child. Parent evidence must
+      // corroborate it before the synthetic selector can send a key.
+      const [key, ...rest] = c.name.toLowerCase().split(' ');
+      const label = rest.join(' ');
+      const allowed = [key, label, key + ' ' + label, label + ' (' + key + ')'];
+      if (labels.some(value => !allowed.includes(value.toLowerCase()))) c.sensitive = true;
+      return;
+    }
+    const name = [...new Set([c.name, ...labels].filter(Boolean))].join(' · ');
+    // Never fall back to the unqualified name when evidence cannot be displayed.
+    if (!safe(name)) {
+      c.sensitive = true;
+      return;
+    }
+    if (c.controlType === 'CustomInvoke' && c.selector !== '@id:' + c.automationId) return;
+    if (c.controlType === 'BlankFormLauncher') return;
+    if (navigable(c, true) || navigationLabel.test(name) || searchLabel.test(name)) {
+      // Preserve the exact UIA selector and require review of all provider labels.
+      c.reviewLabel = name;
+      c.controlType = 'ReviewedIcon';
+    }
+  });
   redactControls(controls);
   for (const c of controls) {
     // A named navigation ID may identify an icon. Do not convert arbitrary IDs into model clicks.
@@ -528,13 +587,143 @@ function navigationIndex(snapshot) {
       }
     }
   }
-  return { controls };
+  const hints = [];
+  if (Array.isArray(snapshot.navigationHints)) {
+    for (const item of snapshot.navigationHints.slice(0, 64)) {
+      if (!item || sensitiveControl(item) || sensitiveLabel(item.automationId) || item.selector) continue;
+      const labels = navigationLabels(item);
+      if (!labels || !safe(item.name) || sensitiveNavigationText(item.name)) continue;
+      const label = [item.name, ...labels].filter(Boolean).join(' · ');
+      if (safe(label) && !risk.test(label) && !mutation.test(label) &&
+          (searchLabel.test(label) || navigationLabel.test(label))) hints.push(label);
+    }
+  }
+  return { controls, hints };
 }
 
-// Operator-configured navigation bindings only. No model-provided key, destination or command.
-function approvedKeys(target, snapshot, history, entries) {
+const searchLabel = /\b(search|look\s*up|find|browse|query)\b/i;
+function searchInputLabel(label) {
+  return /\b(search|look\s*up|find|query)\b/i.test(words(label).join(' '));
+}
+function requiresSearchInput(goal) {
+  return /\b(search|look\s*up|query)\b/i.test(goal) ||
+    (/\b(find|browse)\b/i.test(goal) && /\b(input|field|typing|entering|query|textbox)\b/i.test(goal));
+}
+
+function words(text) {
+  return text.replace(/^@id:/, '').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z])([A-Z])/g, '$1 $2').match(/[\p{L}]+|\p{N}+/gu) || [];
+}
+// Compare the full subject in each piece of evidence independently. UI
+// vocabulary adds no subject, but an extra qualifier can change the workflow.
+function subject(text) {
+  // Ignore function-key annotations and generic toolbar slot IDs only.
+  if (/^(?:tool|icon|btn)\d+$/i.test(text)) return [];
+  return words((text || '').replace(/\bF(?:[1-9]|1[0-2])\b/gi, '')).filter(word =>
+    /^[A-Z]{2}$/.test(word) ||
+    !/^(to|of|on|me|look|up|the|and|for|show|view|search|lookup|find|browse|panel|input|field|screen|enter|form|dialog|window|menu|navigation|button|query|please|navigate|launch|page|edit|box|textbox|txt|btn|icon|tool|toolbar|cmd|command|shortcut|nav|press|click)$/i.test(word)).map(word => word.toLowerCase());
+}
+
+function purpose(goal, label) {
+  // Strip only a trailing instruction. These words can also name the workflow.
+  const requested = subject(goal.replace(/^\s*(?:please\s+)?open\s+/i, '').replace(/^\s*(?:a|an)\s+/, '').replace(
+    /\s+(?:and\s+)?(?:stop(?:\s+here)?\s*)?(?:before|without)\s+(?:any\s+)?(?:typing|input|entering|filling|submitting)(?:\s+(?:any|a|the|data|text|value|anything|query|field|input))*[.!]?\s*$/i, '')
+    .replace(/\s+and\s+stop[.!]?\s*$/i, ''));
+  const available = subject(label);
+  if (!available.length) return 'unknown';
+  return requested.length === available.length && requested.every((word, i) => word === available[i])
+    ? 'match' : 'conflict';
+}
+
+function related(goal, ...labels) {
+  const evidence = labels.map(label => purpose(goal, label));
+  return evidence.includes('match') && !evidence.includes('conflict');
+}
+
+function configuredDestination(goal, label, expected) {
+  // A generic panel caption supplies no workflow evidence. Keep qualifiers
+  // in named destinations and automation IDs, including Entry and Open.
+  return /^entry (?:panel|form|dialog|window)$/i.test(expected)
+    ? related(goal, label) : related(goal, label, expected);
+}
+
+function withExtraEdits(snapshot) {
+  return snapshot.extraEdits ? [...snapshot.controls, ...snapshot.extraEdits] : snapshot.controls;
+}
+
+function destinationInput(snapshot, goal, ...priorScreens) {
+  // Older agents cannot rule out an existing edit beyond the inventory limit.
+  if (priorScreens.some(before => !before.extraEdits && (before.editsComplete === false ||
+      ((before.truncated || before.controls.length > 200) && before.editsComplete !== true)))) return false;
+  const previous = priorScreens.flatMap(withExtraEdits);
+  return !blockedWindow(snapshot) && withExtraEdits(snapshot).some((c) =>
+    c.role === 'input' && (!c.controlType || c.controlType === 'Edit') && c.enabled === true &&
+    !previous.some((old) => c.automationId ? old.automationId === c.automationId :
+      old.role === 'input' && old.name === c.name) &&
+    !sensitiveControl(c) && related(goal, c.name, c.automationId) &&
+    [c.name, c.automationId].some(label => label && searchInputLabel(label)));
+}
+
+function shortcutConflict(goal, item) {
+  return [item.name, item.description, item.helpText, item.automationId]
+    .some(label => purpose(goal, label) === 'conflict');
+}
+
+// A tooltip cannot establish a binding. A conflicting label can veto one.
+function contradictsShortcut(view, key, goal, rejected) {
+  if ((view.navigation != null && (!Array.isArray(view.navigation) || view.navigation.length > 512)) ||
+      (view.navigationHints != null && (!Array.isArray(view.navigationHints) || view.navigationHints.length > 64)))
+    return true;
+  const buttons = goal ? view.controls.filter(c => c.role === 'button') : [];
+  for (const item of [...buttons, ...(view.navigation || []), ...(view.navigationHints || [])]) {
+    if ([item?.description, item?.helpText, item?.shortcutHint].some(label => label?.length > 120) ||
+        (item?.controlType === 'NavigationHint' && item.name?.length > 120)) return true;
+    // Custom toolbars can expose an accelerator only through automation ID.
+    // This can veto an imported binding, though it cannot establish one.
+    const text = [item?.name, item?.description, item?.helpText, item?.shortcutHint, item?.automationId].join(' ');
+    if (!text.toUpperCase().split(/\W+/).includes(key) &&
+        !(item?.selector && item.selector === view.bindings[key])) continue;
+    if (item.enabled === false || rejected.includes(item.selector) || sensitiveControl(item) || sensitiveLabel(item.automationId) ||
+        sensitiveNavigationText(text) || risk.test(text) || mutation.test(text)) return true;
+    if (goal && shortcutConflict(goal, item)) return true;
+  }
+  return false;
+}
+
+// Only a reviewed scenario's initial transition is independent of prior
+// actions. Use the next edit selector as a check, never carry its value.
+function reviewedKeys(plan, goal) {
+  if (!/^[a-f0-9]{64}$/.test(plan?.version) || typeof plan.script !== 'string' ||
+      plan.script.length > 100000 || !requiresSearchInput(goal)) return [];
+  const keys = new Map();
+  for (const [line, scenario] of plan.script.split('\n').entries()) {
+    const { steps, profile, edge } = splitScenario(scenario.trim());
+    for (const [i, step] of steps.entries()) {
+      const action = windowsAction(step);
+      if (action?.op !== 'shortcut') continue;
+      const { name: key, expected } = action;
+      const input = /^(?:activate-)?fill (@id:[\w.-]{1,80}) = .+/.exec(steps[i + 1])?.[1];
+      const previous = keys.get(key);
+      if (profile || edge || i || !input || !/^@id:[\w.-]{1,80}$/.test(expected) || expected === input ||
+          risk.test(expected) || mutation.test(expected) ||
+          sensitiveIdentifier.test(expected + ' ' + input) || unsafeNavigation(words(expected).join(' '), goal) ||
+          unsafeNavigation(words(input).join(' '), goal) ||
+          !searchInputLabel(input) || !related(goal, expected) || !related(goal, input) || previous === null ||
+          (previous && (previous.expected !== expected || previous.input !== input))) {
+        keys.set(key, null);
+      } else if (!previous) {
+        keys.set(key, { key, expected, input, goal, revision: digest(plan), label: 'Reviewed knowledge ' + plan.version.slice(0, 8) +
+          ' line ' + (line + 1) + ' · verify input ' + input });
+      }
+    }
+  }
+  return [...keys.values()].filter(Boolean);
+}
+
+function approvedKeys(target, snapshot, history, entries, reviewed = []) {
   if (
     !target ||
+    inlineMenu(snapshot) ||
     !snapshot.windowToken ||
     !snapshot.windowIdentity ||
     !/^[a-f0-9]{64}$/i.test(snapshot.shortcutStamp) ||
@@ -546,18 +735,32 @@ function approvedKeys(target, snapshot, history, entries) {
     return [];
   if (!entries) {
     try {
-      entries = JSON.parse(process.env.PACK_WINDOWS_SHORTCUTS || '{}')[target];
+      entries = JSON.parse(process.env.PACK_WINDOWS_SHORTCUTS || '{}')[target] ?? [];
     } catch {
       return [];
     }
   }
   if (!Array.isArray(entries) || entries.length > 12) return [];
-  return entries.flatMap((entry) => {
-    const { key, label, expected, binding = '' } = entry || {};
+  const fallback = reviewed.filter(({ key }) => !entries.some((entry) => entry?.key === key));
+  return [...entries, ...fallback].flatMap((entry) => {
+    const { key, label, expected } = entry || {};
+    const bound = Object.hasOwn(snapshot.bindings, key);
+    const imported = fallback.includes(entry);
+    const binding = imported && bound ? snapshot.bindings[key] : entry?.binding ?? '';
+    if (imported && bound) {
+      if (!binding || typeof binding !== 'string' || sensitiveNavigationText(binding)) return [];
+      const controls = snapshot.navigation?.some(c => c.selector === binding)
+        ? snapshot.navigation : snapshot.controls;
+      const control = byKey({ controls }, binding);
+      if (!control || control.enabled !== true || sensitiveControl(control) || control.role !== 'button' ||
+          !navigationLabels(control) || (control.shortcutHint && control.shortcutHint !== key)) return [];
+      const title = [control.name, control.helpText, control.description].join(' ');
+      if (risk.test(title) || mutation.test(title) || shortcutConflict(entry.goal, control)) return [];
+    }
     if (
       typeof key !== 'string' ||
       !/^F(?:[1-9]|1[0-2])$/.test(key) ||
-      entries.filter((other) => other?.key === key).length !== 1 ||
+      (!fallback.includes(entry) && entries.filter((other) => other?.key === key).length !== 1) ||
       ![label, expected, binding].every((s) => safe(s) && s === s.trim() && !s.includes(' -> ')) ||
       !label ||
       !expected ||
@@ -567,14 +770,25 @@ function approvedKeys(target, snapshot, history, entries) {
       history.some((h) => h.key === key)
     )
       return [];
-    const bound = Object.hasOwn(snapshot.bindings, key);
     if (bound ? !binding || snapshot.bindings[key] !== binding : binding !== '') return [];
-    if (snapshot.controls.some((c) => c.name === expected || '@id:' + c.automationId === expected)) return [];
-    return [{ key, expected, binding, name: label, selector: 'shortcut ' + key + ' -> ' + expected }];
+    if (withExtraEdits(snapshot).some((c) => c.name === expected || '@id:' + c.automationId === expected)) return [];
+    return [{ key, expected, binding, name: label, selector: 'shortcut ' + key + ' -> ' + expected,
+      ...(fallback.includes(entry) ? { input: entry.input, revision: entry.revision } : {}) }];
   });
 }
 
-function filters(source, prior, notices, snapshot, limit, goal, indexed) {
+// A caption authorizes only its own reviewed menu group. Another control
+// advertising the same accelerator makes the destination ambiguous.
+function competingKey(view, menu) {
+  const key = menu.name.split(' ')[0];
+  if (Object.hasOwn(view.bindings || {}, key)) return true;
+  return [...(view.navigation || []), ...(view.navigationHints || []), ...view.controls].some(other =>
+    other && !(other.selector && other.selector === menu.selector) &&
+    [other.name, other.automationId, other.description, other.helpText, other.shortcutHint].some(label =>
+      typeof label === 'string' && label.toUpperCase().split(/[^A-Z0-9]+/).includes(key)));
+}
+
+function filters(source, prior, history, notices, snapshot, limit, goal, indexed, windows) {
   const candidates = !limit && source ? available(source) : [];
   const rejected = {};
   const choices = [];
@@ -593,6 +807,11 @@ function filters(source, prior, notices, snapshot, limit, goal, indexed) {
         !/^F(?:[1-9]|1[0-2]) /.test(c.name))
     )
       return 'shortcutIdentity';
+    if (c.controlType === 'MenuShortcut') {
+      const key = c.name.split(' ')[0];
+      if (history.some(h => h.key === key)) return 'alreadyTried';
+      if (competingKey(snapshot, c)) return 'shortcutIdentity';
+    }
     if (c.controlType === 'BlankFormLauncher') {
       const requested =
         indexed &&
@@ -609,15 +828,18 @@ function filters(source, prior, notices, snapshot, limit, goal, indexed) {
         : 'unsafe';
     }
     const label = c.name + ' ' + c.automationId;
-    if (risk.test(label) || mutation.test(label)) return 'unsafe';
-    if (!navigable(c)) return 'navigationLabel';
+    if (unsafeNavigation(label, goal)) return 'unsafe';
+    if (!navigable(c, windows)) return 'navigationLabel';
     if (prior.some((h) => h.selector === c.selector)) return 'alreadyTried';
   }
   for (const c of source?.controls || []) {
     if (c.role !== 'button') continue;
     const reason = rejectReason(c);
     if (reason) rejected[reason] = (rejected[reason] || 0) + 1;
-    else choices.push(c);
+    else if (c.reviewLabel) {
+      const { reviewLabel, ...choice } = c;
+      choices.push({ ...choice, name: reviewLabel });
+    } else choices.push(c);
   }
   if (notices) {
     const counts = (obj, keys) =>
@@ -648,6 +870,63 @@ function filters(source, prior, notices, snapshot, limit, goal, indexed) {
   return choices;
 }
 
+// An older helper can report stable native focus despite an inline UIA popup.
+function inlineMenu(snapshot) {
+  return snapshot.controls.some(control => control.controlType === 'Menu' ||
+    (control.controlType === 'MenuItem' && control.menuBarItem !== true) ||
+    control.expanded === true ||
+    ((control.controlType === 'Custom' ? control.collapsed !== true :
+      ['Pane', 'Group', 'ToolBar', 'List', 'Tree'].includes(control.controlType)) &&
+      control.automationId?.trim().endsWith('Menu')));
+}
+
+function shortcutMarker(snapshot, expected) {
+  if (inlineMenu(snapshot)) return false;
+  if (!snapshot.windowToken || snapshot.coverageReasons?.some(r => ['depthLimit', 'foreignTree', 'skippedWindow'].includes(r)))
+    return false;
+  const matches = snapshot.controls.filter(c => expected.startsWith('@id:')
+    ? c.automationId === expected.slice(4) : c.name === expected);
+  // The agent checks the requested selector against the full visible tree.
+  // A missing match on a current inspection overrides the bounded inventory.
+  if (!['stable', 'changed'].includes(snapshot.shortcutFocus) || snapshot.shortcutMatch !== expected) return false;
+  if (!matches.length) return snapshot.truncated === true;
+  if (matches.length !== 1) return false;
+  const [marker] = matches;
+  // Native counts include the visible controls omitted from the inventory.
+  const unique = expected.startsWith('@id:') ? marker.uniqueShortcutId : marker.uniqueShortcutName;
+  if (unique !== true && (unique !== undefined || snapshot.truncated || snapshot.partial ||
+      snapshot.coverageReasons?.includes('inventoryLimit'))) return false;
+  return marker.role !== 'input' && !['Edit', 'MenuBar', 'Menu', 'MenuItem'].includes(marker.controlType);
+}
+
+export async function selectRecordingWindow(recording, choice) {
+  requireValid(recording.windowChoices?.some(c => c.number === choice), 'Refresh the window list and choose a number.');
+  const count = recording.windowChoices.length;
+  recording.windowChoices = null;
+  const pending = recording.pendingOutcome;
+  if (pending?.shortcut) pending.selection = null;
+  try {
+    const selected = await recording.driver.selectWindow(choice);
+    if (pending?.shortcut && selected?.candidates === count) pending.selection = selected;
+  } catch (error) {
+    if (!recording.pendingOutcome || !error.focusRequired || error.authRequired) throw error;
+    return { id: recording.id, steps: recording.steps, paused: true, readOnly: true, learning: false,
+      controls: [], image: null, more: false,
+      text: 'Window changed. Choose window again for a read-only check. No action will be repeated.' };
+  }
+}
+
+export function inspectShortcut(snapshot, expected, selection) {
+  // Changed focus is useful only after an explicit, verified window selection.
+  const pinned = selection === undefined ? snapshot.shortcutFocus === 'stable' :
+    selection && typeof selection.windowToken === 'string' && /^\d+$/.test(selection.windowToken) &&
+    Number.isInteger(selection.candidates) && selection.candidates >= 1 && selection.candidates <= 12 &&
+    snapshot.windowToken === selection.windowToken && snapshot.candidates === selection.candidates;
+  const status = pinned && shortcutMarker(snapshot, expected) ? 'Expected control visible in the selected window.'
+    : snapshot.truncated || snapshot.partial ? 'Incomplete window evidence.' : 'Expected control unconfirmed.';
+  return status + ' Read-only inspection. No step recorded. Do not repeat the shortcut.';
+}
+
 export async function exploreGoal({
   driver,
   kind,
@@ -660,6 +939,7 @@ export async function exploreGoal({
   reply,
   target,
   shortcuts,
+  approvedNavigation,
   notices,
 }) {
   requireValid(
@@ -669,15 +949,41 @@ export async function exploreGoal({
   const pinned = kind === 'windows';
   const snapshot = await driver.snapshot(pinned);
   const screen = screenOf(snapshot, kind);
-  observe(snapshot);
-  const prior = history.filter((h) => h.from === screen.digest);
+  const search = pinned && route && requiresSearchInput(goal);
+  const pending = search ? (route.pending ??= []) : [];
+  const last = pending.at(-1)?.after;
+  if (last && (last.windowToken !== snapshot.windowToken || screenOf(last).digest !== screen.digest ||
+      last.text !== snapshot.text || last.navigationStamp !== snapshot.navigationStamp))
+    return { more: false, guidance: 'Screen changed between actions. Pending clicks discarded. Inspect the screen.' };
+  if (!last) observe(snapshot);
+  const path = history.concat(pending.map(hop => hop.action));
+  const prior = path.filter((h) => h.from === screen.digest);
   const complete = !screen.partial && !screen.truncated && screen.provider !== 'legacy';
-  const limit = history.length >= 5 || steps.length >= 23;
+  const limit = path.length >= 5 || steps.length + pending.length >= 23;
   const index = pinned ? navigationIndex(snapshot) : undefined;
   const source = index || (complete ? screen : undefined);
-  const choices = filters(source, prior, pinned && notices, snapshot, limit, goal, !!index);
-  const keys = pinned && source && !limit && route ? approvedKeys(target, snapshot, history, shortcuts) : [];
-  const offered = [...choices, ...keys];
+  const rejected = pinned && route?.rejected?.from === screen.digest ? route.rejected.selectors : [];
+  const candidates = filters(source, prior, path, pinned && notices, snapshot, limit, goal, !!index, pinned);
+  const choices = candidates.filter((c) => !rejected.includes(c.selector));
+  const loadKeys = async (view) => {
+    if (!pinned || !source || limit || !route) return [];
+    // Keep rejected controls in the equivalence check even without a UIA
+    // binding. Removing the click must not unlock the same action by key.
+    const matches = search ? candidates.filter(c =>
+      related(goal, c.automationId, ...c.name.split(' · '))) : [];
+    if (matches.some(c => rejected.includes(c.selector))) return [];
+    const fallback = search && !path.length && approvedNavigation && driver.lookup && view.shortcutStamp &&
+      view.verifiesDestinationInput === true && view.bindings && matches.every(c => Object.values(view.bindings).includes(c.selector))
+      ? reviewedKeys(await approvedNavigation(target), goal)
+          .filter(({ key, input }) => matches.every(c => view.bindings[key] === c.selector) &&
+            !withExtraEdits(view).some(c => '@id:' + c.automationId === input)) : [];
+    return approvedKeys(target, view, path, shortcuts, fallback)
+      .filter((c) => !rejected.includes(c.selector) && !rejected.includes(c.binding) &&
+        !contradictsShortcut(view, c.key, search ? goal : undefined, rejected) &&
+        (!search || c.input || configuredDestination(goal, c.name, c.expected)));
+  };
+  let keys = await loadKeys(snapshot);
+  let offered = [...choices, ...keys];
   const reasons = Array.isArray(snapshot.coverageReasons)
     ? snapshot.coverageReasons.filter((r) => Object.hasOwn(coverageLabels, r)).map((r) => coverageLabels[r])
     : [];
@@ -686,7 +992,7 @@ export async function exploreGoal({
     : reasons.join(', ') ||
       (screen.truncated ? 'truncated inventory' : 'partial or unverified accessibility');
   // The browser receives an opaque question ID, never an executable step or a screen fingerprint.
-  const stamp = digest([
+  const stamp = () => digest([
     snapshot.windowToken,
     screen.digest,
     snapshot.text,
@@ -699,10 +1005,22 @@ export async function exploreGoal({
   const ask = (guidance, offer = true) => ({
     guidance,
     more: false,
-    ...(route && !limit ? { clarification: question(route, stamp, offer ? offered : []) } : {}),
+    ...(route && !limit ? { clarification: question(route, stamp(), offer ? offered : []) } : {}),
   });
-  const { changed, selected, hint } = resolveQuestion(route, stamp, offered, reply);
+  const proposed = route?.question?.proposed;
+  const { changed, selected, hint } = resolveQuestion(route, stamp(), offered, reply);
   if (changed) return ask('Screen changed. Review the new choices before continuing.');
+  // Only a choice confirms a proposal. Free-form guidance asks for another option.
+  if (pinned && proposed && hint) {
+    const index = choices.findIndex((c) => c.selector === proposed);
+    if (index >= 0) {
+      rejected.push(proposed);
+      route.rejected = { from: screen.digest, selectors: rejected };
+      choices.splice(index, 1);
+      keys = await loadKeys(snapshot);
+      offered = [...choices, ...keys];
+    }
+  }
   let advice;
   if (selected) advice = { selector: selected.selector, answer: 'Operator choice' };
   else {
@@ -714,10 +1032,11 @@ export async function exploreGoal({
         question: goal,
         route: {
           surface: kind,
-          path: history.map(({ name }) => name),
+          path: path.map(({ name }) => name),
           triedHere: prior.map(({ name }) => name),
           reviewOnly: !choices.length,
           shortcuts: keys.map(({ key, name }) => [key, name]),
+          ...(index?.hints.length ? { toolbarHints: index.hints } : {}),
           coverage,
           hint,
         },
@@ -734,6 +1053,7 @@ export async function exploreGoal({
   const live = await driver.snapshot(pinned);
   const updated = screenOf(live, kind);
   if (
+    (!index && pinned && navigationIndex(live)) ||
     (index &&
       (snapshot.navigationStamp !== live.navigationStamp ||
         JSON.stringify(index) !== JSON.stringify(navigationIndex(live)))) ||
@@ -743,30 +1063,108 @@ export async function exploreGoal({
     JSON.stringify(updated.controls) !== JSON.stringify(screen.controls)
   )
     return ask('Screen changed. Review before continuing.', false);
+  // Closing a menu can restore an edit that predates the entire route.
+  const arrivedAtSearch = (stable) => destinationInput(stable, goal, live, ...pending.map(hop => hop.before));
+  function recordPending() {
+    for (const { step, after, action } of pending) {
+      if (step) steps.push(step);
+      observe(after, step);
+      history.push(action);
+    }
+    pending.length = 0;
+  }
   if (selected?.key) {
     if (reply.confirmKey !== selected.key) return ask('Confirm the visible shortcut and its destination.');
-    const fresh = approvedKeys(target, live, history, shortcuts);
+    const fresh = await loadKeys(live);
     if (snapshot.shortcutStamp !== live.shortcutStamp || digest(keys) !== digest(fresh))
       return stop('Shortcut focus or binding changed. Nothing sent.');
-    const result = await driver.step(selected.selector, {
-      shortcutStamp: live.shortcutStamp,
-      binding: selected.binding,
+    const pause = (reason, evidence) => ({
+      pendingShortcut: selected.expected, more: false,
+      guidance: reason + ' ' + shortcutMessage(evidence) + ' No step recorded. Do not repeat the shortcut.',
     });
-    if (result?.matched !== true || !Number.isSafeInteger(result.scans) || result.scans < 2)
-      return stop('Shortcut result uncertain. Inspect the application. No retry.');
-    const after = await driver.snapshot();
-    await verifyTransition(driver, after);
-    if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)
-      return stop('Shortcut left the screen unchanged. No retry.');
-    steps.push(selected.selector);
-    observe(after, selected.selector);
+    let result, after;
+    try {
+      result = await driver.step(selected.selector, {
+        shortcutStamp: live.shortcutStamp,
+        binding: selected.binding,
+        ...(selected.input ? { destinationInput: selected.input } : {}),
+      });
+      const evidence = shortcutEvidence(result?.shortcutEvidence);
+      if (!confirmedShortcut(result) ||
+          (evidence.foreground === 'source') !== (result.windowToken === live.windowToken))
+        return pause('Shortcut result uncertain.', evidence ?? shortcutEvidence({
+          reason: 'incomplete', foreground: 'unknown', focus: 'unknown',
+          scans: result?.scans, scanMs: result?.scanMs,
+        }));
+      after = await driver.snapshot(true);
+      const lookupPair = () => driver.lookup(selected.input, selected.expected).catch(() => null);
+      const incomplete = selected.input && after.editsComplete !== true && !after.extraEdits &&
+        (after.editsComplete === false || after.truncated || after.partial);
+      const firstPair = incomplete ? await lookupPair() : null;
+      const confirmed = await confirmationSnapshot(driver);
+      const inspections = [after, confirmed];
+      const focuses = inspections.map(view => view.shortcutFocus);
+      if (focuses.some(value => value !== 'stable')) {
+        const focus = focuses.includes('menu') ? 'menu' : focuses.includes('changed') ? 'changed' : 'unknown';
+        return pause('Destination focus could not be confirmed.', {
+          ...evidence, reason: 'focus', focus,
+        });
+      }
+      if (inspections.some(inlineMenu))
+        return pause('Shortcut result uncertain.', { ...evidence, reason: 'menu' });
+      // A new marker outside the inventory can leave its text and digest
+      // unchanged. The native preflight verified absence before dispatch.
+      const overflowChange = inspections.every(view =>
+        view.truncated && view.shortcutMatch === selected.expected);
+      if (!stableTransition(after, confirmed, search))
+        return pause('Unstable result. Expected destination did not remain visible.', evidence);
+      if ((result.windowToken != null && result.windowToken !== after.windowToken) ||
+          inspections.some(view => view.backend !== live.backend || !shortcutMarker(view, selected.expected)) ||
+          ![1, 2].includes(after.candidates) || after.candidates !== confirmed.candidates ||
+          (result.candidates !== undefined && result.candidates !== after.candidates) ||
+          (after.candidates > 1 && (after.candidates !== 2 || evidence?.foreground !== 'sameProcess')) ||
+          after.text !== confirmed.text || after.windowIdentity !== confirmed.windowIdentity ||
+          (!overflowChange && screenOf(after, kind).digest === screen.digest && after.text === snapshot.text))
+        return pause('Expected destination did not remain visible on a changed screen.', evidence);
+      if (selected.input) {
+        const detail = await lookupPair();
+        const visible = withExtraEdits(confirmed).find(c => '@id:' + c.automationId === selected.input);
+        if (blockedWindow(confirmed) || detail?.panelPresent !== true || detail.controlType !== 'Edit' || detail.enabled !== true ||
+            (incomplete && (!firstPair || digest(firstPair) !== digest(detail))) ||
+            (!visible && !incomplete) ||
+            (visible && (visible.role !== 'input' || visible.controlType !== 'Edit' || visible.enabled !== true ||
+              sensitiveControl(visible) || !related(goal, visible.name, visible.automationId))) ||
+            detail.sensitive !== false || sensitiveControl(detail) || !safe(detail.name) ||
+            !related(goal, detail.name, selected.input.slice(4)))
+          return pause('Destination input could not be verified.', evidence);
+      } else if (search && !arrivedAtSearch(confirmed)) {
+        return pause('Destination input could not be verified.', evidence);
+      }
+    } catch (error) {
+      if (error.authRequired) throw error;
+      const scans = shortcutEvidence(result?.shortcutEvidence);
+      const failure = shortcutEvidence(error.shortcutEvidence);
+      // A failed inspection invalidates the earlier foreground and focus.
+      return pause('Shortcut outcome uncertain.', scans ? {
+        ...scans, reason: failure?.reason ?? (error.focusRequired ? 'windows' : 'scan'),
+        foreground: failure?.foreground ?? 'unknown',
+        focus: failure?.focus ?? 'unknown',
+      } : failure);
+    }
+    // Preserve the verified window requirement through saved text plans.
+    const step = after.candidates === 2
+      ? 'shortcut owned ' + selected.key + ' -> ' + selected.expected : selected.selector;
+    recordPending();
+    steps.push(step);
+    observe(after, step);
     history.push({
       from: screen.digest,
       name: selected.name,
-      selector: selected.selector,
+      selector: step,
       key: selected.key,
     });
-    return { guidance: 'Verified the destination after ' + selected.key + '.', more: true };
+    return { guidance: 'Verified the destination after ' + selected.key + '. ' + shortcutMessage(result.shortcutEvidence),
+      more: !search && !selected.input };
   }
   if (keys.length && !selected && !advice.selector && !advice.evidence)
     return ask(
@@ -776,7 +1174,8 @@ export async function exploreGoal({
     const text = [live.text, ...live.controls.map((c) => c.name)].join('\n');
     const matched = text.split('\n').some((s) => s.includes(advice.evidence)) || advice.ocrMatch;
     if (advice.selector) return ask('The model suggested a click and also claimed arrival. ' + note);
-    if (!matched) return ask('The destination could not be verified. ' + note);
+    if (!matched || (search && (pending.length || !destinationInput(live, goal))))
+      return ask('The destination could not be verified. ' + note);
     return stop('Possible destination found. Verify “' + advice.evidence + '” and add an assertion.');
   }
   if (limit) return stop('Route limit reached. Inspect the current screen.');
@@ -787,16 +1186,49 @@ export async function exploreGoal({
       (keys.length ? 'Review the approved shortcut before sending it. ' : 'No verified navigation choice. ') +
         note,
     );
-  if (['CustomInvoke', 'ReviewedIcon'].includes(next.controlType) && !selected)
-    return ask('Confirm this navigation control before invoking it. ' + note);
+  const searchAction = searchLabel.test(words(next.name + ' ' + next.automationId).join(' '));
+  if (!selected && (['CustomInvoke', 'ReviewedIcon'].includes(next.controlType) ||
+      (search && (keys.length || (searchAction &&
+        !related(goal, next.name, next.automationId)))))) {
+    const review = ask('Confirm this navigation control before invoking it. ' + note);
+    if (route?.question) route.question.proposed = next.selector;
+    return review;
+  }
+  if (search && next.controlType === 'ReviewedIcon') {
+    const evidence = [next.automationId, ...next.name.split(' · ')].map(label => purpose(goal, label));
+    if (evidence.includes('match') && evidence.includes('conflict'))
+      return ask('Conflicting navigation labels. Inspect the control before continuing.', false);
+  }
+  if (next.controlType === 'MenuShortcut' && competingKey(live, next))
+    return ask('The menu shortcut is ambiguous. Nothing sent.', false);
   const step = 'click ' + next.selector;
   await driver.step(step, index ? { navigationStamp: snapshot.navigationStamp } : undefined);
   // These commands are bound to one live agent. A plain 'click' would not
   // reproduce their focus, ownership and menu checks on replay.
   const ephemeral = ['MenuShortcut', 'BlankFormLauncher'].includes(next.controlType);
+  // Native button activation can release the pin. Revalidate the active
+  // owned window and selected group before sampling the full edit inventory.
+  const acquired = await driver.snapshot(false);
+  const after = search ? await driver.snapshot(true) : acquired;
+  if (search) requireValid(acquired.windowToken && acquired.windowToken === after.windowToken,
+    'Window changed after navigation.');
+  const stable = pinned ? await verifyTransition(driver, after, search) : after;
+  if (search) {
+    const changed = screenOf(stable).digest !== screen.digest || stable.text !== snapshot.text;
+    const arrived = arrivedAtSearch(stable);
+    if (!arrived && (!changed || searchAction || destinationInput(stable, goal))) {
+      observe(stable);
+      pending.length = 0;
+      return ask('Destination input could not be verified. Nothing recorded. Inspect the screen.', false);
+    }
+    pending.push({ before: live, after: stable, step: ephemeral ? undefined : step,
+      action: { from: screen.digest, name: next.name, selector: next.selector } });
+    if (!arrived)
+      return { guidance: 'Opened ' + next.name + '. Checking the next screen.', more: true };
+    recordPending();
+    return stop('Verified the destination input.');
+  }
   if (!ephemeral) steps.push(step);
-  const after = await driver.snapshot();
-  if (pinned) await verifyTransition(driver, after);
   observe(after, ephemeral ? undefined : step);
   history.push({ from: screen.digest, name: next.name, selector: next.selector });
   if (screenOf(after, kind).digest === screen.digest && after.text === snapshot.text)

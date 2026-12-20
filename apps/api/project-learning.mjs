@@ -1,5 +1,5 @@
 import { hasExitContext } from '../runner/step-syntax.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { db, transaction } from './db.mjs';
 import { requireValid as check } from './http.mjs';
 import { lookup } from './sessions.mjs';
@@ -139,6 +139,18 @@ export async function projectLearning(input, member) {
     reports: rows,
   };
 }
+// Re-read approval on each review and immediately before dispatch. Never
+// derive executable shortcuts from model context or unapproved drafts.
+export async function approvedNavigation(target) {
+  const { rows } = await db.query('SELECT journal FROM learning_journals WHERE target=$1', [target]);
+  const journal = rows[0]?.journal;
+  const version = journal?.versions.find((v) => v.id === journal.approved?.version);
+  if (journal?.target === target && version?.approved && typeof version.approvedScript === 'string' &&
+      createHash('sha256').update(version.approvedScript).digest('hex') === journal.approved.planDigest &&
+      !hasExitContext(version.approvedScript))
+    return { version: version.id, script: version.approvedScript };
+}
+
 async function knowledge(target, documents) {
   const items = [];
   for (const { title, text } of documents) {

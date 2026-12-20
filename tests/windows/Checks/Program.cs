@@ -14,8 +14,110 @@ Check(IdentityCheck.DiscoveryRoot(null) is (false, null));
 Check(IdentityCheck.DiscoveryRoot("Shipping Panel") is (false, null));
 Check(IdentityCheck.DiscoveryRoot("ShippingPanel") is (false, ["ShippingPanel"]));
 
+// Evaluate the original toolbar ID before constructing an anonymous hint.
+Check(IdentityCheck.NavigationName("Parcel lookup (F4)"));
+Check(IdentityCheck.NavigationName("Archive (F11)"));
+Check(!IdentityCheck.NavigationName("Unrelated caption"));
+Check(!IdentityCheck.NavigationName(new string('x', 120) + " F4"));
+var lateTooltip = Enumerable.Repeat<string?>(null, 64).Append("Invoice search (F6)");
+var toolbarHints = IdentityCheck.NavigationHints(lateTooltip, help => ("", help, null, null), out var overflow);
+Check(!overflow && toolbarHints.SequenceEqual(new[] { "Invoice search (F6)" }));
+// A complete one-button window has no inventory or toolbar reason to inspect.
+var smallWindow = new[] { (Chrome: false, Type: "Button", HelpText: "Freight query (F6)") };
+Check(IdentityCheck.AdvertisesKey("F6", "", "F6", "Alternate lookup"));
+Check(IdentityCheck.AdvertisesKey("F4", "Toolbar", null, "Other screen (f4)"));
+Check(!IdentityCheck.AdvertisesKey("F1", "F12", "F10", null));
+var smallMetadata = smallWindow.Any(c => IdentityCheck.NeedsNavigationMetadata(c.Chrome, c.Type))
+    ? smallWindow.Select(c => IdentityCheck.NavigationText(c.HelpText, () => Check(false))).ToArray()
+    : Array.Empty<string?>();
+Check(smallMetadata is ["Freight query (F6)"]);
+Check(IdentityCheck.NeedsNavigationMetadata(false, "Custom"));
+Check(!IdentityCheck.NeedsNavigationMetadata(false, "Edit"));
+foreach (var type in new[] { "MenuItem", "TabItem", "TreeItem", "Hyperlink" })
+{
+    Check(IdentityCheck.NeedsNavigationMetadata(false, type));
+    Check(IdentityCheck.NavigationAction(type));
+    Check(IdentityCheck.HintSource(true, type) && IdentityCheck.HintSource(false, type));
+    var menuHints = IdentityCheck.NavigationHints(new[] { "Shipment lookup (F7)" },
+        help => ("★", help, null, null), out overflow);
+    Check(!overflow && menuHints is ["Shipment lookup (F7)"]);
+}
+var ordinaryButtons = Enumerable.Range(1, 513).Select(i =>
+    (Indexed: i <= 512, Id: "tool" + i, Help: i == 513 ? "Freight lookup (F6)" : null));
+var overflowHints = IdentityCheck.NavigationHints(ordinaryButtons.Where(c =>
+    IdentityCheck.HintSource(false, "Button") &&
+    IdentityCheck.HintCandidate(c.Indexed, false, false, c.Id, () => Check(false))),
+    c => ("", c.Help, null, null), out overflow);
+Check(!overflow && overflowHints.Single().Help == "Freight lookup (F6)");
+Check(!IdentityCheck.HintSource(false, "Text"));
+
+var disabledToolbar = Enumerable.Range(1, 205).Select(i =>
+    (Enabled: false, Id: "slot" + i, Help: i == 205 ? "Parcel search (F4)" : null));
+var disabledHints = IdentityCheck.NavigationHints(
+    disabledToolbar.Where(c => IdentityCheck.HintCandidate(c.Enabled && c.Id.Length > 0, false, false, c.Id, () => Check(false))),
+    c => ("", c.Help, null, null), out overflow);
+Check(!overflow && disabledHints.Length == 1 && disabledHints[0].Help == "Parcel search (F4)");
+Check(!IdentityCheck.HintCandidate(false, true, false, "slot", () => Check(false)));
+foreach (var indexed in new[] { false, true })
+{
+    var withheld = false;
+    var protectedItems = new[] { (Id: "password", Help: "Freight query (F6)") };
+    var safeHints = IdentityCheck.NavigationHints(protectedItems.Where(c =>
+        IdentityCheck.HintCandidate(indexed, false, false, c.Id, () => withheld = true)),
+        c => ("", c.Help, null, null), out overflow);
+    Check(withheld && !overflow && safeHints.Length == 0);
+}
+
+var keyedItem = IdentityCheck.HintIdentity("F6", "FreightLookup", () => Check(false));
+var keyedHints = IdentityCheck.NavigationHints(new[] { keyedItem },
+    c => (c.Name, null, null, null), out overflow);
+Check(!overflow && keyedHints.Single() == ("F6", "FreightLookup"));
+
+var omittedMetadata = false;
+Check(IdentityCheck.HintCandidate(false, false, false, "disabledSlot", () => Check(false)));
+Check(IdentityCheck.NavigationText("Parcel lookup (F4)", () => omittedMetadata = true) != null && !omittedMetadata);
+Check(IdentityCheck.NavigationText(new string('x', 121) + " Archive lookup (F4)", () => omittedMetadata = true) == null);
+Check(omittedMetadata);
+
+var extraEdit = ("Freight lookup", "FreightQuery", true, (bool?)false);
+Check(IdentityCheck.ExtraEdits(new[] { extraEdit }) is [{ AutomationId: "FreightQuery", Enabled: true }]);
+Check(IdentityCheck.ExtraEdits(Enumerable.Repeat(extraEdit, 256))?.Length == 256);
+Check(IdentityCheck.ExtraEdits(Enumerable.Repeat(extraEdit, 257)) == null);
+Check(IdentityCheck.ExtraEdits(new[] { extraEdit, ("", "Password", true, (bool?)false) }) == null);
+
+static string? FindDestination(params string[] visible) =>
+    IdentityCheck.DestinationEdit(visible, "ParcelPanel", "ParcelQuery", id => id, id => id == "ParcelQuery");
+Check(FindDestination("ParcelPanel", "ParcelQuery") == "ParcelQuery");
+Check(FindDestination("ParcelPanel") == null);
+Check(FindDestination("OtherPanel", "ParcelQuery") == null);
+Check(FindDestination("ParcelPanel", "ParcelPanel", "ParcelQuery") == null);
+Check(FindDestination("ParcelPanel", "ParcelQuery", "ParcelQuery") == null);
+Check(IdentityCheck.NavigationHints(Enumerable.Range(1, 65), _ => ("", null, null, "F4"), out overflow).Length == 64 && overflow);
+var toolbarBindings = new Dictionary<string, string>();
+IdentityCheck.AddBinding(toolbarBindings, "F6", "@id:tool3", true, false, true);
+Check(toolbarBindings["F6"] == "@id:tool3");
+IdentityCheck.AddBinding(toolbarBindings, "F6", "@id:tool4", true, false, true);
+Check(toolbarBindings["F6"] == "");
+IdentityCheck.AddBinding(toolbarBindings, "F7", "@id:tool5", false, false, true);
+Check(toolbarBindings["F7"] == "");
+IdentityCheck.AddBinding(toolbarBindings, "F8", "@id:tool6", true, false, false);
+IdentityCheck.AddBinding(toolbarBindings, "F8", "@id:tool7", true, false, true);
+Check(toolbarBindings["F8"] == "");
+
+Check(IdentityCheck.SensitiveId("recoveryCodeTool"));
+Check(IdentityCheck.SensitiveId("verification CodeTool"));
+Check(!IdentityCheck.SensitiveId("directoryTool"));
+Check(IdentityCheck.SensitiveLookup(false, "DirectoryQuery", "Recovery code"));
+Check(IdentityCheck.SensitiveLookup(null, "DirectoryQuery", "Directory"));
+Check(!IdentityCheck.SensitiveLookup(false, "DirectoryQuery", "Directory"));
+
 Check(IdentityCheck.OrdinaryControlClass("WindowsForms10.STATIC.app.0.abc_r8_ad1"));
 Check(IdentityCheck.OrdinaryControlClass("Edit"));
+Check(IdentityCheck.LookupEvidence(false, "PartsQuery", "Stock search", true) is (false, "Stock search"));
+Check(IdentityCheck.LookupEvidence(false, "PartsQuery", "", true) is (false, ""));
+Check(IdentityCheck.LookupEvidence(false, "PartsQuery", "Recovery code", true) is (true, null));
+Check(IdentityCheck.LookupEvidence(false, "PartsQuery", new string('x', 181), true) is (false, null));
+Check(IdentityCheck.LookupEvidence(false, "PartsPanel", "Parts", false) is (false, null));
 foreach (var name in new[] { "#32770", "WindowsForms10.Window.8.app.0.abc", "Dialog", "Custom.STATIC", "" })
     Check(!IdentityCheck.OrdinaryControlClass(name));
 
@@ -429,6 +531,24 @@ foreach (var branch in new[] { ledger, other with { Role = "TitleBar" } })
     inventory.Excluded(branch, 2, node => node.Children, node => (node.Id, node.Role, node.Password));
     Check(!inventory.Verified("Action") && Resolve(eligible, branch) == null);
 }
+const string destinationName = "Card lookup";
+int chromeReads = 0;
+string DuplicateName() { chromeReads++; return destinationName; }
+foreach (bool? sensitivity in new bool?[] { null, true })
+{
+    var excludedName = ControlIdentity.ExcludedName(sensitivity, DuplicateName);
+    Check(excludedName == null && chromeReads == 0);
+}
+Check(ControlIdentity.ExcludedName(false, DuplicateName) == destinationName && chromeReads == 1);
+Check(ControlIdentity.ExcludedName(false, () => "") == "");
+var inaccessibleIds = new ControlIdentity.DiscoveryIds();
+inaccessibleIds.Observe("BeforeChrome", true);
+bool chromeComplete = ControlIdentity.TryScanExcluded(inaccessibleIds, () =>
+    throw new InvalidOperationException("Synthetic child enumeration failure"));
+inaccessibleIds.Observe("AfterChrome", true);
+Check(!chromeComplete && !inaccessibleIds.Verified("BeforeChrome") && !inaccessibleIds.Verified("AfterChrome"));
+Check(!ControlIdentity.TryScanExcluded(null, () => throw new InvalidOperationException()));
+Check(ControlIdentity.TryScanExcluded(null, () => { }));
 var mixedIds = new ControlIdentity.DiscoveryIds();
 mixedIds.Observe("Before", true);
 mixedIds.SkipPassword();
@@ -527,6 +647,13 @@ foreach (var (machine, native, width) in new (ushort, ushort, int)[] {
     else
         Check(BitConverter.ToUInt64(header, 16) == address && BitConverter.ToInt32(header, 24) == 512);
 }
+
+// A child menu caption cannot override contradictory parent evidence.
+const string menuCaption = "F4 Search depot";
+Check(IdentityCheck.MenuEvidenceMatches(menuCaption, "", "Search depot (F4)", null, "F4"));
+Check(!IdentityCheck.MenuEvidenceMatches(menuCaption, "", "Search shipment (F4)", null, null));
+Check(!IdentityCheck.MenuEvidenceMatches(menuCaption, "", null, "Search shipment", null));
+Check(!IdentityCheck.MenuEvidenceMatches(menuCaption, "", null, null, "F5"));
 
 sealed record TestControl(string? Id, string? Role, bool? Password, params TestControl[] Children)
 {

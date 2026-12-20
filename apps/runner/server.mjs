@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { loadCatalog } from './catalog.mjs';
 import { openSession, runnerReadiness } from './engine.mjs';
-import { AuthenticationRequired, forgetProfile, windowsIdentityMessage, windowsDestinationMessage } from './auth.mjs';
+import { AuthenticationRequired, forgetProfile, windowsIdentityMessage, windowsDestinationMessage, shortcutEvidence } from './auth.mjs';
 import { checkStep, openRunnerExit, runRunnerStep } from './steps.mjs';
 import { requireValid } from '../api/http.mjs';
 
@@ -37,7 +37,7 @@ async function dispatch({
   mobile,
   execution,
   step,
-  navigationStamp, shortcutStamp, binding, taskStamp, receipt,
+  navigationStamp, shortcutStamp, binding, destinationInput, panel, taskStamp, receipt,
   profile,
   profileMethod,
   exitStep,
@@ -86,7 +86,7 @@ async function dispatch({
       onChallenge: (kind) => (challenge = kind),
     });
     const publish = session => {
-      lease = { session, id: randomUUID(), app };
+      lease = { session, id: randomUUID(), app, authenticated: profile !== undefined };
       return { id: lease.id, challenge, video: video === true, backend: app.public.backend };
     };
     return op === 'openExit' ? openRunnerExit(response, open, publish) : publish(await open());
@@ -105,23 +105,25 @@ async function dispatch({
       return { choices: await session.windows() };
     case 'selectWindow':
       requireValid(session.selectWindow && Number.isSafeInteger(choice), 'Choose an offered application window.');
-      await session.selectWindow(choice);
-      return { selected: true };
+      return { ...await session.selectWindow(choice), selected: true };
     case 'inspect':
       requireValid(app.kind === 'windows', 'Unsupported native probe.');
       return session.snapshot(true);
     case 'lookup':
       requireValid(app.kind === 'windows' && session.lookup && typeof step === 'string' &&
         step.trim() && step.length <= 240 && !/[\0\r\n|]/.test(step), 'Enter an exact Windows control name or @id.');
-      return session.lookup(step.trim());
+      requireValid(panel === undefined || (typeof panel === 'string' && /^@id:[\w.-]{1,80}$/.test(panel) &&
+        /^@id:[\w.-]{1,80}$/.test(step) && panel !== step), 'Invalid destination panel.');
+      return session.lookup(step.trim(), panel);
     case 'snapshot':
       return session.snapshot();
     case 'exploreShortcut':
-      requireValid(app.kind === 'windows' && typeof step === 'string' && step.startsWith('shortcut ') &&
+      requireValid(!lease.authenticated && app.kind === 'windows' && typeof step === 'string' && step.startsWith('shortcut ') &&
         typeof shortcutStamp === 'string' && /^[a-f0-9]{64}$/i.test(shortcutStamp) &&
-        typeof binding === 'string' && binding.length <= 180, 'Invalid shortcut proof.');
+        typeof binding === 'string' && binding.length <= 180 &&
+        (destinationInput === undefined || (typeof destinationInput === 'string' && /^@id:[\w.-]{1,80}$/.test(destinationInput))), 'Invalid shortcut proof.');
       checkStep(step, app.public);
-      return session.step(step, { shortcutStamp, binding });
+      return session.step(step, { shortcutStamp, binding, destinationInput });
     case 'taskStep':
       requireValid(app.kind === 'windows' && typeof step === 'string' && /^(fill|click) /.test(step) &&
         typeof taskStamp === 'string' && /^[a-f0-9]{64}$/i.test(taskStamp) &&
@@ -203,6 +205,7 @@ async function execute({ path, id, input }, response) {
         exitCleanupConfirmed: err.exitCleanupConfirmed,
         exitAssertionRan: err.exitAssertionRan,
         identityReason: windowsIdentityMessage(err.identityReason) ? err.identityReason : undefined,
+        shortcutEvidence: shortcutEvidence(err.shortcutEvidence),
         destinationStatus: windowsDestinationMessage(err.destinationStatus) ? err.destinationStatus : undefined,
         focusRequired: err.focusRequired === true,
         stepApplied: err.stepApplied === true,
