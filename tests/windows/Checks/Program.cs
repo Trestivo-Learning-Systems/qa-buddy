@@ -533,14 +533,25 @@ foreach (var branch in new[] { ledger, other with { Role = "TitleBar" } })
 }
 foreach (var (role, level) in new[] { ("TitleBar", 0), ("MenuBar", 1), ("Button", 1), ("MenuItem", 2) })
 {
-    Check(ControlIdentity.StandardChrome(role, level, null, false));
-    Check(!ControlIdentity.StandardChrome(role, level, true, false));
-    Check(!ControlIdentity.StandardChrome(role, level, null, true));
-    Check(!ControlIdentity.StandardChrome(role, level, null, null));
-    Check(!ControlIdentity.StandardChrome(role, level + 1, null, false));
+    Check(ControlIdentity.StandardChromeStructure(role, level, null, false));
+    Check(!ControlIdentity.StandardChromeStructure(role, level, true, false));
+    Check(!ControlIdentity.StandardChromeStructure(role, level, null, true));
+    Check(ControlIdentity.StandardChromeStructure(role, level, null, null));
+    Check(!ControlIdentity.StandardChromeStructure(role, level + 1, null, false));
 }
-Check(!ControlIdentity.StandardChrome("Edit", 1, null, false));
-Check(!ControlIdentity.StandardChrome("Custom", 1, null, false));
+Check(!ControlIdentity.StandardChromeStructure("Edit", 1, null, false));
+Check(!ControlIdentity.StandardChromeStructure("Custom", 1, null, false));
+Check(ControlIdentity.CanCompareShortcut("@id:Catalog", true));
+Check(!ControlIdentity.CanCompareShortcut("Catalog", true));
+Check(!ControlIdentity.CanCompareShortcut("@id:", true));
+Check(ControlIdentity.CanCompareShortcut("Catalog", false));
+Check(ControlIdentity.AwaitingOwnedTransition(false, 0, true, true, true, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(true, 0, true, true, true, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(false, 1, true, true, true, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(false, 0, false, true, true, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(false, 0, true, false, true, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(false, 0, true, true, false, true));
+Check(!ControlIdentity.AwaitingOwnedTransition(false, 0, true, true, true, false));
 const string destinationName = "Card lookup";
 int chromeReads = 0;
 string DuplicateName() { chromeReads++; return destinationName; }

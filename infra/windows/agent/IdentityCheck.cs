@@ -434,8 +434,15 @@ internal static class ControlIdentity
 
     // An unreadable name could duplicate a visible destination. Keep it
     // distinct from a known empty name without querying private text.
-    internal static bool StandardChrome(string role, int level, bool? primary, bool? alternate) =>
-        primary != true && alternate == false && level switch
+    internal static bool AwaitingOwnedTransition(bool observed, int matches, bool fromSource, bool newWindow,
+        bool owned, bool focused) => !observed && matches == 0 && fromSource && newWindow && owned && focused;
+
+    internal static bool CanCompareShortcut(string key, bool idsOnly) =>
+        !idsOnly || (key.StartsWith("@id:", StringComparison.Ordinal) && key.Length > 4);
+
+    // This permits comparing structural IDs only, never reading private names.
+    internal static bool StandardChromeStructure(string role, int level, bool? primary, bool? alternate) =>
+        primary != true && alternate != true && level switch
         {
             0 => role == "TitleBar",
             1 => role is "MenuBar" or "Button",

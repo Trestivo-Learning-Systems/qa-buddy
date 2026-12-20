@@ -735,7 +735,7 @@ sealed partial class DesktopAgent : IDisposable
                 c.Element.Properties.IsEnabled.ValueOrDefault, selector, c.Chrome, c.Depth,
                 uniqueId && !c.Opaque && !c.Chrome, receipt, c.Password,
                 !partial && uniqueId && discoveryIds.Verified(c.Id),
-                inspect && !popup && !IncompleteShortcutScan && SafeShortcutMarker(c) && names[c.Name] == 1 && !menus.Chrome.Any(x => x.Name == c.Name),
+                inspect && !popup && !menus.IdsOnly && !IncompleteShortcutScan && SafeShortcutMarker(c) && names[c.Name] == 1 && !menus.Chrome.Any(x => x.Name == c.Name),
                 inspect && !popup && !IncompleteShortcutScan && SafeShortcutMarker(c) && uniqueId && !menus.Chrome.Any(x => x.Id == c.Id),
                 c.Expanded, c.MenuBarItem, c.Collapsed);
         }
@@ -947,7 +947,8 @@ sealed partial class DesktopAgent : IDisposable
         // Report only the requested selector, never extra inventory or focus handles.
         string? shortcutMatch = null;
         bool checkShortcut = inspect && (shortcutProof != null || inspectingShortcut);
-        if (checkShortcut && !popup && shortcutExpected is string expected && !IncompleteShortcutScan)
+        if (checkShortcut && !popup && shortcutExpected is string expected && !IncompleteShortcutScan &&
+            ControlIdentity.CanCompareShortcut(expected, menus.IdsOnly))
         {
             var matches = visible.Concat(menus.Chrome).Where(c => MatchesKey(c, expected)).Take(2).ToArray();
             if (matches is [var item] && SafeShortcutMarker(item) &&
@@ -976,6 +977,7 @@ sealed partial class DesktopAgent : IDisposable
     private sealed class MenuScan
     {
         public bool SavedShortcut;
+        public bool IdsOnly;
         // Bounded provider diagnostics only. Never include a caption, handle,
         // automation ID or exception text in a refusal.
         public readonly Dictionary<string, int> Blockers = new();
@@ -1047,7 +1049,7 @@ sealed partial class DesktopAgent : IDisposable
                 a.ControlType != b.ControlType || level > 3) return false;
             bool? Privacy(AutomationElement element) =>
                 element.Properties.IsPassword.TryGetValue(out var privateField) ? privateField : null;
-            if (!ControlIdentity.StandardChrome(a.ControlType.ToString(), level, Privacy(a), Privacy(b)))
+            if (!ControlIdentity.StandardChromeStructure(a.ControlType.ToString(), level, Privacy(a), Privacy(b)))
             {
                 scan.Block("alternatePrivacy" + a.ControlType);
                 return false;
@@ -1079,7 +1081,7 @@ sealed partial class DesktopAgent : IDisposable
 
     private void ScanExcluded(AutomationElement element, ControlType type, int depth, bool onScreen,
         bool? password, string? rawId, MenuScan scan, ControlIdentity.DiscoveryIds? discoveryIds, bool inWindow,
-        bool popupMenu = false, bool namedAncestor = false, bool parentIsMenuBar = false)
+        bool popupMenu = false, bool namedAncestor = false, bool parentIsMenuBar = false, bool structuralOnly = false)
     {
         var (namedMenu, expanded, collapsed, barItem, popup) =
             MenuState(scan, element, type, rawId, popupMenu, namedAncestor, parentIsMenuBar);
@@ -1089,7 +1091,10 @@ sealed partial class DesktopAgent : IDisposable
         {
             // A dormant dialog is harmless only while its subtree stays hidden.
             if (inWindow) { partial = skippedWindow = true; return; }
-            var name = ControlIdentity.ExcludedName(password, () => element.Name);
+            // When both providers agree on standard title-bar geometry and
+            // controls, ID-based shortcuts can count their IDs without ever
+            // reading the chrome captions. Text-based shortcuts remain blocked.
+            var name = structuralOnly ? "" : ControlIdentity.ExcludedName(password, () => element.Name);
             if (name == null)
             {
                 scan.Block("unknownPrivacy" + type);
@@ -1120,7 +1125,7 @@ sealed partial class DesktopAgent : IDisposable
             ScanExcluded(child, childType, depth + 1, !child.Properties.IsOffscreen.ValueOrDefault,
                 secret, id, scan, discoveryIds, inWindow || childType == ControlType.Window, popup,
                 namedAncestor || (namedMenu && !collapsed && type != ControlType.MenuBar && !barItem),
-                type == ControlType.MenuBar && visible);
+                type == ControlType.MenuBar && visible, structuralOnly);
         }
     }
 
@@ -1175,16 +1180,11 @@ sealed partial class DesktopAgent : IDisposable
                 {
                     if (!ControlIdentity.TryScanExcluded(discoveryIds, () =>
                     {
-                        var source = e;
-                        var privacy = password;
-                        if (Backend == "uia2" && type == ControlType.TitleBar && depth == 1 && password == null)
-                        {
-                            var verified = VerifiedTitleBar(root, e, menus);
-                            if (verified != null) { source = verified; privacy = false; }
-                            else menus.Block("unverifiedTitleBar");
-                        }
-                        ScanExcluded(source, type, depth, onScreen, privacy, rawId, menus, discoveryIds,
-                            type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar);
+                        bool structuralOnly = Backend == "uia2" && type == ControlType.TitleBar && depth == 1 &&
+                            password == null && VerifiedTitleBar(root, e, menus) != null;
+                        menus.IdsOnly |= structuralOnly;
+                        ScanExcluded(e, type, depth, onScreen, password, rawId, menus, discoveryIds,
+                            type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar, structuralOnly);
                     }))
                     {
                         menus.Block("excludedScanFailed" + type);
@@ -1255,6 +1255,7 @@ sealed partial class DesktopAgent : IDisposable
         var menus = new MenuScan { SavedShortcut = savedShortcut };
         unreadableSubtree = false;
         var tree = Visible(window, menus: menus).ToArray();
+        if (!ControlIdentity.CanCompareShortcut(key, menus.IdsOnly)) unreadableSubtree = true;
         return (tree.Concat(menus.Chrome).Where(c => MatchesKey(c, key)).Take(2).ToArray(), menus.Popup);
     }
 
@@ -1472,10 +1473,20 @@ sealed partial class DesktopAgent : IDisposable
                 partial = depthLimit = foreignTree = skippedWindow = false;
                 var (results, popup) = ShortcutScan(command.Expected, Resolve(current.Window), savedShortcut: replay);
                 budget.Record(Elapsed - start);
-                if (Destination() != current) return Stop("unstable");
+                var end = Destination();
                 if (popup) return Stop("menu");
                 if (IncompleteShortcutScan) return Stop("incomplete");
                 if (results.Length > 1) return Stop("ambiguous");
+                if (end != current)
+                {
+                    // A new owned form can appear during the first slow scan of
+                    // its launcher. Discard that empty source scan. The new
+                    // destination still needs two independent stable reads.
+                    if (ControlIdentity.AwaitingOwnedTransition(observed, results.Length,
+                        current.Window == owner, end.Window != owner, end.Modeless, end.Focus != IntPtr.Zero))
+                        continue;
+                    return Stop("unstable");
+                }
                 if (results.Length == 0)
                 {
                     incomplete |= partial;
