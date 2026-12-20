@@ -369,6 +369,10 @@ async function check(backend, mode, replay = undefined, sandboxMenus = false, su
     if (mode.startsWith('toolbar-')) {
       await session.snapshot();
       const source = await session.snapshot(true);
+      if (!source.shortcutStamp)
+        console.log('Shortcut inspection', backend, mode, JSON.stringify({
+          coverage: source.coverageReasons, exclusions: source.navigationExcluded,
+        }));
       if (mode === 'toolbar-catalog') {
         assert(source.truncated && source.shortcutStamp && source.verifiesDestinationInput);
         assert(!source.bindings.F4);

@@ -933,6 +933,14 @@ sealed partial class DesktopAgent : IDisposable
                 catch (Refusal) { Skip("focusUnavailable"); }
             }
         }
+        if (inspect && shortcutStamp == null)
+        {
+            foreach (var entry in menus.Blockers) excluded[entry.Key] = entry.Value;
+            if (popup) Skip("activeMenu");
+            if (hintOverflow) Skip("tooManyHints");
+            if (omittedMetadata) Skip("omittedHint");
+            if (unreadableSubtree) Skip("incompleteTree");
+        }
         if (navigation != null) throw new Refusal("Navigation target changed. Refresh the window.");
         App.Verify(candidate);
         // Report only the requested selector, never extra inventory or focus handles.
@@ -967,6 +975,10 @@ sealed partial class DesktopAgent : IDisposable
     private sealed class MenuScan
     {
         public bool SavedShortcut;
+        // Bounded provider diagnostics only. Never include a caption, handle,
+        // automation ID or exception text in a refusal.
+        public readonly Dictionary<string, int> Blockers = new();
+        public void Block(string reason) => Blockers[reason] = Blockers.GetValueOrDefault(reason) + 1;
         public bool Popup;
         // Title-bar controls can veto uniqueness but are never destinations.
         public readonly List<Item> Chrome = new();
@@ -995,6 +1007,7 @@ sealed partial class DesktopAgent : IDisposable
         catch (Exception)
         {
             // Keep the inventory usable without treating an unreadable launcher as closed.
+            scan.Block("unreadableExpansion" + type);
             unreadableSubtree = true;
         }
         var expanded = state is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded;
@@ -1026,7 +1039,11 @@ sealed partial class DesktopAgent : IDisposable
             // A dormant dialog is harmless only while its subtree stays hidden.
             if (inWindow) { partial = skippedWindow = true; return; }
             var name = ControlIdentity.ExcludedName(password, () => element.Name);
-            if (name == null) unreadableSubtree = true;
+            if (name == null)
+            {
+                scan.Block("unknownPrivacy" + type);
+                unreadableSubtree = true;
+            }
             else scan.Chrome.Add(new Item(element, name, rawId?.Trim() ?? "", type, true, depth, true, Excluded: true));
         }
         foreach (var child in element.FindAllChildren())
@@ -1041,6 +1058,7 @@ sealed partial class DesktopAgent : IDisposable
             bool? secret = child.Properties.IsPassword.TryGetValue(out var value) ? value : null;
             if (secret == true)
             {
+                scan.Block("protectedChrome");
                 unreadableSubtree = true;
                 discoveryIds?.SkipPassword();
                 continue;
@@ -1083,7 +1101,11 @@ sealed partial class DesktopAgent : IDisposable
                 // A saved route may coexist with a separate password edit, which
                 // cannot be a marker. Explore needs full evidence of absence.
                 if (menus != null && (!menus.SavedShortcut || type != ControlType.Edit ||
-                    inMenu || menuRegion || chrome)) unreadableSubtree = true;
+                    inMenu || menuRegion || chrome))
+                {
+                    menus.Block("protectedSubtree");
+                    unreadableSubtree = true;
+                }
                 discoveryIds?.SkipPassword();
                 if (onScreen && exit != null)
                     exit.Observe(type.ToString(), true, IntPtr.Zero, null, marker);
@@ -1103,7 +1125,10 @@ sealed partial class DesktopAgent : IDisposable
                     if (!ControlIdentity.TryScanExcluded(discoveryIds, () =>
                         ScanExcluded(e, type, depth, onScreen, password, rawId, menus, discoveryIds,
                             type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar)))
+                    {
+                        menus.Block("excludedScanFailed" + type);
                         unreadableSubtree = true;
+                    }
                 }
                 else
                     discoveryIds?.Excluded(e, depth + 1, parent => parent.FindAllChildren(), child => DescribeTarget(child, skipPrivate: true));
