@@ -56,6 +56,7 @@ while ((line = Console.ReadLine()) is not null)
 sealed partial class DesktopAgent : IDisposable
 {
     private AutomationBase? automation;
+    private UIA3Automation? chromeProvider;
     private OwnedDesktop? instance;
     private OwnedDesktop App => instance ?? throw new Refusal("Launch an allowed application first.");
     private readonly Stopwatch clock = new();
@@ -1026,6 +1027,56 @@ sealed partial class DesktopAgent : IDisposable
         return (namedMenu, expanded, collapsed, barItem, popup);
     }
 
+    // Managed UIA2 omits IsPassword on native title bars and their system
+    // buttons. Only use UIA3 for this excluded chrome on the very same HWND.
+    // Never read an unclassified UIA2 name or infer that missing means false.
+    private AutomationElement? VerifiedTitleBar(AutomationElement root, AutomationElement bar, MenuScan scan)
+    {
+        var handle = root.Properties.NativeWindowHandle.ValueOrDefault;
+        if (handle == IntPtr.Zero || root.Properties.ProcessId.ValueOrDefault != App.Pid) return null;
+        chromeProvider ??= new UIA3Automation();
+        var other = chromeProvider.FromHandle(handle);
+        if (other.Properties.NativeWindowHandle.ValueOrDefault != handle ||
+            other.Properties.ProcessId.ValueOrDefault != App.Pid) return null;
+        var bars = other.FindAllChildren().Where(c => c.Properties.ProcessId.ValueOrDefault == App.Pid &&
+            c.ControlType == ControlType.TitleBar).ToArray();
+        if (bars.Length != 1) { scan.Block("alternateTitleBarCount"); return null; }
+        bool Same(AutomationElement a, AutomationElement b, int level)
+        {
+            if (a.Properties.ProcessId.ValueOrDefault != App.Pid || b.Properties.ProcessId.ValueOrDefault != App.Pid ||
+                a.ControlType != b.ControlType || level > 3) return false;
+            bool? Privacy(AutomationElement element) =>
+                element.Properties.IsPassword.TryGetValue(out var privateField) ? privateField : null;
+            if (!ControlIdentity.StandardChrome(a.ControlType.ToString(), level, Privacy(a), Privacy(b)))
+            {
+                scan.Block("alternatePrivacy" + a.ControlType);
+                return false;
+            }
+            if (a.Properties.AutomationId.ValueOrDefault != b.Properties.AutomationId.ValueOrDefault)
+            {
+                scan.Block("alternateId" + a.ControlType);
+                return false;
+            }
+            if (a.BoundingRectangle != b.BoundingRectangle ||
+                a.Properties.IsOffscreen.ValueOrDefault != b.Properties.IsOffscreen.ValueOrDefault)
+            {
+                scan.Block("alternateBounds" + a.ControlType);
+                return false;
+            }
+            var left = a.FindAllChildren();
+            var right = b.FindAllChildren();
+            if (left.Length != right.Length || left.Length > 12)
+            {
+                scan.Block("alternateChildren" + a.ControlType);
+                return false;
+            }
+            for (int i = 0; i < left.Length; i++)
+                if (!Same(left[i], right[i], level + 1)) return false;
+            return true;
+        }
+        return Same(bar, bars[0], 0) ? bars[0] : null;
+    }
+
     private void ScanExcluded(AutomationElement element, ControlType type, int depth, bool onScreen,
         bool? password, string? rawId, MenuScan scan, ControlIdentity.DiscoveryIds? discoveryIds, bool inWindow,
         bool popupMenu = false, bool namedAncestor = false, bool parentIsMenuBar = false)
@@ -1123,8 +1174,18 @@ sealed partial class DesktopAgent : IDisposable
                 if (menus != null)
                 {
                     if (!ControlIdentity.TryScanExcluded(discoveryIds, () =>
-                        ScanExcluded(e, type, depth, onScreen, password, rawId, menus, discoveryIds,
-                            type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar)))
+                    {
+                        var source = e;
+                        var privacy = password;
+                        if (Backend == "uia2" && type == ControlType.TitleBar && depth == 1 && password == null)
+                        {
+                            var verified = VerifiedTitleBar(root, e, menus);
+                            if (verified != null) { source = verified; privacy = false; }
+                            else menus.Block("unverifiedTitleBar");
+                        }
+                        ScanExcluded(source, type, depth, onScreen, privacy, rawId, menus, discoveryIds,
+                            type == ControlType.Window, popupMenu, namedAncestor, parentIsMenuBar);
+                    }))
                     {
                         menus.Block("excludedScanFailed" + type);
                         unreadableSubtree = true;
@@ -1735,6 +1796,7 @@ sealed partial class DesktopAgent : IDisposable
     public void Dispose()
     {
         Close();
+        chromeProvider?.Dispose();
         automation?.Dispose();
     }
 }

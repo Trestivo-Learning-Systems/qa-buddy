@@ -531,6 +531,16 @@ foreach (var branch in new[] { ledger, other with { Role = "TitleBar" } })
     inventory.Excluded(branch, 2, node => node.Children, node => (node.Id, node.Role, node.Password));
     Check(!inventory.Verified("Action") && Resolve(eligible, branch) == null);
 }
+foreach (var (role, level) in new[] { ("TitleBar", 0), ("MenuBar", 1), ("Button", 1), ("MenuItem", 2) })
+{
+    Check(ControlIdentity.StandardChrome(role, level, null, false));
+    Check(!ControlIdentity.StandardChrome(role, level, true, false));
+    Check(!ControlIdentity.StandardChrome(role, level, null, true));
+    Check(!ControlIdentity.StandardChrome(role, level, null, null));
+    Check(!ControlIdentity.StandardChrome(role, level + 1, null, false));
+}
+Check(!ControlIdentity.StandardChrome("Edit", 1, null, false));
+Check(!ControlIdentity.StandardChrome("Custom", 1, null, false));
 const string destinationName = "Card lookup";
 int chromeReads = 0;
 string DuplicateName() { chromeReads++; return destinationName; }

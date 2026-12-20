@@ -434,6 +434,15 @@ internal static class ControlIdentity
 
     // An unreadable name could duplicate a visible destination. Keep it
     // distinct from a known empty name without querying private text.
+    internal static bool StandardChrome(string role, int level, bool? primary, bool? alternate) =>
+        primary != true && alternate == false && level switch
+        {
+            0 => role == "TitleBar",
+            1 => role is "MenuBar" or "Button",
+            2 => role == "MenuItem",
+            _ => false
+        };
+
     internal static string? ExcludedName(bool? password, Func<string?> readName) =>
         password == false ? readName()?.Trim() ?? "" : null;
 
