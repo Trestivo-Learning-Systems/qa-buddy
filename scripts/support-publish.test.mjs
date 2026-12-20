@@ -108,3 +108,25 @@ test('rejects changes outside the exact Codex scope', async (t) => {
     /approved issue scope/,
   );
 });
+
+test('Windows changes wait for a passing desktop workflow before release', async () => {
+  const { waitForChecks } = await import('./support/publish-codex.mjs');
+  const check = async (file, outcome) => {
+    let polls = 0;
+    const run = async () =>
+      JSON.stringify([
+        ...['Beta checks', 'Release safety'].map((name) => ({
+          name,
+          conclusion: 'success',
+          status: 'completed',
+        })),
+        ...(++polls > 1 ? [{ name: 'Windows navigation', conclusion: outcome, status: 'completed' }] : []),
+      ]);
+    await waitForChecks(run, '.', base, Date.now() + 1000, async () => {}, [file]);
+    return polls;
+  };
+  assert.equal(await check('apps/api/navigation.mjs', 'success'), 2);
+  assert.equal(await check('apps/runner/engine.mjs', 'success'), 2);
+  assert.equal(await check('docs/desktop.md', 'success'), 1);
+  await assert.rejects(check('infra/windows/agent/Program.cs', 'failure'), /verification failed/);
+});

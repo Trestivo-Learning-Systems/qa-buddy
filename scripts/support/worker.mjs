@@ -1,6 +1,7 @@
 // Pull QA Buddy support reports from the JCA review service.  This process is
 // deliberately a reviewer, not a remote-code execution channel.
 import { createHash } from 'node:crypto';
+import { keepManualLease, pendingDelivery, recordDelivery } from './coordination.mjs';
 import { execFile as execFileCallback } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -332,7 +333,10 @@ async function request(origin, path, token, body) {
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw problem('Support service request failed with HTTP ' + response.status + '.');
+  if (!response.ok)
+    throw Object.assign(problem('Support service request failed with HTTP ' + response.status + '.'), {
+      status: response.status,
+    });
   return response.json();
 }
 
@@ -340,9 +344,24 @@ export async function processOne(env = process.env, fetcher = request, services)
   const origin = endpoint(env.QA_BUDDY_SUPPORT_URL);
   const token = env.QA_BUDDY_REVIEW_TOKEN;
   if (!token || token.length < 24) throw problem('QA_BUDDY_REVIEW_TOKEN is required.');
+  const inbox = resolve(env.QA_BUDDY_SUPPORT_INBOX || 'data/support-inbox');
+  const staged = await pendingDelivery({ inbox, origin });
+  if (staged) {
+    const { id, lease, release } = staged;
+    try {
+      await fetcher(origin, '/resolve', token, { id, lease, status: 'ready', release });
+      await recordDelivery(inbox, id, 'ready', release);
+      await rm(staged.path, { force: true });
+      return { claimed: true, id, status: 'ready', recovered: true };
+    } catch (error) {
+      // A lost or expired lease is not proof of delivery. Let the relay reassign it.
+      if (error.status !== 409) throw error;
+      await rm(staged.path, { force: true });
+    }
+  }
+  const claimedAt = Date.now();
   const claimed = validateReport(await fetcher(origin, '/claim', token, {}));
   if (!claimed) return { claimed: false };
-  const inbox = resolve(env.QA_BUDDY_SUPPORT_INBOX || 'data/support-inbox');
   const saved = await saveInbox(claimed, inbox);
   const receipt = saved.replace(/\.json$/, '.review.json');
   const prior = await readFile(receipt, 'utf8').catch((error) => {
@@ -357,10 +376,7 @@ export async function processOne(env = process.env, fetcher = request, services)
     });
     // Distinguish the durable decision from the relay's acknowledgement.
     // An acknowledgement does not imply the device has polled yet.
-    const path = join(inbox, claimed.id + '.delivery.json');
-    const ack = { id: claimed.id, status, version: release?.version, acceptedAt: new Date().toISOString() };
-    await writeFile(path + '.tmp', JSON.stringify(ack) + '\n', { mode: 0o600 });
-    await rename(path + '.tmp', path);
+    await recordDelivery(inbox, claimed.id, status, release);
   };
   const persist = async (decision) => {
     await writeFile(receipt + '.tmp', JSON.stringify(decision), { mode: 0o600 });
@@ -374,7 +390,8 @@ export async function processOne(env = process.env, fetcher = request, services)
   if (env.QA_BUDDY_SUPPORT_CODEX === '1') {
     const { reviewIssue } = await import('./codex-review.mjs');
     const result = await reviewIssue({ report: claimed, inbox, env }, services);
-    if (result.deferred)
+    if (result.deferred) {
+      await keepManualLease({ report: claimed, inbox, origin, claimedAt });
       return {
         claimed: true,
         id: claimed.id,
@@ -383,6 +400,7 @@ export async function processOne(env = process.env, fetcher = request, services)
           ? { attempts: result.attempts, attention: result.attempts >= 10, reason: result.reason }
           : { reason: 'Matching review active.' }),
       };
+    }
     await persist(result);
     const { status, release } = result;
     await resolveClaim({ status, release });

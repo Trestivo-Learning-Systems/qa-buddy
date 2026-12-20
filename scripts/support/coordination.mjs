@@ -1,7 +1,7 @@
 // Coordinates only reports that have the same opaque fingerprint. It deliberately
 // stores no issue title, description, capture, account, or model output.
 import { createHash } from 'node:crypto';
-import { link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -77,6 +77,96 @@ async function activeMarker(directory, key, now) {
     marker.until > now &&
     marker.until <= now + 2 * 60 * 60 * 1000
   );
+}
+
+// Order overlapping work by original local intake, never by the order in
+// which expiring relay leases happen to be claimed. Completed and abandoned
+// checkpoints cannot reserve files. No report content is shared between jobs.
+export async function earlierCandidate({ inbox, report, files, now = Date.now }) {
+  const paths = new Set(
+    files?.filter((path) => /^(apps|packages|infra)\//.test(path) && !/\.(test|spec)\.[^.]+$/.test(path)),
+  );
+  if (!paths.size) return false;
+  const received = async (id) => Date.parse((await json(join(inbox, id + '.json')))?.receivedAt);
+  const start = await received(report.id);
+  if (!Number.isFinite(start) || now() - start > 90 * 60_000) return false;
+  const entries = new Set(await readdir(inbox));
+  for (const file of entries) {
+    if (!file.endsWith('.pending.json')) continue;
+    const id = file.slice(0, -'.pending.json'.length);
+    if (!reportId.test(id) || id === report.id || entries.has(id + '.review.json')) continue;
+    const other = await received(id);
+    if (!(other < start || (other === start && id < report.id))) continue;
+    const audit = await json(join(inbox, id + '.codex.json'));
+    const age = now() - Date.parse(audit?.updated);
+    if (audit?.id !== id || !(age >= 0 && age < 90 * 60000)) continue;
+    if (audit.files?.some((path) => paths.has(path))) return true;
+  }
+  return false;
+}
+
+// Keep one private, time-limited relay lease for a reserved manual review.
+// It is valid only with the separate reviewer credential and the same relay.
+// Normal claims, report files and delivery receipts never contain this lease.
+export async function keepManualLease({ report, inbox, origin, claimedAt }) {
+  const key = fingerprint(report);
+  const directory = join(inbox, '.coordination');
+  if (!(await activeMarker(directory, key, Date.now()))) return;
+  const leases = join(directory, 'leases');
+  await mkdir(leases, { recursive: true, mode: 0o700 });
+  await atomicJson(join(leases, report.id + '.json'), {
+    fingerprint: key,
+    lease: report.lease,
+    origin: origin.href,
+    until: claimedAt + 44 * 60_000,
+  });
+}
+
+export async function pendingDelivery({ inbox, origin, now = Date.now }) {
+  const leases = join(inbox, '.coordination', 'leases');
+  const files = await readdir(leases).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  for (const name of files) {
+    const id = name.slice(0, -5);
+    if (!name.endsWith('.json') || !reportId.test(id)) continue;
+    const path = join(leases, name);
+    const saved = await json(path);
+    if (
+      !Number.isSafeInteger(saved?.until) ||
+      saved.until <= now() ||
+      saved.until > now() + 44 * 60_000 ||
+      !/^[A-Za-z0-9_-]{16,200}$/.test(saved.lease || '')
+    ) {
+      await unlink(path).catch(() => {});
+      continue;
+    }
+    if (saved.origin !== origin.href) continue;
+    const receipt = await json(join(inbox, id + '.review.json'));
+    if (receipt?.status !== 'ready' || !validRelease(receipt.release)) continue;
+    const report = await reportFromInbox(id, inbox);
+    if (fingerprint(report) !== saved.fingerprint) continue;
+    const state = await json(join(inbox, '.coordination', saved.fingerprint + '.json'));
+    if (
+      state?.reportId !== id ||
+      state.fingerprint !== saved.fingerprint ||
+      state.status !== 'ready' ||
+      state.release?.url !== receipt.release.url ||
+      state.release?.version !== receipt.release.version
+    )
+      continue;
+    return { id, lease: saved.lease, release: receipt.release, path };
+  }
+}
+
+export async function recordDelivery(inbox, id, status, release) {
+  await atomicJson(join(inbox, id + '.delivery.json'), {
+    id,
+    status,
+    version: release?.version,
+    acceptedAt: new Date().toISOString(),
+  });
 }
 
 export async function reserveIssue({ report, inbox, now = Date.now, minutes = 45 }) {

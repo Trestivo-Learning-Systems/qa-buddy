@@ -9,6 +9,7 @@ import { processOne } from './support/worker.mjs';
 import { reserveIssue } from './support/coordination.mjs';
 import { failedTests } from './support/test-gate.mjs';
 import { task, sessionArgs } from './support/codex-session.mjs';
+import { inspect } from './support/codex-review.mjs';
 
 async function fixture(t) {
   const inbox = await mkdtemp(join(tmpdir(), 'codex-review-'));
@@ -104,6 +105,34 @@ test('Astra session has a bounded agent pool and networkless shell', () => {
   ])
     assert.ok(args.includes(value));
 });
+test('escalated Astra sessions retain the same model with high reasoning and a supervised review prompt', () => {
+  const args = sessionArgs({ directory: '/tmp/session', review: true, reasoning: 'high' });
+  assert.ok(args.includes('gpt-6.3-astra'));
+  assert.ok(args.includes('model_reasoning_effort="high"'));
+  assert.match(
+    task({ id: randomUUID(), title: 'x', description: 'y', version: '0.2.0-beta.1' }, true, {}, true, true),
+    /consolidate all substantiated remaining blockers/,
+  );
+});
+test('inspection excludes expected Windows build output but keeps source edits', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'inspect-output-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  await writeFile(join(root, 'source.mjs'), 'before\\n');
+  git('add', 'source.mjs');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await writeFile(join(root, 'source.mjs'), 'after\\n');
+  await (
+    await import('node:fs/promises')
+  ).mkdir(join(root, 'infra/windows/agent/bin/Release'), { recursive: true });
+  await writeFile(join(root, 'infra/windows/agent/bin/Release/agent.dll'), 'generated');
+  assert.deepEqual(await inspect(root, base), ['source.mjs']);
+  await assert.rejects((await import('node:fs/promises')).stat(join(root, 'infra/windows/agent/bin')), {
+    code: 'ENOENT',
+  });
+});
 
 test('test and review feedback are corrected in place with fresh verification before one publication', async (t) => {
   const { run, services, calls, inbox, report } = await fixture(t);
@@ -151,8 +180,47 @@ test('review continues past three attempts and publishes once after approval', a
   assert.equal(authors, 6);
   assert.deepEqual(calls, [...Array(6).fill('test'), 'publish', 'ready']);
 });
+test('repeated review findings escalate author and reviewer reasoning without changing the model', async (t) => {
+  const { run, services } = await fixture(t);
+  let authors = 0;
+  const calls = [];
+  services.session = async (args) => {
+    calls.push(args);
+    if (args.review)
+      return authors === 10
+        ? { decision: 'approved', summary: 'verified' }
+        : { decision: 'needs-review', summary: 'Finding ' + authors };
+    authors++;
+    return { decision: 'candidate', summary: 'changed' };
+  };
+  assert.equal((await run()).status, 'ready');
+  const escalated = calls.filter((call) => call.reasoning === 'high');
+  assert.equal(authors, 10);
+  assert.ok(escalated.length >= 2);
+  assert.ok(escalated.every((call) => call.supervisor));
+  const supervisor = escalated.find((call) => call.review);
+  assert.equal(supervisor.feedback.repeatReview, true);
+  assert.equal(supervisor.feedback.latestFinding.reviewFindings, 'Finding 9');
+});
+test('inspection failure stores a safe diagnostic instead of the raw error', async (t) => {
+  const { run, services, inbox, report } = await fixture(t);
+  services.check = async () => {
+    throw Error('Unsafe candidate. /secret/token');
+  };
+  assert.equal((await run()).status, 'needs-review');
+  const audit = JSON.parse(await readFile(join(inbox, report.id + '.codex.json')));
+  assert.equal(audit.failure, 'Workflow operation did not complete.');
+  assert.equal(audit.stage, 'inspection-failed');
+});
 
-for (const scenario of ['same base', 'unrelated push', 'overlap', 'review timeout', 'correction timeout']) {
+for (const scenario of [
+  'same base',
+  'unrelated push',
+  'overlap',
+  'review timeout',
+  'correction timeout',
+  'whitespace checkpoint',
+]) {
   test(
     'checkpoint recovery verifies a clean unstaged candidate before publishing once: ' + scenario,
     async (t) => {
@@ -199,6 +267,7 @@ for (const scenario of ['same base', 'unrelated push', 'overlap', 'review timeou
         if (review) {
           if (cwd !== last) return { decision: 'approved' };
           if (scenario === 'review timeout') interrupted();
+          if (scenario === 'whitespace checkpoint') await writeFile(join(cwd, 'file.js'), 'edit \n');
           late = scenario !== 'correction timeout';
           return { decision: 'needs-review', summary: 'Check missing branch' };
         }
@@ -219,6 +288,13 @@ for (const scenario of ['same base', 'unrelated push', 'overlap', 'review timeou
           assert.notEqual(cwd, last);
           if (scenario === 'review timeout') assert.ok(feedback.interrupted);
           else assert.equal(feedback.reviewFindings, 'Check missing branch');
+          if (scenario === 'whitespace checkpoint') {
+            assert.equal(
+              feedback.inspectionFailure,
+              'Repair whitespace or merge-marker errors before verification.',
+            );
+            await writeFile(join(cwd, 'file.js'), 'edit\n');
+          }
           if (scenario === 'unrelated push') assert.equal(feedback.baseChanged, true);
           assert.equal(await readFile(join(cwd, 'file.js'), 'utf8'), 'edit\n');
           assert.equal(await readFile(join(cwd, 'file.test.mjs'), 'utf8'), 'test\n');
@@ -255,4 +331,57 @@ test('test failure feedback only includes bounded source locations', () => {
   assert.deepEqual(failedTests(error), ['apps/dashboard/uft.test.mjs:23:1']);
   assert.deepEqual(failedTests({ ...error, code: 125 }), []);
   assert.deepEqual(failedTests({ ...error, killed: true }), []);
+});
+
+test('formatting errors at inspection return to author and unsafe entries stay blocked', async (t) => {
+  const { services, run, calls } = await fixture(t);
+  const check = services.check;
+  let attempts = 0;
+  services.check = async () => {
+    if (!attempts++) throw Object.assign(Error('format'), { recoverableInspection: true });
+    return check();
+  };
+  assert.equal((await run()).status, 'ready');
+  assert.deepEqual(calls, ['author', 'author', 'test', 'audit', 'publish', 'ready']);
+  const second = await fixture(t);
+  second.services.check = async () => {
+    throw Error('Unsafe candidate entry.');
+  };
+  assert.equal((await second.run()).status, 'needs-review');
+  assert.deepEqual(second.calls, ['author', 'needs-review']);
+});
+
+test(
+  'inspection never follows a redirected Windows build directory',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { mkdir, symlink } = await import('node:fs/promises');
+    const root = await mkdtemp(join(tmpdir(), 'build-link-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const cwd = join(root, 'repo');
+    await mkdir(join(cwd, 'infra/windows'), { recursive: true });
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.org',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'base',
+    );
+    await mkdir(join(root, 'bin'));
+    await writeFile(join(root, 'bin/keep'), 'kept');
+    await symlink(root, join(cwd, 'infra/windows/agent'));
+    await assert.rejects(inspect(cwd, git('rev-parse', 'HEAD')), /Unsafe candidate entry/);
+    assert.equal(await readFile(join(root, 'bin/keep'), 'utf8'), 'kept');
+  },
+);
+
+test('supervisor never receives author instructions', () => {
+  const prompt = task({ id: randomUUID() }, true, { latestFinding: 'check' }, true, true);
+  assert.match(prompt, /escalated review/);
+  assert.doesNotMatch(prompt, /Correct the previous attempt|Return candidate/);
 });

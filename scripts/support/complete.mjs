@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { endpoint } from './worker.mjs';
-import { reconcileManualResult, stageManualResult } from './coordination.mjs';
+import { reconcileManualResult, stageManualResult, recordDelivery } from './coordination.mjs';
 
 const repository = 'Trestivo-Learning-Systems/qa-buddy';
 const validId = (id) => /^[a-f0-9-]{36}$/.test(id || '');
@@ -70,6 +70,7 @@ export async function complete({
   });
   if (!response.ok) throw Error('Review completion failed: ' + response.status);
   await reconcileManualResult({ report, inbox: env.QA_BUDDY_SUPPORT_INBOX, result });
+  await recordDelivery(env.QA_BUDDY_SUPPORT_INBOX, id, result.status, result.release);
   return { completed: true };
 }
 

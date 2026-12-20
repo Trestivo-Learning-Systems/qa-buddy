@@ -171,3 +171,32 @@ test(
     }
   },
 );
+
+for (const conflict of [false, true])
+  test('manually staged resolution uses an unexpired private lease, conflict=' + conflict, async (t) => {
+    const { id, inbox, env, report } = await fixture(t);
+    env.QA_BUDDY_SUPPORT_CODEX = '1';
+    const lease = randomUUID();
+    await reserveIssue({ report, inbox, minutes: 2 });
+    const paused = await processOne(env, async () => ({ report: { ...report, lease } }));
+    assert.equal(paused.deferred, true);
+    const path = join(inbox, '.coordination', 'leases', id + '.json');
+    const { stat } = await import('node:fs/promises');
+    assert.equal((await stat(path)).mode & 0o077, 0);
+    assert.ok(!(await readFile(path, 'utf8')).includes(env.QA_BUDDY_REVIEW_TOKEN));
+    await complete({ id, version, stage: true, env, run: verifiedRun(id) });
+    let sent = 0;
+    const result = await processOne(env, async (_origin, route, token, body) => {
+      if (route === '/claim' && conflict) return { report: null };
+      assert.equal(route, '/resolve');
+      assert.deepEqual(body, { id, lease, status: 'ready', release: { version, url } });
+      sent++;
+      if (conflict) throw Object.assign(Error('expired'), { status: 409 });
+    });
+    assert.equal(sent, 1);
+    assert.equal(result.claimed, !conflict);
+    await assert.rejects(readFile(path), { code: 'ENOENT' });
+    const ack = readFile(join(inbox, id + '.delivery.json'), 'utf8');
+    if (conflict) await assert.rejects(ack, { code: 'ENOENT' });
+    else assert.equal(JSON.parse(await ack).version, version);
+  });

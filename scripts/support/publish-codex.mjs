@@ -89,8 +89,16 @@ async function existingRelease(run, cwd, issueId) {
   }
 }
 
-async function waitForChecks(run, cwd, commit, deadline, sleep) {
+export async function waitForChecks(run, cwd, commit, deadline, sleep, paths) {
   const required = new Set(['Beta checks', 'Release safety']);
+  if (
+    paths.some((path) =>
+      /^(?:infra\/windows\/agent\/|tests\/windows\/|apps\/runner\/|apps\/api\/(?:navigation|sessions|project-learning)\.mjs$)/.test(
+        path,
+      ),
+    )
+  )
+    required.add('Windows navigation');
   while (Date.now() < deadline) {
     const records = JSON.parse(
       await run('gh', ['run', 'list', '--commit', commit, '--json', 'name,status,conclusion'], cwd),
@@ -199,7 +207,7 @@ export async function publishCandidate({
     await call('git', ['push', 'origin', 'HEAD:main'], root);
     if ((await call('git', ['ls-remote', 'origin', 'refs/heads/main'], root)).split(/\s/)[0] !== commit)
       throw fail('The pushed main revision could not be confirmed.');
-    await waitForChecks(call, root, commit, deadline, sleep);
+    await waitForChecks(call, root, commit, deadline, sleep, changed);
     const archive = join('artifacts', 'qa-buddy-' + commit + '.zip');
     const archiveBytes = await readFile(join(root, archive));
     const digest = createHash('sha256').update(archiveBytes).digest('hex');

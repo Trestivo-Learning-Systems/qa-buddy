@@ -125,3 +125,25 @@ test('manual work cannot reserve a running automated review', async (t) => {
     return ready;
   });
 });
+
+test('overlapping work yields only to an earlier active source change', async (t) => {
+  const inbox = await mkdtemp(join(tmpdir(), 'support-sequence-'));
+  t.after(async () => (await import('node:fs/promises')).rm(inbox, { recursive: true, force: true }));
+  const { earlierCandidate } = await import('./support/coordination.mjs');
+  const now = Date.now(),
+    files = ['apps/api/a.mjs', 'docs/usage.md', 'apps/api/a.test.mjs'];
+  const save = (id, value) => writeFile(join(inbox, id + '.json'), JSON.stringify(value));
+  const wait = (report, changed = files, age = 0) =>
+    earlierCandidate({ inbox, report, files: changed, now: () => now + age });
+  for (const [i, { id }] of [first, second].entries()) {
+    await save(id, { id, receivedAt: new Date(now - 100 + i).toISOString() });
+    await save(id + '.pending', {});
+    await save(id + '.codex', { id, files, updated: new Date(now).toISOString() });
+  }
+  assert.equal(await wait(first), false);
+  assert.equal(await wait(second), true);
+  assert.equal(await wait(second, ['apps/api/other.mjs', ...files.slice(1)]), false);
+  assert.equal(await wait(second, files, 91 * 60_000), false);
+  await save(first.id + '.review', { status: 'needs-review' });
+  assert.equal(await wait(second), false);
+});
